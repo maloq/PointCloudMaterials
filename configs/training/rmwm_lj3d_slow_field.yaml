@@ -1,0 +1,29 @@
+output: output/rate_memory_wm/lj-spatial-dynamics-20261126
+training: [train-00, train-01, train-02, train-03, extra-00, extra-01, extra-02, extra-03, extra-04, extra-05, extra-06, extra-07, pool-00, pool-01, pool-02, pool-03, pool-04, pool-05, pool-06, pool-07, pool-08, pool-09, pool-10, pool-11, pool-12, pool-13, pool-14, pool-15]
+test: [prospect-00, prospect-01, prospect-02, prospect-03]
+arms: [slow-field]
+draws: 16
+channels: 6
+tica_lag: 8
+tica_ridge: 0.0002
+macro: 16
+knots: [4, 8, 12, 16]
+mixtures: 4
+rank: 6
+width: 32
+steps: 6500
+batch: 64
+lr: 0.00065
+ema: 0.995
+readout_epochs: 16
+readout_batch: 128
+seed: 261127133
+run_id: lj-spatial-slow-field-20261126-v1
+checkpoint: final EMA only
+local_training: one-step whitened Fourier residual likelihood plus four-step sampled energy score of local grids and their neighbor averages
+global_training: conditional four-component low-rank Gaussian mixture NLL of joint 4-, 8-, 12-, 16-step changes of six channel means and six log standard deviations
+inputs: only instantaneous encoded positions for launch; model conditions on its own spatial slow coordinates, their previous values and their pooled moments. For cold starts the lagged state duplicates the current one. No physical observation as an input to the dynamics.
+selection: one frozen candidate; no previous or prospective test data in training or checkpointing
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online}

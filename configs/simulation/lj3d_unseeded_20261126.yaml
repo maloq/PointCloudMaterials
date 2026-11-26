@@ -1,0 +1,9 @@
+parent_config: configs/training/rmwm_lj3d_reference_v1.yaml
+collection: lj3d-unseeded-20261126
+output: ${storage:simulation_runs}/lj3d-unseeded-20261126
+seed: 20261126
+liquids: 4
+max_macros: 1000
+persistence_frames: 6
+minimum_overlap: 0.5
+post_frames: 12

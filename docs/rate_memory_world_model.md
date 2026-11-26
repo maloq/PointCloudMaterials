@@ -1,5 +1,15 @@
 # Rate-Memory World Model (`rate_memory_wm`)
 
+[Unseeded melt forecasts and matched information penalties](../experiments/lj_melt_forecast_20261126/README.md).
+
+[Longer LJ training and precursor localization](../experiments/lj_melt_duration_20261126/README.md).
+
+[Autonomous LJ latent and physical trajectories](../experiments/lj_melt_transition_20261126/README.md).
+
+[Unseeded LJ birth with long trajectories, finite-site dynamics and learned pair forces](../experiments/lj_melt_birth_dynamics_20261126/README.md).
+
+[Prospective simulations from unseeded melts, independent size transfer and nucleus fate](../experiments/lj_spatial_dynamics_20261126/README.md).
+
 Unified Pure-PyTorch training method and multi-domain swarm dataset pipeline implementing the **Rate–Memory–Closure** architecture across analytical multiscale SDEs, 3D Lennard-Jones nucleation, metallic LAMMPS trajectories (EAM-Ni / Al), and biomolecular hydration-shell transitions.
 
 ## Architecture Overview (`src/training_methods/rate_memory_wm/`)

@@ -1,0 +1,15 @@
+data:
+  save_generated_to: ${storage:simulation_runs}/lj3d-melt-shooting-20261126/swarm.h5
+  generator:
+    kind: lj3d
+    n_anchors: 40
+    n_atoms: 2048
+    rho_star: 0.982
+    t_star: 0.55
+    preparation_t_star: 0.78
+    parent_macros: [0, 60, 120, 170]
+    train_parents: 8
+    parallel_trajs: 32
+    future_steps: 12
+    swarm_size: 32
+    seed: 1271126

@@ -1,0 +1,14 @@
+encoder_recipe: configs/training/rmwm_lj3d_frozen_transition.yaml
+protocol: frozen local readout on independently encoded instantaneous frames, physical targets only during probe fitting and evaluation
+train: [train-00, train-01, train-02, train-03, extra-00, extra-01, extra-02, extra-03, extra-04, extra-05, extra-06, extra-07]
+test: [holdout-00, holdout-01, holdout-02, holdout-03]
+epochs: 20
+batch: 128
+width: 32
+lr: 0.001
+seed: 26112693
+loss: per-channel scale-normalized voxel MSE plus scale-normalized whole-cell mean MSE (equal weights); train-only normalization
+checkpoint: last fixed epoch
+connectivity: periodic 6-neighbor components of voxels with expected largest-component membership >=0.5 atoms; choose highest combined core+precursor mass component
+event: first six consecutive frames with connected core mass > 200, positive net growth, adjacent normalized intersections of component member maps >=0.5
+comparison: native atom-ID onset, coarse connectivity on native projected fields, coarse connectivity on readout of real MD frames

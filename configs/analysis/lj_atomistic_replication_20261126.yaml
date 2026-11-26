@@ -1,0 +1,15 @@
+reference_root: ${storage:simulation_runs}/lj3d-spatial-extension-20261126
+test_shards: [test-00, test-01, test-02, test-03]
+draws_per_parent: 4
+reference_draws: 4
+force_matching:
+  simulation_output: ${storage:simulation_runs}/lj3d-total-force-matched-replication-20261126
+  thermostat_seed: 291127501
+  checkpoint: 30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83
+coordinate_matching:
+  simulation_output: ${storage:simulation_runs}/lj3d-coordinate-matched-replication-20261126
+  thermostat_seed: 291127601
+  checkpoint: ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f
+seed_rule: declared model-specific base plus 4 times zero-based shard index plus draw index, independent of native noise
+acceptance: configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml
+evaluation: all 32 additional independent test parents, 4 native vs 4 model trajectories per initial phase-space state, no model refit or selection. Identical frozen acceptance applied separately to this replication, original and pooled 64 independent parents, with parent-block uncertainty and parent-stratified path permutations. Keep primary and replication visible irrespective of pooling.

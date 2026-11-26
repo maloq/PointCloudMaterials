@@ -21,6 +21,10 @@ Use the [evidence summary](../docs/encoder_research/evidence.md) to understand t
 | Are we predicting arrival, local birth, persistence or fate? | [Birth and fate](../docs/encoder_research/evidence.md#birth-and-fate) | [Birth-history study](birth_prediction_20260930/README.md) · [Structural response / appearance](structural_response_20261007/README.md) · [Canonical birth contract](../docs/datasets/nuclei_birth.md) |
 | What physical information does response supervision add? | [Simulator response](../docs/encoder_research/evidence.md#simulator-response) | [Response atlas](response_atlas_20261001/README.md) · [Local response](local_response_20261003/README.md) · [Continuous motion](continuous_motion_20261006/README.md) |
 | How well do Ni compressed models describe future observations? | [Nickel dynamics](../docs/encoder_research/evidence.md#nickel-dynamics) | [Ni response](ni_response_20261009/README.md) · [Ni latent simulator](ni_latent_sim_20261010/README.md) |
+| Does the frozen model reproduce how LJ nucleation changes with bath temperature? | [Matched quench at 0.50, 0.55 and 0.60](lj_temperature_transfer_20261126/README.md) | [Frozen contrasts and post-exposure restart](lj_temperature_transfer_20261126/PROTOCOL.md) |
+| Does the first-birth forecast depend on the specific unseeded melt? | [Correct launch, foreign launch, population incidence and birth-site controls](lj_melt_launch_specificity_20261126/README.md) | [Frozen forecasts](lj_spatial_dynamics_20261126/README.md) |
+| Can learned dynamics reproduce the time, geometry and fate of spontaneous LJ nuclei? | [Free spatial trajectories, atomic models and size transfer](lj_spatial_dynamics_20261126/README.md) | [Prospective spatial protocol](lj_spatial_dynamics_20261126/PROTOCOL.md) |
+| Can a simulator generate a persistent LJ nucleus from an unseeded melt? | [Atomistic, bottleneck and finite-site forecasts](lj_melt_birth_dynamics_20261126/README.md) | [Earlier short-window comparison](lj_melt_transition_20261126/README.md) |
 
 ## Next work
 

@@ -1,0 +1,17 @@
+base_config: configs/training/lj3d_total_force_match_20261126.yaml
+output: output/rate_memory_wm/lj-spatial-dynamics-20261126/analyses/coordinate-matched
+simulation_output: ${storage:simulation_runs}/lj3d-coordinate-matched-20261126
+microtrajectory_root: ${storage:simulation_runs}/lj3d-coordinate-microhistories-20261126
+thermostat_seed: 271127301
+run_id: lj-coordinate-match-20261126-1025
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, entity: teshbek, project: PointCloudMaterials, mode: online, name: lj-coordinate-match-20261126}
+microscopic_observations: 32 original training parents, four configurations per parent at same preselected frames [0,25,100,250]. Two genuine native new thermostat-free velocity-Verlet timesteps of 0.004 from each configuration with seeded Maxwell velocities at 0.55. Save only three float64 wrapped instantaneous coordinate observations, box, time and atom identity. Position dynamics with periodic nearest-image displacements. Initial velocities are not used by the learner.
+microvelocity_seed: 271127401
+observation_student: generic central linear radial hats, 1025 equally spaced on 0 to cutoff squared; infer coefficients from three position samples by matching second position increments at middle configuration. No pair, energy, total-force or launch-velocity training targets and no known interaction energy formula. Native per-component clip of 150 in integration is known; omit censored second increments. Solve same fixed roughness 0.1 and ridge 1e-9 after dividing coordinate residuals by squared timestep for numerical scaling.
+checkpoint: one direct train-only solve; same independent prospective 32 N2048 parents ×4 draws and 16 N4000 ×2 draws, replace inference seeds, unchanged locked acceptance contract including physical metrics and replicate controls.
+transfer_output: output/rate_memory_wm/lj-spatial-dynamics-20261126/analyses/coordinate-matched/transfer-4000
+transfer_simulation_output: ${storage:simulation_runs}/lj3d-coordinate-matched-n4000-20261126
+transfer_seed: 271127501
+acceptance: configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml

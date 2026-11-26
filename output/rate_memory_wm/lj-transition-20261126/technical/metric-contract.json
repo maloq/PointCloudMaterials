@@ -1,0 +1,17 @@
+{
+  "family": "lj_frozen_transition",
+  "files": {
+    "configs/training/rmwm_lj3d_frozen_transition.yaml": "571853606bca91cde9a5a8d48126094703bf93ab9d980f0dccb1bc4aab7092cd",
+    "docs/metrics/lj_frozen_transition.md": "2b43f1727d4228298939f0651bf9c59dfc6438cccca2ba8599a298d9b0959bc9",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+    "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+    "src/training_methods/rate_memory_wm/eval/melt_transition.py": "e0e15c8b4591b83e81cf6fe4258dbebd7518b9a7f2a5de904b0d40e21e7106a6",
+    "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+    "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218",
+    "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+    "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+    "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+    "src/training_methods/rate_memory_wm/models/neural_gle.py": "1ad0c9b07b990faac5a06e4ccc91e51693005e8383b6dfc9a076d87d97815b69"
+  }
+}

@@ -1,0 +1,13 @@
+collection: lj3d-melt-birth-confirm-20261126
+output: ${storage:simulation_runs}/lj3d-melt-birth-confirm-20261126
+common:
+  parent_config: configs/training/rmwm_lj3d_reference_v1.yaml
+  liquids: 8
+  production_temperature: 0.55
+  max_macros: 299
+  persistence_frames: 6
+  minimum_overlap: 0.5
+  post_frames: 299
+shards:
+  confirm-00: {role: test, seed: 261126301}
+  confirm-01: {role: test, seed: 261126302}

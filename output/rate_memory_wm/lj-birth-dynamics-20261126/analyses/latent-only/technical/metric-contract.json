@@ -1,0 +1,10 @@
+{
+  "family": "lj_latent_only",
+  "files": {
+    "configs/training/rmwm_lj3d_latent_only.yaml": "5d40c0c00f8f4599751b3813c83f497a4687f4044811f3d53544723c07e19722",
+    "docs/metrics/lj_latent_only.md": "5f8f92ec372870b87758743dcba0b80c5bcadeaabed9c1994227990e8e710549",
+    "src/training_methods/rate_memory_wm/melt_latent_only.py": "0d8d771edc5b10cd4d7308e2acda18803f92ae0956079f3d52d97f84678a7fd5",
+    "src/training_methods/rate_memory_wm/eval/melt_latent_only.py": "92eef3c26374a36a10fd87b9f56aeaedc7b3efd710c2fad0415aa146a5bf000a",
+    "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218"
+  }
+}

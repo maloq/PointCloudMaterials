@@ -1,0 +1,14 @@
+{
+  "family": "lj_melt_duration",
+  "files": {
+    "configs/training/rmwm_lj3d_melt_continuation.yaml": "730647564302017a6f274120ef6e31215913e72da113dc5b9df520f7a793076d",
+    "docs/metrics/lj_melt_duration.md": "2ac32d3d36be1fdcf0bb0993658e6abc99726fec5c1ef51d0d4e9410cdabeb02",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/eval/melt_duration.py": "893f9cede33338e2b1d172402c9c017d665b72ed1249249619e84fc76814a48d",
+    "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+    "src/training_methods/rate_memory_wm/eval/melt_layers.py": "b3549e590429b0f581fa956a448e7d7782b45ac92f5094f8d5090a92a9c37e54",
+    "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+    "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+    "src/training_methods/rate_memory_wm/probes/info_probes.py": "92b7168d006068c499a1f893f6f72c878f14ace7fea53e3c703b0b892661d17a"
+  }
+}

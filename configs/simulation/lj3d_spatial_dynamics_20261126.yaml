@@ -1,0 +1,30 @@
+collection: lj3d-spatial-dynamics-20261126
+output: ${storage:simulation_runs}/lj3d-spatial-dynamics-20261126
+common:
+  parent_config: configs/training/rmwm_lj3d_reference_v1.yaml
+  liquids: 8
+  production_temperature: 0.55
+  max_macros: 299
+  persistence_frames: 6
+  minimum_overlap: 0.5
+  post_frames: 299
+shards:
+  train-00: {role: train, seed: 271126101}
+  train-01: {role: train, seed: 271126102}
+  train-02: {role: train, seed: 271126103}
+  train-03: {role: train, seed: 271126104}
+  train-04: {role: train, seed: 271126105}
+  train-05: {role: train, seed: 271126106}
+  train-06: {role: train, seed: 271126107}
+  train-07: {role: train, seed: 271126108}
+  test-00: {role: test, seed: 271126201}
+  test-01: {role: test, seed: 271126202}
+  test-02: {role: test, seed: 271126203}
+  test-03: {role: test, seed: 271126204}
+replicates:
+  split: test
+  independent_draws_beyond_native: 3
+  seed_base: 271126600
+  seed_rule: seed_base + 10 * zero_based_test_shard + draw_id
+  draw_ids: [1, 2, 3]
+  total_draws_per_parent: 4

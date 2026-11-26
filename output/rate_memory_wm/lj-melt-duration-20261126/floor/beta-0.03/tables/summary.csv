@@ -1,0 +1,2 @@
+variant,modality,bottleneck,beta,memory_len,memory_mode,train_loss,test_loss,rate_bits_per_node,delta_i_comm_all_bits,delta_i_comm_pre_bits,memory_recovered_info_bits,committor_r2,n_core_r2,n_pre_r2,dp_r2,latent_shooting_r2,transition_path_w2,chapman_kolmogorov_error,rollout_finite_fraction,memory_kernel_norm
+rmwm,M4,vib,0.03,4,prony_s4d,36.89511775970459,39.971285343170166,8.030909657478333,,,,,,,,,,,,4.400782585144043

@@ -1,0 +1,19 @@
+base: configs/training/rmwm_lj3d_birth_dynamics.yaml
+fit_shards: [train-00, train-01, train-02, train-03]
+development: [historical, test-00, test-01]
+confirmation: [confirm-00, confirm-01]
+sites: 2048
+grid: 8
+epochs: 24
+batch: 256
+learning_rate: 0.015
+seed: 261126811
+run_id: lj-birth-dynamics-20261126-sites
+checkpoint: last
+slot_positions: smoothed periodic coordinates at launch
+membership: current group-specific recruitment and retention logits, logistic noise, exact learned size
+primary_event: six frames above 200 with net growth and at least half the smaller site set retained per step
+endpoints: [79.6, 119.6]
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-birth-dynamics-20261126-sites}

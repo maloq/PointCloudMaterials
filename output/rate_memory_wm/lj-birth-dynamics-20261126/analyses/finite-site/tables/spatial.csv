@@ -1,0 +1,16 @@
+cohort,metric,parents,median
+historical,mdl_onset_r,4,0.9967879612194864
+historical,mdl_shift_r,4,0.10032389468888171
+historical,mdl_churn,4,0.08513558048166728
+historical,mdl_support,4,110.33216816952354
+historical,mdl_peak_members,4,6.6741652986594495
+development,mdl_onset_r,16,0.9966421825768392
+development,mdl_shift_r,16,0.11267680772397594
+development,mdl_churn,16,0.08375399822809723
+development,mdl_support,16,118.32415839729833
+development,mdl_peak_members,16,6.528097192839505
+confirmation,mdl_onset_r,16,0.996698213469734
+confirmation,mdl_shift_r,16,0.10275194576551797
+confirmation,mdl_churn,16,0.08357894810544855
+confirmation,mdl_support,16,117.657775181596
+confirmation,mdl_peak_members,16,6.649886677216511

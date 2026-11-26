@@ -1830,6 +1830,227 @@
       "src/research/spatial_distance/model.py": "2943b7c35fc32e32751043b10a245d6bbcc243bd2666c63c10a8ebef866870c7"
     }
   },
+  "lj_atomistic_replication": {
+    "files": {
+      "configs/analysis/lj_atomistic_replication_20261126.yaml": "d5db9de0682c043f07a09ec0c4828d2e37c1d644117bb91204804bb3471c02c1",
+      "configs/analysis/lj_atomistic_replication_n4000_20261126.yaml": "8cacbaea6368677bcdd21dc2700a9c91d39a8b33a57debcd1ac0dc72733ae291",
+      "configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml": "c9ab31d3c1fd719c8280f529dab45cdc9c59692c04ceb1e0ec5c95c5a3274362",
+      "docs/metrics/lj_atomistic_replication.md": "30d7277a093444ca99f217d1d13ef2ac3afaff22de3b82e2fdad86444212f5d9",
+      "docs/metrics/lj_total_force_match.md": "4d8628cd6c2a6b675e725375406b721e881b4dc3e60f40bcdba0fe178be15d97",
+      "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+      "src/training_methods/rate_memory_wm/eval/atomistic_replication.py": "d4e8ef7ad4bf95a8772f07dea46b07796eba325c0c9b011ef0ed990ce1ea8875",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12"
+    }
+  },
+  "lj_atomistic_temperature": {
+    "files": {
+      "docs/metrics/lj_atomistic_temperature.md": "2f576f712fb8137be1d72328d94e1f94dc2b285052edd57fb1f933e8d69e817e",
+      "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/eval/temperature_atomistic.py": "726b093d36a82d4c1e442b5b798025186a03c285bc1913e4591c493578c86ace",
+      "src/training_methods/rate_memory_wm/eval/temperature_compact.py": "a61ea0c4aa74dab8d7431e45d04ebfa77a5bb547ff667d7b38e7bfa5eb93d7f6"
+    }
+  },
+  "lj_birth_landmark": {
+    "files": {
+      "docs/metrics/lj_birth_landmark.md": "b04d155c635e33966eb092256886363f41e9dca60985a483f866d05ab9af30e1",
+      "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+      "src/training_methods/rate_memory_wm/eval/melt_birth_landmark.py": "1c0690121db354ca806cb7d12bc6ef91c8c32748c037ad3c1c24de543fe79fcd",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd",
+      "src/training_methods/rate_memory_wm/melt_spatial_cache.py": "644356e2c136f31313fd0c2bfcdae1136c84e33262a99b6244914c322310f024"
+    }
+  },
+  "lj_birth_launch_specificity": {
+    "files": {
+      "docs/metrics/lj_birth_launch_specificity.md": "bb360384eec4de5f8e77e937efd858c8cf7c9ae218fccb6a4350bed128e0f4b6",
+      "src/training_methods/rate_memory_wm/eval/atomistic_replication.py": "d4e8ef7ad4bf95a8772f07dea46b07796eba325c0c9b011ef0ed990ce1ea8875",
+      "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2"
+    }
+  },
+  "lj_component_kinetics": {
+    "files": {
+      "configs/training/rmwm_lj3d_birth_dynamics.yaml": "b6567884a92f64317ddc22402edcefbb0e6d1c3e9defe964400e5194c027fd2e",
+      "docs/metrics/lj_component_kinetics.md": "5dc4ebff45e32221e847013144fd481b09c6f7ab83ca953fc85420b47110b658",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/unseeded.py": "fe6cd89fc98cf342d118cf707dfb2461c7769de3afad43f2969b1f3219b2203f",
+      "src/training_methods/rate_memory_wm/eval/melt_birth_dynamics.py": "7636e6dc0cb0058e1e1da2df925af0c223119cd86eb192f8bffca796cc3a1bc4",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/melt_birth_dynamics.py": "df068964c14085d7b0140d7dd739bebd9c489aab69e6fe80f9525f5fa6461ffb"
+    }
+  },
+  "lj_coordinate_fate": {
+    "files": {
+      "configs/analysis/lj_coordinate_dissolution_20261126.yaml": "674ef1172a8e91435f5fabf6d8f37ca8fcb8b98bfefc7311e0e772ad10b3dc2d",
+      "docs/metrics/lj_coordinate_fate.md": "d7025f11659e5c5aa0376417fcb5b1643f342ddbf6e3ac6e36408dc1df163884",
+      "src/training_methods/rate_memory_wm/envs/coordinate_fates.py": "59ff01606605ea6be8dbc97e2739cb84abcf671c7f6098efd439b3d88f65451b",
+      "src/training_methods/rate_memory_wm/eval/coordinate_fates.py": "5dae24f48483bc449ed4a25bfb54be526df46a368a4112e10f2cad251b2a807e",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12"
+    }
+  },
+  "lj_fate_pairing": {
+    "files": {
+      "docs/metrics/lj_fate_pairing.md": "41845e5558ccadb6606e84f5646e1abb7cd511be8cb2822918cb236e9fd34a88",
+      "src/training_methods/rate_memory_wm/eval/coordinate_fates.py": "5dae24f48483bc449ed4a25bfb54be526df46a368a4112e10f2cad251b2a807e",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+      "src/training_methods/rate_memory_wm/eval/melt_fate_pairing.py": "16f6c3f9c7fe1f155d661159564aead376551a526089851c2a0cf0b815e9c730"
+    }
+  },
+  "lj_finite_site_birth": {
+    "files": {
+      "docs/metrics/lj_finite_site_birth.md": "422ef15c5580e3cbbb9c443a9710a9f17a419440f6c87d6be47e9fda54a30529",
+      "src/training_methods/rate_memory_wm/eval/melt_birth_dynamics.py": "7636e6dc0cb0058e1e1da2df925af0c223119cd86eb192f8bffca796cc3a1bc4",
+      "src/training_methods/rate_memory_wm/eval/melt_birth_sites.py": "75cab9551797c46b8411547ef5883c8232eaa74af2b8f89547be83ff549a4f7b",
+      "src/training_methods/rate_memory_wm/eval/melt_birth_sites_report.py": "eadae342eff396eb0aeb37fab3c3beff248e7b0aff7c1be8eb616a9dea7d16db",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/melt_birth_dynamics.py": "df068964c14085d7b0140d7dd739bebd9c489aab69e6fe80f9525f5fa6461ffb",
+      "src/training_methods/rate_memory_wm/melt_birth_sites.py": "d1af839b16fed122ae127dda3c671770f8953c758587249941fa5accbb17bc41"
+    }
+  },
+  "lj_frozen_transition": {
+    "files": {
+      "configs/training/rmwm_lj3d_frozen_transition.yaml": "571853606bca91cde9a5a8d48126094703bf93ab9d980f0dccb1bc4aab7092cd",
+      "docs/metrics/lj_frozen_transition.md": "2b43f1727d4228298939f0651bf9c59dfc6438cccca2ba8599a298d9b0959bc9",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+      "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+      "src/training_methods/rate_memory_wm/eval/melt_transition.py": "e0e15c8b4591b83e81cf6fe4258dbebd7518b9a7f2a5de904b0d40e21e7106a6",
+      "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+      "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218",
+      "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+      "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+      "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+      "src/training_methods/rate_memory_wm/models/neural_gle.py": "1ad0c9b07b990faac5a06e4ccc91e51693005e8383b6dfc9a076d87d97815b69"
+    }
+  },
+  "lj_latent_only": {
+    "files": {
+      "configs/training/rmwm_lj3d_latent_only.yaml": "5d40c0c00f8f4599751b3813c83f497a4687f4044811f3d53544723c07e19722",
+      "docs/metrics/lj_latent_only.md": "5f8f92ec372870b87758743dcba0b80c5bcadeaabed9c1994227990e8e710549",
+      "src/training_methods/rate_memory_wm/eval/melt_latent_only.py": "92eef3c26374a36a10fd87b9f56aeaedc7b3efd710c2fad0415aa146a5bf000a",
+      "src/training_methods/rate_memory_wm/melt_latent_only.py": "0d8d771edc5b10cd4d7308e2acda18803f92ae0956079f3d52d97f84678a7fd5",
+      "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218"
+    }
+  },
+  "lj_melt_duration": {
+    "files": {
+      "configs/training/rmwm_lj3d_melt_continuation.yaml": "730647564302017a6f274120ef6e31215913e72da113dc5b9df520f7a793076d",
+      "docs/metrics/lj_melt_duration.md": "2ac32d3d36be1fdcf0bb0993658e6abc99726fec5c1ef51d0d4e9410cdabeb02",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/eval/melt_duration.py": "893f9cede33338e2b1d172402c9c017d665b72ed1249249619e84fc76814a48d",
+      "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+      "src/training_methods/rate_memory_wm/eval/melt_layers.py": "b3549e590429b0f581fa956a448e7d7782b45ac92f5094f8d5090a92a9c37e54",
+      "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+      "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+      "src/training_methods/rate_memory_wm/probes/info_probes.py": "92b7168d006068c499a1f893f6f72c878f14ace7fea53e3c703b0b892661d17a"
+    }
+  },
+  "lj_melt_forecast": {
+    "files": {
+      "docs/metrics/lj_melt_forecast.md": "f74371f80a932bdc96425c420e0ce93c7928091d37e4c60becfc2513f0355253",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+      "src/training_methods/rate_memory_wm/envs/schema.py": "d9ca38c8c10e771c2046f6091d181a380d28eacdcf903195aafb923c0b852513",
+      "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+      "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+      "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+      "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+      "src/training_methods/rate_memory_wm/models/field_decoder.py": "f1d3acc654364f79007859bb6367c17e37f2095d86c3301d8cf875d1d6f724c4",
+      "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+      "src/training_methods/rate_memory_wm/models/harmonics.py": "476e1808753d7a753dbd6eb2d5099508fbcb763bd52a193727d37fac5c97f4cb",
+      "src/training_methods/rate_memory_wm/models/neural_gle.py": "1ad0c9b07b990faac5a06e4ccc91e51693005e8383b6dfc9a076d87d97815b69"
+    }
+  },
+  "lj_observed_transition": {
+    "files": {
+      "configs/training/rmwm_lj3d_physical_transition.yaml": "c4ea8daaed82f5082f97d558a5a575a1e8c270f08d8fe99b8988635107575196",
+      "docs/metrics/lj_observed_transition.md": "474a0727ab21519a35666747c6a71df8609695e2fae3502be7b339125662e764",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+      "src/training_methods/rate_memory_wm/eval/melt_transition.py": "e0e15c8b4591b83e81cf6fe4258dbebd7518b9a7f2a5de904b0d40e21e7106a6",
+      "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+      "src/training_methods/rate_memory_wm/melt_physical_transition.py": "f7b406af6cbb5aecacc7aaf8e06c3711951d6ad0b46d41a2672d159141052125",
+      "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218"
+    }
+  },
+  "lj_prestructure_layers": {
+    "files": {
+      "configs/analysis/lj_melt_prestructure_layers.yaml": "bebba85dde918af114562e7c96557f2d8652d572e8cafd185b6acb3d8e578a56",
+      "docs/metrics/lj_prestructure_layers.md": "07ae54ef0d4014d48cb3d2fdd0c3cb9dc47234028a81ee16cb72421aa5a74b28",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/lj3d.py": "9b9b2f348020e2cdbcaffa558bc4e3d1b9b26601be0fdadede15193b43c743e0",
+      "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+      "src/training_methods/rate_memory_wm/envs/unseeded.py": "fe6cd89fc98cf342d118cf707dfb2461c7769de3afad43f2969b1f3219b2203f",
+      "src/training_methods/rate_memory_wm/eval/melt_figures.py": "ec1eb269e710de35661542ecb1ccbe554acd78e4b003dee8a91ea9e022634c67",
+      "src/training_methods/rate_memory_wm/eval/melt_layers.py": "b3549e590429b0f581fa956a448e7d7782b45ac92f5094f8d5090a92a9c37e54",
+      "src/training_methods/rate_memory_wm/eval/melt_replay.py": "64cda14cd478878c5a756f224efafba00f1758caafb190d125d36a2b840f33be",
+      "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+      "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+      "src/training_methods/rate_memory_wm/models/harmonics.py": "476e1808753d7a753dbd6eb2d5099508fbcb763bd52a193727d37fac5c97f4cb",
+      "src/training_methods/rate_memory_wm/probes/info_probes.py": "92b7168d006068c499a1f893f6f72c878f14ace7fea53e3c703b0b892661d17a"
+    }
+  },
+  "lj_prestructure_layers_v2": {
+    "files": {
+      "configs/analysis/lj_melt_prestructure_layers.yaml": "bebba85dde918af114562e7c96557f2d8652d572e8cafd185b6acb3d8e578a56",
+      "docs/metrics/lj_prestructure_layers_v2.md": "b56ec2b0dd756b1c63920ab06bacf5039c9f6b904312f397ecc1c537e1e5e5bb",
+      "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+      "src/training_methods/rate_memory_wm/envs/lj3d.py": "233fb49a1b851d19dd218b7b4d693e8c684873dc271c917773195394d09fdd3a",
+      "src/training_methods/rate_memory_wm/envs/lj3d_melt.py": "482521cd4f12ca8ee776cedd6df648a15a5e355113988cd2c9779cd7b7ac0087",
+      "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+      "src/training_methods/rate_memory_wm/envs/unseeded.py": "fe6cd89fc98cf342d118cf707dfb2461c7769de3afad43f2969b1f3219b2203f",
+      "src/training_methods/rate_memory_wm/eval/melt_figures.py": "ec1eb269e710de35661542ecb1ccbe554acd78e4b003dee8a91ea9e022634c67",
+      "src/training_methods/rate_memory_wm/eval/melt_layers.py": "b3549e590429b0f581fa956a448e7d7782b45ac92f5094f8d5090a92a9c37e54",
+      "src/training_methods/rate_memory_wm/eval/melt_layers_report.py": "104bc2c1ad611a349061d6065db8b9f674866694254694bcc3f240bbe7befe33",
+      "src/training_methods/rate_memory_wm/eval/melt_replay.py": "64cda14cd478878c5a756f224efafba00f1758caafb190d125d36a2b840f33be",
+      "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+      "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+      "src/training_methods/rate_memory_wm/models/harmonics.py": "476e1808753d7a753dbd6eb2d5099508fbcb763bd52a193727d37fac5c97f4cb",
+      "src/training_methods/rate_memory_wm/probes/info_probes.py": "92b7168d006068c499a1f893f6f72c878f14ace7fea53e3c703b0b892661d17a"
+    }
+  },
+  "lj_spatial_generation": {
+    "files": {
+      "docs/metrics/lj_spatial_generation.md": "8ec55da5adac1ea9452a690b7f1e0a03893feffaeec0a0ea4eaacbd745241223",
+      "src/training_methods/rate_memory_wm/eval/melt_component_audit.py": "6a4834ff6da82eb558b51c862436daebfdbf69b0d319e62e1dc42ad2988d7558",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/eval/melt_spatial_conditional.py": "1c385a4b7f46c71e4b9815a40cb96e4aeefe8545c8a8e18e1d77b214b1e22b25",
+      "src/training_methods/rate_memory_wm/eval/melt_spatial_kinetics.py": "22bc53044711de3014c86fba084bf253f2c0cd8745259d7b6e28faee3f6a239d",
+      "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd"
+    }
+  },
+  "lj_temperature_response": {
+    "files": {
+      "docs/metrics/lj_temperature_response.md": "f8fce3b629e6b9432283fba7cdee1199eb394e0ca776a87efdab2ff762db9770",
+      "experiments/lj_temperature_transfer_20261126/ARCHIVE-NOTE.md": "9b6bacb603f7538709963a78d0f46e0d5e03eda0f05e8d7858c7ee2088f5d747",
+      "experiments/lj_temperature_transfer_20261126/PROTOCOL.md": "56c783463e92137a417b659796997ec0d4a68696ff32f8f0fd8a86eff8a11665",
+      "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/eval/melt_spatial_kinetics.py": "22bc53044711de3014c86fba084bf253f2c0cd8745259d7b6e28faee3f6a239d",
+      "src/training_methods/rate_memory_wm/eval/temperature_kinetic.py": "e2e35040ac60f698ec60dec047efe1e0b046d9748e946528313d5d1335d2e58b",
+      "src/training_methods/rate_memory_wm/eval/temperature_response.py": "8e0882ebc0a0881a38031583cd41f2e251874b3a6849eb2dea3e98a2967c8b63"
+    }
+  },
+  "lj_total_force_match": {
+    "files": {
+      "configs/analysis/lj_force_match_transfer_20261126.yaml": "218145c2aa8f72d6e50a5483bb805e9e5cb10288f02aa36d6bd9f4681b4b1b18",
+      "configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml": "c9ab31d3c1fd719c8280f529dab45cdc9c59692c04ceb1e0ec5c95c5a3274362",
+      "configs/training/lj3d_coordinate_match_20261126.yaml": "aeedc5503a1327e14fe7f8aa9601f0908d09cafeea9bcb8f70ce9bd6492c09b2",
+      "configs/training/lj3d_total_force_match_20261126.yaml": "d25823b47c198ead860aa106d41d0155f399490ec041ce21ce02c6f9b9a1881f",
+      "docs/metrics/lj_total_force_match.md": "4d8628cd6c2a6b675e725375406b721e881b4dc3e60f40bcdba0fe178be15d97",
+      "src/training_methods/rate_memory_wm/central_radial.py": "433141d0205d3d73c8ae80348336c395a16cc956ea45b9c40581bc5f597ab476",
+      "src/training_methods/rate_memory_wm/coordinate_match.py": "9a4cd0945854c3b696d07e2d41dea9acae76f0ab1e67626e820a5928037526c8",
+      "src/training_methods/rate_memory_wm/envs/coordinate_microtrace.py": "6d0044c451259e6dcf4e48126e084c83e44cc69c7a770a98be87a2d7654075a7",
+      "src/training_methods/rate_memory_wm/envs/force_matched.py": "a56bac3b66473cbb85d4b4ef2f90c1158aa57fb8bbee1a25535f4f68015c978b",
+      "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/lj_force_match.py": "a8462ebaa105740625d097acd6f2fcd6a98107f155c005cd43fb4f3f14793173"
+    }
+  },
   "local_predictability": {
     "files": {
       "docs/metrics/local_predictability.md": "c3ce04f40dc69fc009e7cd13b783e0643533644116a41622fc5ecf35fb8032db",
@@ -4742,6 +4963,32 @@
       "src/research/trajectory_stability/metrics.py": "2d7022fb4f62da5b2e68007a37d4a50f741aea25e4f940c5efa3cc7757dbfca3",
       "src/research/trajectory_stability/prepare.py": "feabef2b9b628db2eb1bb15836e96a131721f48ca7241ee515904c84ff6e6cda",
       "src/research/trajectory_stability/report.py": "9bb54e4553737c8a162695b520febb6d2f33946230becac2ac2eabb08cd5e084"
+    }
+  },
+  "lj_temperature_response_overview": {
+    "files": {
+      "docs/metrics/lj_temperature_response_overview.md": "dac3e8c8a48a12a6dce858593815a65d20bc0e914255c9b42025c5f4f0396401",
+      "src/training_methods/rate_memory_wm/eval/temperature_overview.py": "c3bb92bcdb6599173875fe21b81fd5e8e83a1d69259f8e8be5ccc90511c3a4e6",
+      "src/training_methods/rate_memory_wm/eval/temperature_atomistic.py": "726b093d36a82d4c1e442b5b798025186a03c285bc1913e4591c493578c86ace",
+      "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+      "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12"
+    }
+  },
+  "lj_temperature_slow_field": {
+    "files": {
+      "docs/metrics/lj_temperature_slow_field.md": "7c3d1be3cd3e608dbff6c9205402e454cd4a2a28fd686ec565bf8c735105fb36",
+      "configs/analysis/lj_temperature_slow_field_20261126.yaml": "fa32cf8cbca4b4ec39afffe29374b93736cf0daa9bdbf8a9619692daf95c26a9",
+      "configs/training/rmwm_lj3d_slow_field.yaml": "11afdde492cfde2d21d7052b152df648035ddd7f34ee30b15fd1a6b723e1ccb4",
+      "src/training_methods/rate_memory_wm/eval/temperature_slow_scores.py": "e1ade7c3db100df6aac018445c711b3c8d890a3fead2195a8fbb63f493730e72",
+      "src/training_methods/rate_memory_wm/eval/temperature_slow_field.py": "e187a075cbc41c6fc0b8c560f8a94b90f77d1ef88d1e80e06dd10e22aebb496a",
+      "src/training_methods/rate_memory_wm/eval/temperature_compact.py": "a61ea0c4aa74dab8d7431e45d04ebfa77a5bb547ff667d7b38e7bfa5eb93d7f6",
+      "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+      "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd",
+      "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+      "src/training_methods/rate_memory_wm/melt_slow_field.py": "a88d7ca5681f8ca2ce30130086ff696c7ba9a8420bb549722cbefeee73ddce4d",
+      "src/training_methods/rate_memory_wm/melt_latent_only.py": "0d8d771edc5b10cd4d7308e2acda18803f92ae0956079f3d52d97f84678a7fd5",
+      "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218",
+      "src/training_methods/rate_memory_wm/melt_spatial_readout.py": "a67e35572573040b8ca3879bcd2192e20d8d41b875bea5a2b3e68dec53ed0774"
     }
   }
 }

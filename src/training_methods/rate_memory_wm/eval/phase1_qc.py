@@ -27,6 +27,9 @@ def run_phase1_lj3d_qc(zarr_path: str | Path, output_dir: str | Path) -> dict[st
 
     store = zarr.open_group(str(zpath), mode="r")
     meta = dict(store.attrs.get("metadata", {}))
+    if meta.get("protocol") != "spontaneous_pure_melt_birth_backtracking":
+        from .phase1_melt_qc import run_phase1_lj3d_qc as run_melt_qc
+        return run_melt_qc(zpath, out)
     p_comm = np.asarray(store["p_committor"][:])            # [N_anc]
     ncp_curr = np.asarray(store["n_core_pre_curr"][:])      # [N_anc, 2]
     ncp_fut = np.asarray(store["n_core_pre_fut"][:])        # [N_anc, M_sw, K, 2]

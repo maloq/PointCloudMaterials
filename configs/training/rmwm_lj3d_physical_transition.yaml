@@ -1,0 +1,9 @@
+latent_plan: configs/training/rmwm_lj3d_frozen_transition.yaml
+long_history: ${dataset:lj3d-unseeded-cold-20261126}
+long_sha256: 149654969408f1d72cfc7128a2ba6d65199d7a509d704094a1b89ce108d3794c
+output: output/rate_memory_wm/lj-transition-20261126/analyses/physical-transition
+run_id: lj-transition-20261126-physical
+stride: 12
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-anchored-physical-transition-20261126}

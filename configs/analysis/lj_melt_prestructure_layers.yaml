@@ -1,0 +1,11 @@
+study: output/rate_memory_wm/lj-fates-20261126
+analysis: prestructure-layers
+beta: 0.03
+observations: ${dataset:lj3d-melt-shooting-20261126}
+history: ${dataset:lj3d-unseeded-cold-20261126}
+replay: ${storage:scratch}/lj-prestructure-layer-inputs.h5
+early_last_macro: 58
+display_macros: [0, 44, 58, 59, 182]
+cell: 0
+alpha: 1.0
+posterior_seed: 271126

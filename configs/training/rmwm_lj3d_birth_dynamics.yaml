@@ -1,0 +1,17 @@
+output: output/rate_memory_wm/lj-birth-dynamics-20261126
+encoder_recipe: configs/training/rmwm_lj3d_frozen_transition.yaml
+train_shards: [train-00, train-01, train-02, train-03]
+fresh_shards: [test-00, test-01]
+historical_shards: [historical]
+period: 8
+per_parent_neighbors: 4
+neighbors: 64
+forecast_branches: 128
+spatial_epochs: 24
+spatial_batch: 256
+lr: 0.015
+seed: 26112677
+run_id: lj-birth-dynamics-20261126-block8
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-birth-dynamics-20261126-block8}

@@ -19,8 +19,23 @@ from .order_params import (
 )
 
 
+def _uses_melt_protocol(options):
+    historical_fields = (
+        "cryst_absorb_threshold", "melt_absorb_threshold", "equil_steps", "train_parents", "preparation_t_star"
+    )
+    return any(field in options for field in historical_fields) or isinstance(options.get("parent_macros"), (list, tuple))
+
+
 @dataclass(frozen=True)
 class LJ3DSwarmConfig:
+    def __new__(cls, *args, **kwargs):
+        # Old saved recipes construct this public class directly with the original protocol's fields.
+        if _uses_melt_protocol(kwargs):
+            from .lj3d_melt import LJ3DSwarmConfig as MeltConfig
+            return MeltConfig(*args, **kwargs)
+        return super().__new__(cls)
+
+
     n_atoms: int = 2048                # 4 * 8^3 = 2048 atoms
     rho_star: float = 0.990            # supercooled liquid density at fast spontaneous-nucleation TTT nose
     t_star: float = 0.58               # deep supercooling for spontaneous pure-melt birth (zero artificial seeds!)
@@ -171,12 +186,14 @@ def _integrate_verlet_segment(
     verlet_k: int,
     rebuild_every: int,
     vib_window: int = 0,
+    frozen_mask: torch.Tensor | None = None,
     force_fn=None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Integrate `steps` of unbiased BAOAB Langevin MD using Verlet neighbor lists and phonon-window averaging."""
+    """Integrate `steps` of BAOAB Langevin MD using Verlet neighbor lists and optional phonon-window averaging."""
     fn = force_fn or get_fast_lj_verlet(pos.is_cuda and pos.shape[1] >= 512)
     v_idx = build_verlet_list(pos, box_len, max_k=verlet_k)
     forces, atom_e = fn(pos, v_idx, box_len, r_cut)
+    p_pin = pos.clone() if frozen_mask is not None else pos
 
     half_dt = 0.5 * dt
     c1 = math.exp(-gamma * dt)
@@ -201,8 +218,15 @@ def _integrate_verlet_segment(
         else:
             vel = c1 * vel
         pos = (pos + half_dt * vel) % box_len
+
+        if frozen_mask is not None:
+            pos = torch.where(frozen_mask.unsqueeze(-1), p_pin, pos)
+            vel = torch.where(frozen_mask.unsqueeze(-1), torch.zeros_like(vel), vel)
+
         forces, atom_e = fn(pos, v_idx, box_len, r_cut)
         vel = vel + half_dt * forces
+        if frozen_mask is not None:
+            vel = torch.where(frozen_mask.unsqueeze(-1), torch.zeros_like(vel), vel)
 
         d_step = pos - p_prev
         d_step = d_step - box_len * torch.round(d_step / box_len)
@@ -227,6 +251,76 @@ def _integrate_verlet_segment(
         cage_var = torch.zeros((*pos.shape[:-1], 1), device=pos.device, dtype=pos.dtype)
 
     return pos, vel, atom_e, r_bar, cage_var, unwrapped_total
+
+
+@torch.no_grad()
+def prepare_lj_liquids(
+    cfg, fcc_pos: torch.Tensor, box_len: float, radii: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Melt and quench independent cells. Zero radius releases every atom during preparation."""
+    dev = fcc_pos.device
+    n_anc = len(radii)
+    pos_out = []
+    vel_out = []
+    batch_prep = min(128, n_anc)
+    center = torch.full((1, 1, 3), 0.5 * box_len, device=dev)
+
+    for st in range(0, n_anc, batch_prep):
+        ed = min(st + batch_prep, n_anc)
+        r_b = radii[st:ed]
+        p = fcc_pos.unsqueeze(0).expand(ed - st, -1, -1).clone()
+        # Randomize center inside periodic box so grid encoders never see a fixed spatial bias at (0.5, 0.5, 0.5)!
+        rand_c = torch.rand((ed - st, 1, 3), device=dev) * box_len
+        p_shifted = (p + (rand_c - center)) % box_len
+        dist_c = periodic_displacement(rand_c, p_shifted, box_len).norm(dim=-1)
+        f_mask = dist_c < r_b.unsqueeze(-1)
+
+        # Disorder exterior crystal symmetry + melt thoroughly above Born limit at T* = 5.0
+        p_init = torch.where(f_mask.unsqueeze(-1), p_shifted, (p_shifted + 0.45 * torch.randn_like(p_shifted)) % box_len)
+        v_init = torch.randn_like(p_init) * math.sqrt(5.0)
+        melt_steps = max(80, cfg.equil_steps)
+        p_m, v_m, _, _, _, _ = _integrate_verlet_segment(
+            p_init, v_init,
+            box_len=box_len, steps=melt_steps, dt=cfg.dt_md, t_star=5.0, gamma=3.0,
+            r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
+            frozen_mask=f_mask,
+        )
+        # Quench exterior liquid to supercooled T* while seed remains pinned so solid-liquid interface equilibrates
+        v_q = torch.randn_like(p_m) * math.sqrt(cfg.t_star)
+        quench_steps = max(60, cfg.equil_steps // 2 + 50)
+        p_q, v_q, _, _, _, _ = _integrate_verlet_segment(
+            p_m, v_q,
+            box_len=box_len, steps=quench_steps, dt=cfg.dt_md, t_star=cfg.t_star, gamma=2.0,
+            r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
+            frozen_mask=f_mask,
+        )
+        v_q = torch.randn_like(p_q) * math.sqrt(cfg.t_star)
+        v_q = v_q - v_q.mean(dim=1, keepdim=True)
+        pos_out.append(p_q)
+        vel_out.append(v_q)
+
+    return torch.cat(pos_out, dim=0), torch.cat(vel_out, dim=0)
+
+
+def lj_anchor_compliance(p_a, box_len, c, *, generator=None):
+    """Four-direction tangent response used at LJ launch observations."""
+    b_j, n_atoms, _ = p_a.shape
+    tau_jvp = c.jvp_steps * c.dt_md
+
+    def short_det_force_flow(r_in: torch.Tensor) -> torch.Tensor:
+        f_0, _ = lj_forces_and_energies(r_in, box_len, r_cut=c.r_cut)
+        r_mid = r_in + 0.5 * (tau_jvp * tau_jvp) * f_0
+        f_1, _ = lj_forces_and_energies(r_mid, box_len, r_cut=c.r_cut)
+        return 0.5 * (f_0 + f_1)
+
+    raw_d = torch.randn((b_j, c.jvp_directions, n_atoms * 3), device=p_a.device, generator=generator)
+    q_d, _ = torch.linalg.qr(raw_d.transpose(1, 2))
+    t_dirs = q_d.transpose(1, 2).reshape(b_j, c.jvp_directions, n_atoms, 3)
+    cols = []
+    for p_i in range(c.jvp_directions):
+        _, jvp_f = torch.autograd.functional.jvp(short_det_force_flow, p_a, t_dirs[:, p_i], create_graph=False)
+        cols.append(torch.sqrt(jvp_f.pow(2).sum(dim=-1) + 1e-8))
+    return torch.stack(cols, dim=-1), t_dirs
 
 
 @torch.no_grad()
@@ -443,7 +537,13 @@ def generate_lj3d_swarm_dataset(
     cfg: LJ3DSwarmConfig | dict[str, Any] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Generate 3D Lennard-Jones spontaneous liquid-origin nucleus-birth swarm dataset."""
+    from .lj3d_melt import LJ3DSwarmConfig as MeltConfig, generate_lj3d_swarm_dataset as generate_melt
+
+    if isinstance(cfg, MeltConfig):
+        return generate_melt(cfg)
     c = cfg if isinstance(cfg, LJ3DSwarmConfig) else LJ3DSwarmConfig(**(cfg or {}))
+    if isinstance(c, MeltConfig):
+        return generate_melt(c)
     dev = torch.device(c.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     torch.manual_seed(int(c.seed))
     t_start = time.perf_counter()
@@ -486,27 +586,11 @@ def generate_lj3d_swarm_dataset(
     jvp_comp_np = np.empty((n_anc, n_atoms, c.jvp_directions), dtype=np.float32)
     jvp_dirs_np = np.empty((n_anc, c.jvp_directions, n_atoms, 3), dtype=np.float32)
     jvp_batch = max(1, 8192 // max(1, n_atoms))
-    tau_jvp = c.jvp_steps * c.dt_md
-
-    def short_det_force_flow(r_in: torch.Tensor) -> torch.Tensor:
-        f_0, _ = lj_forces_and_energies(r_in, box_len, r_cut=c.r_cut)
-        r_mid = r_in + 0.5 * (tau_jvp * tau_jvp) * f_0
-        f_1, _ = lj_forces_and_energies(r_mid, box_len, r_cut=c.r_cut)
-        return 0.5 * (f_0 + f_1)
-
     for st in range(0, n_anc, jvp_batch):
         ed = min(st + jvp_batch, n_anc)
-        b_j = ed - st
-        p_a = pos_anchor_all[st:ed]
-        raw_d = torch.randn((b_j, c.jvp_directions, n_atoms * 3), device=dev)
-        q_d, _ = torch.linalg.qr(raw_d.transpose(1, 2))
-        t_dirs = q_d.transpose(1, 2).reshape(b_j, c.jvp_directions, n_atoms, 3)
-        cols = []
-        for p_i in range(c.jvp_directions):
-            _, jvp_f = torch.autograd.functional.jvp(short_det_force_flow, p_a, t_dirs[:, p_i], create_graph=False)
-            cols.append(torch.sqrt(jvp_f.pow(2).sum(dim=-1) + 1e-8))
-        jvp_comp_np[st:ed] = torch.stack(cols, dim=-1).cpu().numpy()
-        jvp_dirs_np[st:ed] = t_dirs.cpu().numpy()
+        compliance, directions = lj_anchor_compliance(pos_anchor_all[st:ed], box_len, c)
+        jvp_comp_np[st:ed] = compliance.cpu().numpy()
+        jvp_dirs_np[st:ed] = directions.cpu().numpy()
 
     # Optional streaming Zarr store
     zarr_store = None

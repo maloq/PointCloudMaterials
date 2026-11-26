@@ -1,0 +1,10 @@
+{
+  "family": "lj_coordinate_fate",
+  "files": {
+    "configs/analysis/lj_coordinate_dissolution_20261126.yaml": "674ef1172a8e91435f5fabf6d8f37ca8fcb8b98bfefc7311e0e772ad10b3dc2d",
+    "docs/metrics/lj_coordinate_fate.md": "d7025f11659e5c5aa0376417fcb5b1643f342ddbf6e3ac6e36408dc1df163884",
+    "src/training_methods/rate_memory_wm/envs/coordinate_fates.py": "59ff01606605ea6be8dbc97e2739cb84abcf671c7f6098efd439b3d88f65451b",
+    "src/training_methods/rate_memory_wm/eval/coordinate_fates.py": "5dae24f48483bc449ed4a25bfb54be526df46a368a4112e10f2cad251b2a807e",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12"
+  }
+}

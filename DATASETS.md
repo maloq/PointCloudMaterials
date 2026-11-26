@@ -1,5 +1,13 @@
 # Datasets: start here
 
+Two new cohorts continue the same 32 held-out 2,048-atom LJ phase points at reduced temperatures 0.50 and 0.60 with four independent continuations per temperature and parent. [Matched-temperature native and learned releases](docs/simulations/lj_temperature_transfer_20261126.md).
+
+The prospective LJ spatial forecast collection adds 64 training parents and 32 independent test parents at 2,048 atoms, with four reference MD continuations per test melt. A separate 4,000-atom transfer collection contains 16 new test parents with two native continuations each. A spontaneous-nucleus fate collection supplies first-entry states in two mass intervals and independent paired continuations. [Native and learned-force collections](docs/simulations/lj_spatial_dynamics_20261126.md). The extension adds 128 training parents and 32 independent four-draw test parents. The independent larger-box replication contains 24 additional 4,000-atom parents with four native realizations each.
+
+Unseeded LJ melt histories and shooting swarms at 0.4 LJ time-unit spacing are registered separately from the original 800-start seeded release. [Dataset and parent roles](docs/simulations/lj_melt_20261126.md).
+
+The fixed-horizon LJ birth release adds 32 training and 16 independent test parent liquids at T*=0.55, each observed from time zero through 119.6 LJ units. A separate confirmation release contains 16 additional test parents under the same protocol. Atomistic surrogate descendants have a separate registry entry. [Releases and parent roles](docs/simulations/lj_birth_fixed_20261126.md).
+
 **Al 0.01 ps retirement (October 23, complete):** Native 0.01 ps multi-frame
 payloads for sources 886/1004 and their archived prefixes are retired. All four
 existing exact 0.1 ps catalogue views are preserved as verified copies on WORK

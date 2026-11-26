@@ -1,0 +1,17 @@
+{
+  "family": "lj_melt_forecast",
+  "files": {
+    "docs/metrics/lj_melt_forecast.md": "f74371f80a932bdc96425c420e0ce93c7928091d37e4c60becfc2513f0355253",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+    "src/training_methods/rate_memory_wm/envs/schema.py": "d9ca38c8c10e771c2046f6091d181a380d28eacdcf903195aafb923c0b852513",
+    "src/training_methods/rate_memory_wm/eval/melt_forecast.py": "80acee720d21f72128eec3d1280152605d409d2a4a876c4bab3c1ac1117d56d9",
+    "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+    "src/training_methods/rate_memory_wm/method.py": "48f7373e489286179e196db46501594d341d8251259e26e09ca83295247ce941",
+    "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+    "src/training_methods/rate_memory_wm/models/field_decoder.py": "f1d3acc654364f79007859bb6367c17e37f2095d86c3301d8cf875d1d6f724c4",
+    "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+    "src/training_methods/rate_memory_wm/models/harmonics.py": "476e1808753d7a753dbd6eb2d5099508fbcb763bd52a193727d37fac5c97f4cb",
+    "src/training_methods/rate_memory_wm/models/neural_gle.py": "1ad0c9b07b990faac5a06e4ccc91e51693005e8383b6dfc9a076d87d97815b69"
+  }
+}

@@ -1,0 +1,13 @@
+source: configs/training/rmwm_lj3d_melt_rates.yaml
+layers: configs/analysis/lj_melt_prestructure_layers.yaml
+output: output/rate_memory_wm/lj-melt-duration-20261126
+parent_beta: 0.03
+parent_epoch: 20
+parent_steps: 320
+parent_sha256: 8f157f87121fd4ad50786b838a5fa6e3ee4d21cd93cd6075d570d0adf22f516f
+epochs: 60
+final_steps: 960
+arms:
+  floor: {lr: 0.00001, beta: 0.03}
+  larger-step: {lr: 0.0001, beta: 0.03}
+  weaker-penalty: {lr: 0.0001, beta: 0.003}

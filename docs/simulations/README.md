@@ -1,5 +1,13 @@
 # Simulations and datasets
 
+[Matched-temperature unseeded LJ reference and learned simulations](lj_temperature_transfer_20261126.md).
+
+[Prospective LJ melt forecasts and matched native continuations in 2,048- and 4,000-atom boxes](lj_spatial_dynamics_20261126.md).
+
+[Unseeded LJ melts, tracked birth and independent shooting swarms](lj_melt_20261126.md).
+
+[Fixed-horizon unseeded LJ birth histories and surrogate descendants](lj_birth_fixed_20261126.md).
+
 - [Dense deterministic Ni response observations](ni_phase_nve_20261013.md):630 full-cell100fs continuations for atomic Q,V and latent tangent prediction.
 
 [Thirty additional Ni crystallization runs](ni_births_lowT_010_20261012.md):

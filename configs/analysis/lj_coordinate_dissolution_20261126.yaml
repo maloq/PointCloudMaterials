@@ -1,0 +1,17 @@
+output: output/rate_memory_wm/lj-spatial-dynamics-20261126/analyses/coordinate-matched/fates
+reference_root: ${storage:simulation_runs}/lj3d-spontaneous-fates-20261126
+simulation_output: ${storage:simulation_runs}/lj3d-coordinate-spontaneous-fates-20261126
+model_config: configs/training/lj3d_coordinate_match_20261126.yaml
+shards: [test-00, test-01, test-02, test-03]
+bands: [small, medium]
+initial_core_intervals: [[12, 35], [60, 100]]
+frozen_cohort: first spontaneous saved-frame entrance into each half-open core-mass band in each of 32 new parents. Include all eligible anchors, no replacement or outcome selection. Correlation between two anchors from the same original parent preserved by separate band scoring.
+draws: 8
+thermostat_seed: 271128001
+seed_rule: base + 100 * numeric shard index + 10 * band index + draw
+n_macros: 32
+descendant: at every time, connected ordered component containing the largest number of original nucleus-member atom IDs (count excludes liquid ID 0; smallest component label breaks a tie; no overlap means zero descendant mass). Core mass sums w_core over current descendant component. Retention is overlap divided by original member count.
+events: at 4.8 and 12.8 per band, report probability of any net shrinkage (descendant mass strictly less than launch mass), deep shrinkage (strictly below half), and growth by 50% (strictly above 1.5 times launch mass); also report native and model retention versus time.
+scores: parent-matched native reference, eight independent draws in each arm. Fair Brier for three thresholds and fair CRPS for descendant mass and retained fraction, averaged across native times 0.4..12.8 separately per band. Native noise reference as half mean pairwise native distance. Matched parent-bootstrap 2000 draws for all endpoint differences and integrated score differences.
+operational_pass_each_band: at least 12 independent eligible parent anchors; maximum absolute between-arm frequency difference for three endpoints at 4.8 and 12.8 <= 0.15; absolute mean retention difference <=0.10 at both horizons; integrated learned proper scores <=1.2 times their independent native noise references on the five observables. With insufficient parents, report inconclusive. This checks reference-consistent distribution of growth, shrinkage and loss of initial atoms without forcing either outcome, and is separate from the unconditioned birth test.
+bootstrap_seed: 271128999

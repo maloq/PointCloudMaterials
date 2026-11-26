@@ -1,0 +1,11 @@
+{
+  "family": "lj_birth_landmark",
+  "files": {
+    "docs/metrics/lj_birth_landmark.md": "b04d155c635e33966eb092256886363f41e9dca60985a483f866d05ab9af30e1",
+    "src/training_methods/rate_memory_wm/eval/melt_birth_landmark.py": "1c0690121db354ca806cb7d12bc6ef91c8c32748c037ad3c1c24de543fe79fcd",
+    "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd",
+    "src/training_methods/rate_memory_wm/melt_spatial_cache.py": "644356e2c136f31313fd0c2bfcdae1136c84e33262a99b6244914c322310f024"
+  }
+}

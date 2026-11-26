@@ -1,0 +1,3 @@
+cohort,parents,members,last_tau,md_events,encoded_events,autonomous_events,autonomous_paths,autonomous_probability,readout_false_pos,readout_false_neg,readout_event_fpr,readout_mae,readout_pearson,readout_frame_false_pos,md_frames_below,brier_final,train_frequency,train_brier_final,brier_all_times,train_brier_all_times,median_mass_mae,exact_threshold_values
+confirmation,16,128,119.60000000000001,11,12,1310,2048,0.6396484375,1,0,0.2,59.4739990234375,0.7863992297282453,359,3930,0.22222137451171875,0.59375,0.2236328125,0.1106332524617513,0.08359049479166666,95.80293273925781,0
+historical,4,128,79.60000000000001,2,1,204,512,0.3984375,0,1,0.0,24.121013641357422,0.8038605211638955,29,767,0.245208740234375,0.25,0.3125,0.042589874267578126,0.0201708984375,32.73920440673828,0

@@ -17650,6 +17650,1184 @@
           "seed": 42
         }
       }
+    },
+    "lj3d-spatial-dynamics-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-spatial-dynamics-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Native prospective LJ melt trajectories and matched thermostat draws at N=2048",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/simulation/lj3d_spatial_dynamics_20261126.yaml"
+        ],
+        "ancestry": {
+          "train_parents": 64,
+          "test_parents": 32,
+          "parent_id": "collection, shard, zero-based cell",
+          "native_draws_per_test_parent": 4,
+          "seeded": false
+        },
+        "manifest_sha256": "8cc3c971bcfeec8cb6bb27b56df77f7565c06fae20e19be3648bb23723199dd4",
+        "archive_sha256": "2e7245616e397fdfb16da79774b1bc64481757390a6b7e78ab2e22dbdc25ff5c",
+        "archive": "${storage:simulations}/../archives/lj-spatial-20261126/lj3d-spatial-dynamics-20261126.tar.zst"
+      }
+    },
+    "lj3d-total-force-matched-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-total-force-matched-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-dynamics-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force radial potential rollouts from matched N=2048 test melts",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-dynamics-20261126",
+          "test_parents": 32,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_source": "lj3d-melt-birth-fixed-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "manifest_sha256": "ba95a379b23202612045a9f19899e0d98398a8664b3179781514ee32142e3b2e",
+        "archive_sha256": "f458f41c4d8feaa8f0b00827be5e6ec91330c4cf63fe4224952c7397e84e67c2",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-total-force-matched-20261126.tar.zst",
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83"
+      }
+    },
+    "lj3d-spatial-transfer-n4000-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-spatial-transfer-n4000-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Native prospective LJ melt trajectories and matched thermostat draws at N=4000",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/simulation/lj3d_spatial_transfer_n4000_20261126.yaml"
+        ],
+        "ancestry": {
+          "train_parents": 0,
+          "test_parents": 16,
+          "parent_id": "collection, shard, zero-based cell",
+          "native_draws_per_test_parent": 2,
+          "seeded": false
+        },
+        "manifest_sha256": "901fed8e4076f9fe1344c1dbe2511a8a3045a3b349f91c95e6a59f6d8824eeb3",
+        "archive_sha256": "394d5a9d4317469eb0434fadf5275e06426192b704b8287f57dc20adf2951998",
+        "archive": "${storage:simulations}/../archives/lj-spatial-20261126/lj3d-spatial-transfer-n4000-20261126.tar.zst"
+      }
+    },
+    "lj3d-total-force-matched-n4000-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-total-force-matched-n4000-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-transfer-n4000-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force radial potential rollouts from matched N=4000 test melts",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-transfer-n4000-20261126",
+          "test_parents": 16,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_source": "lj3d-melt-birth-fixed-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 2
+        },
+        "manifest_sha256": "69a383786eeac5ec9cf557dd752657f222706994bf77b861e71586c4d417f662",
+        "archive_sha256": "322c77fb2861fa79fd2ca37e25bb96fa2d1f42ff0d4b78aab3681c7cc12d971c",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-total-force-matched-n4000-20261126.tar.zst",
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83"
+      }
+    },
+    "lj3d-coordinate-matched-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-matched-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-dynamics-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Coordinate-supervised radial potential rollouts from matched N=2048 test melts",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-dynamics-20261126",
+          "test_parents": 32,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_supervision": "short symmetric NVE position records from historical training geometries; no force labels",
+          "training_source": "lj3d-coordinate-microhistories-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "manifest_sha256": "b35d3c05c4c631be6fbc94cf3ce520dbc77c51e0c817f50661e9732816a0f6c3",
+        "archive_sha256": "f3290f9f8aff3dbdba9066ebe40571a9c85820559e553237196dde6d6119e71b",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-matched-20261126.tar.zst",
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f"
+      }
+    },
+    "lj3d-coordinate-matched-n4000-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-matched-n4000-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-transfer-n4000-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Coordinate-supervised radial potential rollouts from matched N=4000 test melts",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-transfer-n4000-20261126",
+          "test_parents": 16,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_supervision": "short symmetric NVE position records from historical training geometries; no force labels",
+          "training_source": "lj3d-coordinate-microhistories-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 2
+        },
+        "manifest_sha256": "f71d87ed41876c7009636312704ad207993014e2e4159b5f081f04a6bea8d6a9",
+        "archive_sha256": "a95afdc5d3db5c2cc27aa6bd3d392994793b5070712b0eea665aa0e5a89dcef3",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-matched-n4000-20261126.tar.zst",
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f"
+      }
+    },
+    "lj3d-coordinate-microhistories-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-microhistories-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Short native NVE position records at observed LJ training configurations",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/training/lj3d_coordinate_match_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "train",
+          "parents": 32,
+          "source_shards": [
+            "train-00",
+            "train-01",
+            "train-02",
+            "train-03"
+          ],
+          "native_source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "microhistories": 128,
+          "observations_per_microhistory": 3,
+          "observation_dt": 0.004,
+          "supervision": "float64 wrapped instantaneous coordinates"
+        },
+        "manifest_sha256": "0568e4edf3bc1d0c4e0e8e6bfd72fe3f1318ef9f71e8058df9c6b3a7299e7f0d",
+        "archive_sha256": "aaff51ec5be202a45836a3342b2ecc6273524182b794d20715d477d7897d5a84",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-microhistories-20261126.tar.zst"
+      }
+    },
+    "lj3d-spontaneous-fates-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-spontaneous-fates-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Prospective fate of spontaneously formed LJ nuclei at first entry into two fixed soft-mass intervals",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/simulation/lj3d_spontaneous_fates_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parents": 32,
+          "seeded": false,
+          "anchor_bands_half_open": [
+            [
+              12,
+              35
+            ],
+            [
+              60,
+              100
+            ]
+          ],
+          "native_draws_per_eligible_anchor": 8,
+          "forecast_horizon": 12.8,
+          "eligible_small_anchors": 32,
+          "eligible_medium_anchors": 30,
+          "branches": 496
+        },
+        "manifest_sha256": "2e53f25df111d2155e1cf070886699205ba56d2460b119659719aea60b9dff92",
+        "archive_sha256": "0e86710b38dd165402f28c3f69576c4850eec96aae7809b034285f2d2aad0eb4",
+        "archive": "${storage:simulations}/../archives/lj-spatial-20261126/lj3d-spontaneous-fates-20261126.tar.zst"
+      }
+    },
+    "lj3d-coordinate-spontaneous-fates-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-spontaneous-fates-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spontaneous-fates-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Coordinate-trained radial potential trajectories from atom-resolved spontaneous LJ fate anchors",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/training/lj3d_coordinate_match_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parents": 32,
+          "anchor_bands_half_open": [
+            [
+              12,
+              35
+            ],
+            [
+              60,
+              100
+            ]
+          ],
+          "model_draws_per_eligible_anchor": 8,
+          "forecast_horizon": 12.8,
+          "eligible_small_anchors": 32,
+          "eligible_medium_anchors": 30,
+          "branches": 496
+        },
+        "manifest_sha256": "31287b62a0a822bf84f952c82e357140d755affb42b8e9ce84bd6a6e2e12150a",
+        "archive_sha256": "21f45a118fbf0a9e12c367d0e300cc1d744a5e2c7712fdd5a6ea29662a8e8b72",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-spontaneous-fates-20261126.tar.zst",
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f"
+      }
+    },
+    "lj3d-total-force-matched-replication-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-total-force-matched-replication-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-extension-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force radial potential rollouts from matched N=2048 test melts on the independent extension cohort",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-extension-20261126",
+          "test_parents": 32,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_source": "lj3d-melt-birth-fixed-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83",
+        "manifest_sha256": "22151d42e728202553017f133248186f018f3d78e309b5b02ac5db7cfd5f96e8",
+        "archive_sha256": "d96e98bc967305321307e17acd672aae51ab755c17a0d738190dbd968e54913a",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-total-force-matched-replication-20261126.tar.zst"
+      }
+    },
+    "lj3d-coordinate-matched-replication-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-matched-replication-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-extension-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Coordinate-supervised radial potential rollouts from matched N=2048 test melts on the independent extension cohort",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-extension-20261126",
+          "test_parents": 32,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_supervision": "short symmetric NVE position records from historical training geometries; no force labels",
+          "training_source": "lj3d-coordinate-microhistories-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f",
+        "manifest_sha256": "2735b4dc975b65084d1c93f093c2eda65351c5993c3a9a79cc53649458ee2a65",
+        "archive_sha256": "92577f92bbf1f7d01594b3de04ebfb49110cd3ffb0f7d2026ec2268585231b2b",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-matched-replication-20261126.tar.zst"
+      }
+    },
+    "lj3d-spatial-transfer-n4000-replication-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-spatial-transfer-n4000-replication-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Native prospective LJ melt trajectories and matched thermostat draws at N=4000 in a fixed independent replication",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/simulation/lj3d_spatial_transfer_n4000_replication_20261126.yaml"
+        ],
+        "ancestry": {
+          "train_parents": 0,
+          "test_parents": 24,
+          "parent_id": "collection, shard, zero-based cell",
+          "native_draws_per_test_parent": 4,
+          "seeded": false,
+          "prior_disjoint_collection": "lj3d-spatial-transfer-n4000-20261126"
+        },
+        "manifest_sha256": "5b7c3c9917023a93a05ddba1702017dc506329ea2979b118408456f2171f0c51",
+        "archive_sha256": "75a012e1db534a8ba96baa0826280f503cdee861186b9049e14c2154d960af2a",
+        "archive": "${storage:simulations}/../archives/lj-spatial-20261126/lj3d-spatial-transfer-n4000-replication-20261126.tar.zst"
+      }
+    },
+    "lj3d-total-force-matched-n4000-replication-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-total-force-matched-n4000-replication-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-transfer-n4000-replication-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force radial potential rollouts from matched N=4000 test melts in a fixed independent replication",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-transfer-n4000-replication-20261126",
+          "test_parents": 24,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_source": "lj3d-melt-birth-fixed-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83",
+        "manifest_sha256": "0194ed88a49d647db6c7a8c72ca1a8fb417be1ad91a527487a9d68f15d14150f",
+        "archive_sha256": "c696843258d9c2c6b38ebcc4475d785ed3b09fd22cb08f4c71d5b6a1a9bc07e5",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-total-force-matched-n4000-replication-20261126.tar.zst"
+      }
+    },
+    "lj3d-coordinate-matched-n4000-replication-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-matched-n4000-replication-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-transfer-n4000-replication-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Coordinate-supervised radial potential rollouts from matched N=4000 test melts in a fixed independent replication",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "test_launch_collection": "lj3d-spatial-transfer-n4000-replication-20261126",
+          "test_parents": 24,
+          "role": "test",
+          "parent_id": "native shard and zero-based cell",
+          "training_supervision": "short symmetric NVE position records from historical training geometries; no force labels",
+          "training_source": "lj3d-coordinate-microhistories-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "draws_per_test_parent": 4
+        },
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f",
+        "manifest_sha256": "b9b0eb0a11d4d10258c30eddaa3c27b46a37bc9886f9d0aad3731e0fdbde1410",
+        "archive_sha256": "d06c1a9015538ebed157bc14110d0e6ad8511cca4bfbfe2c96b1cbc068ebb13a",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-matched-n4000-replication-20261126.tar.zst"
+      }
+    },
+    "lj3d-total-force-spontaneous-fates-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-total-force-spontaneous-fates-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spontaneous-fates-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Total-force-trained radial potential trajectories from atom-resolved spontaneous LJ fate anchors",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_spatial_dynamics_20261126.md",
+          "configs/training/lj3d_total_force_match_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parents": 32,
+          "anchor_bands_half_open": [
+            [
+              12,
+              35
+            ],
+            [
+              60,
+              100
+            ]
+          ],
+          "model_draws_per_eligible_anchor": 8,
+          "forecast_horizon": 12.8,
+          "training_source": "lj3d-melt-birth-fixed-20261126",
+          "original_train_parents": 32,
+          "source_frames": [
+            0,
+            25,
+            100,
+            250
+          ],
+          "native_selection": "first sampled entry by present mass per band",
+          "eligible_small_anchors": 32,
+          "eligible_medium_anchors": 30,
+          "branches": 496
+        },
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83",
+        "manifest_sha256": "ab46ad8148c9a01b7bb65c3bfce40657e68d69457ad7de6029f8b5adbfb36a89",
+        "archive_sha256": "09692d6a71f5c1fa53b1cf48c4fed24680a9cdf8eb0898a019add9fa19125403",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-total-force-spontaneous-fates-20261126.tar.zst"
+      }
+    },
+    "lj3d-melt-temperature-t050-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-melt-temperature-t050-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-extension-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Native shifted LJ temperature transfer, N=2048 at production T*=0.50",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/simulation/lj3d_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.5,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4
+        },
+        "archive": "${storage:simulations}/../archives/lj-temperature-20261126/lj3d-melt-temperature-t050-20261126.tar.zst",
+        "manifest_path": "manifest.json",
+        "manifest_sha256": "ce25760bf55e51d4afef25868f63ab4cea7be1715974a81d0dde4a1d7bf07e24",
+        "archive_sha256": "99e5fc6905e2ee0163fb39c3fcbaf429afa479d6ffda3e907c88fbdc5bcdb3dd"
+      }
+    },
+    "lj3d-force-temperature-t050-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-force-temperature-t050-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-temperature-t050-20261126",
+        "lj3d-spatial-extension-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force-supervised central interaction temperature transfer, N=2048 at production T*=0.50",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/analysis/lj_atomistic_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.5,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4,
+          "training_source": "lj3d-melt-birth-fixed-20261126"
+        },
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-force-temperature-t050-20261126.tar.zst",
+        "manifest_path": "compact/manifest.json",
+        "manifest_sha256": "448f6443aa1e0a94153fca42bf11be205f95a6d13e400956cfa7769619f50925",
+        "archive_sha256": "69ddfa12cd4291db4430c0deac609d9114652fc1a759af93721e75905f798331"
+      }
+    },
+    "lj3d-coordinate-temperature-t050-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-temperature-t050-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-temperature-t050-20261126",
+        "lj3d-spatial-extension-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned coordinate-supervised central interaction temperature transfer, N=2048 at production T*=0.50",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/analysis/lj_atomistic_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.5,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4,
+          "training_source": "lj3d-coordinate-microhistories-20261126"
+        },
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-temperature-t050-20261126.tar.zst",
+        "manifest_path": "compact/manifest.json",
+        "manifest_sha256": "7332824ebe4648ea5bfa98aed97311526d846d47775d13e271a7090598fc4803",
+        "archive_sha256": "2789b15eb5477315cededcd8f3c62f8e45d84c7dc3c4b389f031bd68fe75dc79"
+      }
+    },
+    "lj3d-melt-temperature-t060-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-melt-temperature-t060-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-spatial-extension-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Native shifted LJ temperature transfer, N=2048 at production T*=0.60",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/simulation/lj3d_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.6,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4
+        },
+        "archive": "${storage:simulations}/../archives/lj-temperature-20261126/lj3d-melt-temperature-t060-20261126.tar.zst",
+        "manifest_path": "manifest.json",
+        "manifest_sha256": "91b8c07b3711d79f6f9e2c7e1b08a3c3c71597f730ec364d4b6dacc791359f5f",
+        "archive_sha256": "f3ac301485df950cb0a498de53dadea9ffbb79babca3b923f15a934fcaf85d29"
+      }
+    },
+    "lj3d-force-temperature-t060-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-force-temperature-t060-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-temperature-t060-20261126",
+        "lj3d-spatial-extension-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned total-force-supervised central interaction temperature transfer, N=2048 at production T*=0.60",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "total-force-matched-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/analysis/lj_atomistic_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.6,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4,
+          "training_source": "lj3d-melt-birth-fixed-20261126"
+        },
+        "learned_interaction_sha256": "30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-force-temperature-t060-20261126.tar.zst",
+        "manifest_path": "compact/manifest.json",
+        "manifest_sha256": "aa0387c2e8fef00c0132d2dce99188f238cb1627ff28eeb9d612f8fef7266e90",
+        "archive_sha256": "655927aed89ccd51b7345226d5755727087380be06f78ca6812c95cb218ab5a0"
+      }
+    },
+    "lj3d-coordinate-temperature-t060-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-coordinate-temperature-t060-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-temperature-t060-20261126",
+        "lj3d-spatial-extension-20261126",
+        "lj3d-coordinate-microhistories-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Learned coordinate-supervised central interaction temperature transfer, N=2048 at production T*=0.60",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "coordinate-supervised-radial-lj-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_temperature_transfer_20261126.md",
+          "configs/analysis/lj_atomistic_temperature_transfer_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "parent_release": "lj3d-spatial-extension-20261126",
+          "original_shards": [
+            "test-00",
+            "test-01",
+            "test-02",
+            "test-03"
+          ],
+          "original_test_parents": 32,
+          "draws_per_parent": 4,
+          "independent_thermostat": true,
+          "identical_phase_points_across_temperatures": true,
+          "n_atoms": 2048,
+          "rho_star": 0.982,
+          "preparation_temperature": 0.78,
+          "production_temperature": 0.6,
+          "reference_production_temperature": 0.55,
+          "horizon": 119.6,
+          "observation_spacing": 0.4,
+          "training_source": "lj3d-coordinate-microhistories-20261126"
+        },
+        "learned_interaction_sha256": "ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-coordinate-temperature-t060-20261126.tar.zst",
+        "manifest_path": "compact/manifest.json",
+        "manifest_sha256": "d170a2011455ef8d560b1a37aebe1662f96082c0bf7e141ebc8583e82f8ca0c6",
+        "archive_sha256": "5c8d7fa37bfc7d5f23fda59c22eeade0e53c4df897bbe2727a08b6f9f220c850"
+      }
+    },
+    "lj3d-melt-birth-confirm-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-melt-birth-confirm-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Independent fixed-horizon confirmation melts for LJ birth at T*=0.55",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_birth_fixed_20261126.md",
+          "configs/simulation/lj3d_melt_birth_confirm_20261126.yaml"
+        ],
+        "ancestry": {
+          "role": "test",
+          "original_role": "independent_confirmation",
+          "parents": 16,
+          "parent_id": "shard plus zero-based local cell",
+          "shard_seeds": {
+            "confirm-00": 261126301,
+            "confirm-01": 261126302
+          },
+          "distinct_initial_coordinates_from": [
+            "lj3d-melt-birth-fixed-20261126",
+            "lj3d-melt-shooting-20261126",
+            "lj3d-unseeded-cold-20261126"
+          ]
+        },
+        "manifest_sha256": "6d9de111165825d13dec2ebf7a1c534015987c29a6f4f0f7b726e8e62d3483c4",
+        "archive_sha256": "ea959b9dc537c7dce12b0cfd3dc366340543213fd8256a310735127a66a8ed16",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-melt-birth-confirm-20261126.tar.zst"
+      }
+    },
+    "lj3d-melt-birth-fixed-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-melt-birth-fixed-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Fixed-horizon unseeded LJ birth histories at T*=0.55",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_birth_fixed_20261126.md",
+          "configs/simulation/lj3d_melt_birth_fixed_20261126.yaml"
+        ],
+        "ancestry": {
+          "parents": 48,
+          "train_parent_shards": [
+            "train-00",
+            "train-01",
+            "train-02",
+            "train-03"
+          ],
+          "test_parent_shards": [
+            "test-00",
+            "test-01"
+          ],
+          "parent_id": "shard plus zero-based local cell",
+          "shard_seeds": {
+            "train-00": 261126101,
+            "train-01": 261126102,
+            "train-02": 261126103,
+            "train-03": 261126104,
+            "test-00": 261126201,
+            "test-01": 261126202
+          }
+        },
+        "manifest_sha256": "a81d9668bca3a26276e378df8dcec1320a7ec080071e73320a61ceaac44fcd9c",
+        "archive_sha256": "bfe3ead58a263ef60cef5e504bd8ec27fde49d166b5026c83322eee8a466e40a",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-melt-birth-fixed-20261126.tar.zst"
+      }
+    },
+    "lj3d-tabulated-birth-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-tabulated-birth-20261126",
+      "kind": "simulation",
+      "dependencies": [
+        "lj3d-melt-shooting-20261126",
+        "lj3d-unseeded-cold-20261126",
+        "lj3d-melt-birth-fixed-20261126"
+      ],
+      "aliases": [],
+      "metadata": {
+        "title": "Atomistic LJ birth rollouts using a force-supervised tabulated radial surrogate",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "force-supervised-lj-radial-table-20261126"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_birth_fixed_20261126.md"
+        ],
+        "ancestry": {
+          "force_training_source": "lj3d-melt-shooting-20261126; only 32 launch geometries of train parents 0\u20137",
+          "historical_ancestry": "Eight stochastic paths from each of four lj3d-unseeded-cold-20261126 launches",
+          "fresh_test_ancestry": "One stochastic path from each of 16 held-out parents from test-00 and test-01 of lj3d-melt-birth-fixed-20261126"
+        },
+        "manifest_sha256": "35c3bf25c5da5de195311cc472761647b0233b9fc267e05edf151f524baf1ab9",
+        "archive_sha256": "3068c0cf1d484ba72759597845b2028814516e7fdbfaad75e5739c1e84eff08a",
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-tabulated-birth-20261126.tar.zst",
+        "force_table_sha256": "2d1f0def4ed93aa73f0871d6f7827a0f539980b699d6a449de8b2e7d572df21a"
+      }
+    },
+    "lj3d-unseeded-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-unseeded-20261126/history.h5",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Unseeded 2048-particle LJ melt histories at T*=0.78",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_melt_20261126.md"
+        ],
+        "ancestry": {
+          "preparation_seed": 20261126,
+          "parents": 4,
+          "shared_preparations": "lj3d-unseeded-20261126 and lj3d-unseeded-cold-20261126"
+        },
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-unseeded-20261126.tar.zst"
+      }
+    },
+    "lj3d-unseeded-cold-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-unseeded-cold-20261126/history.h5",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Unseeded 2048-particle LJ melt histories at T*=0.55",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_melt_20261126.md"
+        ],
+        "ancestry": {
+          "preparation_seed": 20261126,
+          "parents": 4,
+          "shared_preparations": "lj3d-unseeded-20261126 and lj3d-unseeded-cold-20261126"
+        },
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-unseeded-cold-20261126.tar.zst"
+      }
+    },
+    "lj3d-melt-shooting-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-melt-shooting-20261126/swarm.h5",
+      "kind": "dataset",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "Unseeded 2048-particle LJ shooting swarms at T*=0.55",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "docs/simulations/lj_melt_20261126.md"
+        ],
+        "ancestry": {
+          "preparation_seed": 1271126,
+          "parents": 10,
+          "train_parent_ids": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "test_parent_ids": [
+            8,
+            9
+          ],
+          "parent_macros": [
+            0,
+            60,
+            120,
+            170
+          ],
+          "launch_offset_macros": 5
+        },
+        "archive": "${storage:simulations}/../archives/lj-melt-20261126/lj3d-melt-shooting-20261126.tar.zst"
+      }
+    },
+    "lj3d-spatial-extension-20261126": {
+      "root": "simulation_runs",
+      "path": "lj3d-spatial-extension-20261126",
+      "kind": "simulation",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "128 additional training melts and four-fold native test continuations for prospective spatial LJ models",
+        "materials": [
+          "LJ"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "classification": "research",
+        "evidence": [
+          "configs/simulation/lj3d_spatial_extension_20261126.yaml",
+          "docs/simulations/lj_spatial_dynamics_20261126.md"
+        ],
+        "ancestry": {
+          "train_parents": 128,
+          "test_parents": 32,
+          "parent_id": "collection, shard, zero-based cell",
+          "native_draws_per_test_parent": 4,
+          "seeded": false
+        },
+        "manifest_sha256": "eb7550c32f92ff7d7ff2dbe4b773186bf4539289e23ac4dd197950541f748b39",
+        "archive_sha256": "15a7faa93d80dd929517c884010ee89ef50928636daf862663c8aad61f7b87fd",
+        "archive": "${storage:simulations}/../archives/lj-spatial-20261126/lj3d-spatial-extension-20261126.tar.zst"
+      }
     }
   },
   "registry_discovery_roots": [

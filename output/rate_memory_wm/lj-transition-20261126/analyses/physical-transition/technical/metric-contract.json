@@ -1,0 +1,13 @@
+{
+  "family": "lj_observed_transition",
+  "files": {
+    "configs/training/rmwm_lj3d_physical_transition.yaml": "c4ea8daaed82f5082f97d558a5a575a1e8c270f08d8fe99b8988635107575196",
+    "docs/metrics/lj_observed_transition.md": "474a0727ab21519a35666747c6a71df8609695e2fae3502be7b339125662e764",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+    "src/training_methods/rate_memory_wm/eval/melt_transition.py": "e0e15c8b4591b83e81cf6fe4258dbebd7518b9a7f2a5de904b0d40e21e7106a6",
+    "src/training_methods/rate_memory_wm/losses/swarm_energy.py": "4f45f9eee1b86769a0b875c0818d43b89fdfa3b65a5dddd436e1adb583082fc1",
+    "src/training_methods/rate_memory_wm/melt_physical_transition.py": "f7b406af6cbb5aecacc7aaf8e06c3711951d6ad0b46d41a2672d159141052125",
+    "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218"
+  }
+}

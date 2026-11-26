@@ -1,0 +1,11 @@
+{
+  "family": "lj_atomistic_temperature",
+  "files": {
+    "docs/metrics/lj_atomistic_temperature.md": "2f576f712fb8137be1d72328d94e1f94dc2b285052edd57fb1f933e8d69e817e",
+    "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/temperature_atomistic.py": "726b093d36a82d4c1e442b5b798025186a03c285bc1913e4591c493578c86ace",
+    "src/training_methods/rate_memory_wm/eval/temperature_compact.py": "a61ea0c4aa74dab8d7431e45d04ebfa77a5bb547ff667d7b38e7bfa5eb93d7f6"
+  }
+}

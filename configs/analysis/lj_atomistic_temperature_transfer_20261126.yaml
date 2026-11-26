@@ -1,0 +1,32 @@
+output: output/rate_memory_wm/lj-temperature-transfer-20261126
+launch_release: ${storage:simulation_runs}/lj3d-spatial-extension-20261126
+launch_manifest_sha256: eb7550c32f92ff7d7ff2dbe4b773186bf4539289e23ac4dd197950541f748b39
+test_shards: [test-00, test-01, test-02, test-03]
+parents_per_shard: 8
+independent_draws: 4
+n_macros: 299
+seed_rule: separate table base per arm and temperature plus 4 times shard index plus draw index
+temperatures:
+  t050:
+    value: 0.50
+    native: lj3d-melt-temperature-t050-20261126
+    force-matched: {collection: lj3d-force-temperature-t050-20261126, seed: 311128001}
+    coordinate-matched: {collection: lj3d-coordinate-temperature-t050-20261126, seed: 311128101}
+  t060:
+    value: 0.60
+    native: lj3d-melt-temperature-t060-20261126
+    force-matched: {collection: lj3d-force-temperature-t060-20261126, seed: 311128201}
+    coordinate-matched: {collection: lj3d-coordinate-temperature-t060-20261126, seed: 311128301}
+models:
+  force-matched:
+    config: configs/training/lj3d_total_force_match_20261126.yaml
+    sha256: 30e3ee424a5e4dd9e4214152bb26eacf3bcf8cc7195d9a81bf55f938b2b55d83
+  coordinate-matched:
+    config: configs/training/lj3d_coordinate_match_20261126.yaml
+    sha256: ed5cff0d59dcfeef9e6cc71ebc3eb54f6db39cd4b4db919ba87feb198d805f1f
+comparison_at_fit_temperature: lj-spatial-dynamics-20261126/analyses/{method}/replication; same 32 launch parents and four independent draws per arm
+intervention: change only the target t_star in the common Langevin integrator. All models see initial full phase space and their frozen geometry-only radial interaction. No test fitting, parameter selection, calibration, rate rescaling or outcome-based filtering.
+evaluation: apply original atom-ID continuity criterion at native cadence and 11 common dynamics checks, conditional medians and sample counts. Held-out total-force accuracy at native draw 00 frames 0/100/250 is the 12th total-force check plus a separate diagnostic for the position fit. Missing conditional morphology is non-estimable, report its count rather than passing. Report Brier and core-mass CRPS versus four independent native repeats, all parent-cluster intervals, growth/shrink, full time and endpoint incidence/censoring. Same original tolerance and exchangeability checks independently per temperature and per model. Also report size, q4, q6, overlaps, and terminal mass/precursor outcomes by arm and paired temperature response versus fitted-temperature cohort.
+acceptance: configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml
+bootstrap: 2000 paired parent blocks, percentile interval, seed 271126991. Same parent index applied for comparisons between temperatures.
+compact: exact time/IDs, float32 soft-core/precursor every frame, packbits largest-component members every frame, 8x8x8 core field of largest component on smoothed positions at all frames, conditional onset atoms/ID/q4/q6/shape, original final phase and frame-zero restart shared by reference, selected native-position snapshots for force audit and illustration, raw source SHA. Preserve original complete history on SCRATCH while space permits; publish compact verified archives on WORK.

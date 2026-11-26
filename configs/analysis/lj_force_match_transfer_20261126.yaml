@@ -1,0 +1,8 @@
+force_match: configs/training/lj3d_total_force_match_20261126.yaml
+reference_root: ${storage:simulation_runs}/lj3d-spatial-transfer-n4000-20261126
+simulation_output: ${storage:simulation_runs}/lj3d-total-force-matched-n4000-20261126
+evaluation_output: output/rate_memory_wm/lj-spatial-dynamics-20261126/analyses/force-matched/transfer-4000
+reference_draws: 2
+draws_per_parent: 2
+thermostat_seed: 271127101
+predeclared_test: 16 new 4000-atom parents in test-00 through test-03, four parents/shard at identical reduced density, native preparation, thermostat and horizon; two native and two learned draws per parent. Same trained 2048-atom force coefficients, no refit. Evaluate the same force, ID-confirmed birth, timing, geometry and proper scores. The reference expected score is half the within-parent native pairwise distance (squared binary distance for Brier, absolute mass distance for CRPS).

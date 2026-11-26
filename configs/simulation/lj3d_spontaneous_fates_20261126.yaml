@@ -1,0 +1,25 @@
+collection: lj3d-spontaneous-fates-20261126
+output: ${storage:simulation_runs}/lj3d-spontaneous-fates-20261126
+common:
+  parent_config: configs/training/rmwm_lj3d_reference_v1.yaml
+  liquids: 8
+  production_temperature: 0.55
+  max_macros: 299
+  persistence_frames: 6
+  minimum_overlap: 0.5
+  post_frames: 299
+shards:
+  test-00: {role: test, seed: 281126001}
+  test-01: {role: test, seed: 281126002}
+  test-02: {role: test, seed: 281126003}
+  test-03: {role: test, seed: 281126004}
+anchors:
+  small: {lower_inclusive: 12, upper_exclusive: 35, band_index: 0}
+  medium: {lower_inclusive: 60, upper_exclusive: 100, band_index: 1}
+selection: first observed native frame per parent in each specified mass interval, retain missing parents and never inspect future behavior
+forecast:
+  macros: 32
+  draws: 8
+  seed_base: 281126500
+  seed_rule: seed_base + 100 * zero_based_shard + 10 * band_index + draw_index
+  endpoints: native atom-resolved trajectories, all smooth local order fields and connected component membership

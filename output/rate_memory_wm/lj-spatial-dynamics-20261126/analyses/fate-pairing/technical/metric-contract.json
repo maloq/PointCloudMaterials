@@ -1,0 +1,9 @@
+{
+  "family": "lj_fate_pairing",
+  "files": {
+    "docs/metrics/lj_fate_pairing.md": "41845e5558ccadb6606e84f5646e1abb7cd511be8cb2822918cb236e9fd34a88",
+    "src/training_methods/rate_memory_wm/eval/melt_fate_pairing.py": "16f6c3f9c7fe1f155d661159564aead376551a526089851c2a0cf0b815e9c730",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+    "src/training_methods/rate_memory_wm/eval/coordinate_fates.py": "5dae24f48483bc449ed4a25bfb54be526df46a368a4112e10f2cad251b2a807e"
+  }
+}

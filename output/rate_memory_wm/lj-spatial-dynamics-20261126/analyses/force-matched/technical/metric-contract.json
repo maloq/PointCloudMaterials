@@ -1,0 +1,18 @@
+{
+  "family": "lj_total_force_match",
+  "files": {
+    "configs/analysis/lj_force_match_transfer_20261126.yaml": "218145c2aa8f72d6e50a5483bb805e9e5cb10288f02aa36d6bd9f4681b4b1b18",
+    "configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml": "c9ab31d3c1fd719c8280f529dab45cdc9c59692c04ceb1e0ec5c95c5a3274362",
+    "configs/training/lj3d_coordinate_match_20261126.yaml": "aeedc5503a1327e14fe7f8aa9601f0908d09cafeea9bcb8f70ce9bd6492c09b2",
+    "configs/training/lj3d_total_force_match_20261126.yaml": "d25823b47c198ead860aa106d41d0155f399490ec041ce21ce02c6f9b9a1881f",
+    "docs/metrics/lj_total_force_match.md": "4d8628cd6c2a6b675e725375406b721e881b4dc3e60f40bcdba0fe178be15d97",
+    "src/training_methods/rate_memory_wm/central_radial.py": "433141d0205d3d73c8ae80348336c395a16cc956ea45b9c40581bc5f597ab476",
+    "src/training_methods/rate_memory_wm/coordinate_match.py": "9a4cd0945854c3b696d07e2d41dea9acae76f0ab1e67626e820a5928037526c8",
+    "src/training_methods/rate_memory_wm/envs/coordinate_microtrace.py": "6d0044c451259e6dcf4e48126e084c83e44cc69c7a770a98be87a2d7654075a7",
+    "src/training_methods/rate_memory_wm/envs/force_matched.py": "a56bac3b66473cbb85d4b4ef2f90c1158aa57fb8bbee1a25535f4f68015c978b",
+    "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/lj_force_match.py": "a8462ebaa105740625d097acd6f2fcd6a98107f155c005cd43fb4f3f14793173"
+  }
+}

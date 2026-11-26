@@ -1,0 +1,31 @@
+collection: lj3d-spatial-transfer-n4000-20261126
+output: ${storage:simulation_runs}/lj3d-spatial-transfer-n4000-20261126
+common:
+  parent_config: configs/simulation/lj3d_spatial_transfer_n4000_parent.yaml
+  liquids: 4
+  production_temperature: 0.55
+  max_macros: 299
+  persistence_frames: 6
+  minimum_overlap: 0.5
+  post_frames: 299
+shards:
+  test-00:
+    role: test
+    seed: 271126401
+  test-01:
+    role: test
+    seed: 271126402
+  test-02:
+    role: test
+    seed: 271126403
+  test-03:
+    role: test
+    seed: 271126404
+replicates:
+  split: test
+  independent_draws_beyond_native: 1
+  seed_base: 271127400
+  seed_rule: seed_base + 10 * zero_based_test_shard + draw_id
+  draw_ids:
+  - 1
+  total_draws_per_parent: 2

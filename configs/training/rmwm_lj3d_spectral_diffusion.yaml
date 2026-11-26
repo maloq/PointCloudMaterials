@@ -1,0 +1,67 @@
+output: output/rate_memory_wm/lj-spatial-dynamics-20261126
+training:
+- train-00
+- train-01
+- train-02
+- train-03
+- extra-00
+- extra-01
+- extra-02
+- extra-03
+- extra-04
+- extra-05
+- extra-06
+- extra-07
+- pool-00
+- pool-01
+- pool-02
+- pool-03
+- pool-04
+- pool-05
+- pool-06
+- pool-07
+- pool-08
+- pool-09
+- pool-10
+- pool-11
+- pool-12
+- pool-13
+- pool-14
+- pool-15
+test:
+- prospect-00
+- prospect-01
+- prospect-02
+- prospect-03
+arms:
+  spectral128:
+    stride: 128
+    seed: 261126923
+primary: spectral128
+channels: 16
+width: 64
+steps: 16000
+batch: 64
+lr: 0.00065
+ema: 0.995
+checkpoint_every: 250
+checkpoint: final EMA only
+sampling_steps: 24
+draws: 8
+train_start_fraction: 0.2
+precision: float32 weights/global statistics with bfloat16 convolution on GPU
+data_contract: frozen local bottleneck posterior invariants only; model has no input
+  physical fields, age, absolute time, rate labels or target future at inference
+operators: one macro-transition conditional on current and preceding macro-frame;
+  conditional bridges recursively sample dyadic midpoints between generated endpoints
+tracking:
+- kind: jsonl
+- kind: wandb
+  project: PointCloudMaterials
+  entity: teshbek
+  mode: online
+representation: train-only per-channel empirical Gaussian marginal coordinates, spatial
+  Fourier power whitening and distinct global/local node covariances
+integrator: second-order Heun probability-flow ODE, 24 evaluations of noise levels
+readout: same frozen 96-train-parent spatial readout as earlier release, applied only
+  to decoded z after each simulation

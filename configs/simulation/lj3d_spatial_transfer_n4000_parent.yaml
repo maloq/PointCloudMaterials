@@ -1,0 +1,25 @@
+data:
+  generator:
+    kind: lj3d
+    n_atoms: 4000
+    rho_star: 0.982
+    t_star: 0.78
+    r_cut: 2.5
+    dt_md: 0.004
+    gamma_langevin: 0.5
+    n_anchors: 800
+    swarm_size: 32
+    history_len: 5
+    future_steps: 12
+    steps_per_macro: 100
+    vib_window_steps: 50
+    committor_extra_macros: 38
+    cryst_absorb_threshold: 200.0
+    melt_absorb_threshold: 3.0
+    jvp_steps: 25
+    jvp_directions: 4
+    grid_size: 8
+    equil_steps: 400
+    parallel_trajs: 256
+    future_coords_float16: true
+    seed: 42

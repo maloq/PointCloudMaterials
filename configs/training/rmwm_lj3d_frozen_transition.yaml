@@ -1,0 +1,19 @@
+parent: output/rate_memory_wm/lj-melt-duration-20261126/larger-step/beta-0.03/technical
+parent_sha256: 5ae4e8789694883763a2e186757b8d6b21feb9404bac54ad9c3527c0db1afae4
+original_study: configs/training/rmwm_lj3d_melt_rates.yaml
+dataset: ${dataset:lj3d-melt-shooting-20261126}
+dataset_sha256: 22957069fa363a33601d5be1e5c4c1148cda71dafb3dd70c5aa23d774ac1f79f
+output: output/rate_memory_wm/lj-transition-20261126
+cache: ${storage:scratch}/lj-transition-20261126
+train_sources: [0, 1, 2, 3, 4, 5, 6, 7]
+test_sources: [8, 9]
+train_branches: 8
+train_steps: 8
+test_branches: 32
+test_steps: 12
+ridge: 0.001
+seed: 151126
+run_id: lj-transition-20261126-ar
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-frozen-transition-20261126}

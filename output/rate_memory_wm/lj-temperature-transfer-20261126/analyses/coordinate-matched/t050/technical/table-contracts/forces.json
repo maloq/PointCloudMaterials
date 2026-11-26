@@ -1,0 +1,5 @@
+{
+  "table": "forces.csv",
+  "family": "lj_atomistic_temperature",
+  "sha256": "0fe823e870741ac274be1d6a4c498e36bca4399759594036cd1d1ac3fb64edcf"
+}

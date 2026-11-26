@@ -1,0 +1,12 @@
+{
+  "family": "lj_finite_site_birth",
+  "files": {
+    "docs/metrics/lj_finite_site_birth.md": "422ef15c5580e3cbbb9c443a9710a9f17a419440f6c87d6be47e9fda54a30529",
+    "src/training_methods/rate_memory_wm/eval/melt_birth_dynamics.py": "7636e6dc0cb0058e1e1da2df925af0c223119cd86eb192f8bffca796cc3a1bc4",
+    "src/training_methods/rate_memory_wm/eval/melt_birth_sites.py": "75cab9551797c46b8411547ef5883c8232eaa74af2b8f89547be83ff549a4f7b",
+    "src/training_methods/rate_memory_wm/eval/melt_birth_sites_report.py": "eadae342eff396eb0aeb37fab3c3beff248e7b0aff7c1be8eb616a9dea7d16db",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/melt_birth_dynamics.py": "df068964c14085d7b0140d7dd739bebd9c489aab69e6fe80f9525f5fa6461ffb",
+    "src/training_methods/rate_memory_wm/melt_birth_sites.py": "d1af839b16fed122ae127dda3c671770f8953c758587249941fa5accbb17bc41"
+  }
+}

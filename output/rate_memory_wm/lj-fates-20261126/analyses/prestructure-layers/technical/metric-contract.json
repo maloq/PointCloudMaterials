@@ -1,0 +1,18 @@
+{
+  "family": "lj_prestructure_layers",
+  "files": {
+    "configs/analysis/lj_melt_prestructure_layers.yaml": "bebba85dde918af114562e7c96557f2d8652d572e8cafd185b6acb3d8e578a56",
+    "docs/metrics/lj_prestructure_layers.md": "07ae54ef0d4014d48cb3d2fdd0c3cb9dc47234028a81ee16cb72421aa5a74b28",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/envs/lj3d.py": "9b9b2f348020e2cdbcaffa558bc4e3d1b9b26601be0fdadede15193b43c743e0",
+    "src/training_methods/rate_memory_wm/envs/order_params.py": "bcfc82b47d8a92dc3f1c84ed4517ea5b83a6af2e6b171996e1a42949accd1cb0",
+    "src/training_methods/rate_memory_wm/envs/unseeded.py": "fe6cd89fc98cf342d118cf707dfb2461c7769de3afad43f2969b1f3219b2203f",
+    "src/training_methods/rate_memory_wm/eval/melt_figures.py": "ec1eb269e710de35661542ecb1ccbe554acd78e4b003dee8a91ea9e022634c67",
+    "src/training_methods/rate_memory_wm/eval/melt_layers.py": "b3549e590429b0f581fa956a448e7d7782b45ac92f5094f8d5090a92a9c37e54",
+    "src/training_methods/rate_memory_wm/eval/melt_replay.py": "64cda14cd478878c5a756f224efafba00f1758caafb190d125d36a2b840f33be",
+    "src/training_methods/rate_memory_wm/models/bottleneck.py": "87c3ebc01391bd0bccef3b6857ed1a22137346aeea4173f899cbe76ccabbb328",
+    "src/training_methods/rate_memory_wm/models/grid_encoder.py": "823fd9eab2acde332eaa4b656c8d2b4975db35c4c684f9a33fde87243a77ef17",
+    "src/training_methods/rate_memory_wm/models/harmonics.py": "476e1808753d7a753dbd6eb2d5099508fbcb763bd52a193727d37fac5c97f4cb",
+    "src/training_methods/rate_memory_wm/probes/info_probes.py": "92b7168d006068c499a1f893f6f72c878f14ace7fea53e3c703b0b892661d17a"
+  }
+}

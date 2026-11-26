@@ -1,0 +1,18 @@
+training: ${dataset:lj3d-melt-shooting-20261126}
+training_sha256: 22957069fa363a33601d5be1e5c4c1148cda71dafb3dd70c5aa23d774ac1f79f
+historical: ${dataset:lj3d-unseeded-cold-20261126}
+long: ${storage:simulation_runs}/lj3d-melt-birth-fixed-20261126
+simulation_output: ${storage:simulation_runs}/lj3d-tabulated-birth-20261126
+output: output/rate_memory_wm/lj-birth-dynamics-20261126/analyses/atomistic-pair-surrogate
+knots: 2049
+table_nodes: 8193
+effective_distance2_floor: 0.68
+thermostat_seed: 261126801
+historical_batches: 4
+historical_draws_per_batch: 2
+fresh_draws_per_parent: 1
+production_temperature: 0.55
+run_id: lj-tabulated-forces-20261126
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-tabulated-forces-20261126}

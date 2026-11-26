@@ -1,0 +1,30 @@
+# Does an unseeded LJ birth forecast depend on the specific melt?
+
+Use the frozen forecasts from the earlier prospective study. Keep all native parent IDs, horizons and evaluation cohorts. The primary question is whether a forecast issued at the unseeded launch assigns higher birth risk to the parents that actually nucleate sooner. Compare the paired and wrong-parent forecasts at identical physical times and system sizes. Permuting entire forecast ensembles retains the aggregate event-time distribution, including any time dependence learned implicitly. A common age-dependent training incidence is a separate baseline. Keep the error and uncertainty of the finite native replicas explicit. [Source experiment](../lj_spatial_dynamics_20261126/README.md)
+
+## Findings
+
+At time zero the mean event-time curve has explanatory power at this density and temperature. A correct launch-specific assignment does not provide reproducibly better first-birth timing for the frozen simulators. The table shows integrated fair Brier scores over all native times. A positive gain means the correct launch has smaller error. Intervals resample parent liquids. Comparisons for the combined 2,048-atom cohorts exchange forecasts within each original cohort.
+
+| Forecast | Test parents | Correct | Other parent | Gain with 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| Slow field, latest N=2,048 | 32 | 0.13078 | 0.12693 | −0.00385 [−0.00871, 0.00120] |
+| Spectral diffusion, latest N=2,048 | 32 | 0.17031 | 0.17076 | 0.00045 [−0.00129, 0.00214] |
+| Total-force model, pooled N=2,048 | 64 | 0.09297 | 0.09207 | −0.00090 [−0.00779, 0.00562] |
+| Coordinate-trained model, pooled N=2,048 | 64 | 0.10816 | 0.09772 | −0.01044 [−0.01860, −0.00235] |
+| Total-force model, N=4,000 replication | 24 | 0.08258 | 0.08505 | 0.00247 [−0.00692, 0.01405] |
+| Coordinate-trained model, N=4,000 replication | 24 | 0.07826 | 0.08030 | 0.00204 [−0.00415, 0.00849] |
+
+On the latest 32-parent cohort the training-only, time-dependent population frequency has integrated Brier 0.09469. The slow field's terminal finite-ensemble Brier is 0.231, compared with 0.297 for assigning probability one to every parent and 0.209 for using the common training frequency at 119.6. The coordinate-trained atomistic model had a nominal positive permutation result on the small first N=4,000 test (16 parents, two draws). The larger, independently collected cohort did not confirm it. Disjoint native MD repeats also failed to reveal a reliable same-parent timing advantage in the pooled N=2,048 or the larger N=4,000 test. The available repeats cannot establish that the microscopic state contains zero information.
+
+The slow field also provides no evidence of birth-site localization from launch. At the actual native birth time, select the 52 voxels with largest forecast ensemble mean core density in the fixed periodic frame. These held 10.40% of the actual nucleus mass across 90 births, with 95% interval 8.89–11.96%. Spatially shifting the predictions gives an expected 10.16%. The mean of the three other independent native branches from the same parent held 10.06%. This comparison supplies the true birth time only for scoring.
+
+A later observation changes the task. At time 80, five of 24 eligible melts confirmed a new native nucleus during the next 12.8. Slow-field fair Brier was 0.153 when correctly paired versus 0.285 when swapped. The gain of 0.132 has parent-bootstrap interval [0.001, 0.250] and one-sided nominal permutation p=0.0166. Ordinary Brier for the model's finite ensemble was 0.160; the common training risk gave 0.167. A simple baseline matching only the current observed core mass gave 0.116. These secondary results support sensitivity to the developing state and leave open any added benefit over knowing its mass. The time-40 landmark had zero native events in the 32 test parents.
+
+[Full timing controls](../../output/rate_memory_wm/lj-melt-launch-specificity-20261126/analyses/atomistic/tables/specificity.csv) · [Spatial models](../../output/rate_memory_wm/lj-melt-launch-specificity-20261126/analyses/latent/tables/specificity.csv) · [Location test](../../output/rate_memory_wm/lj-melt-launch-specificity-20261126/analyses/birth-location/README.md) · [Later-launch controls](../../output/rate_memory_wm/lj-melt-launch-specificity-20261126/analyses/landmark/tables/landmarks.csv)
+
+## Secondary test after observing the melt evolve
+
+Use the previously generated free spatial forecasts initialized at 40 and 80 LJ time units on the *second* prospective cohort. The primary landmark is 80. Assess whether a new birth is confirmed within the next 12.8 LJ time units. At each launch include every parent with no native birth yet confirmed and instantaneous observed core mass below 200. Use only the primary native branch, whose observed pose is the one supplied to these later launches. Compute the observed new event with the frozen six-frame growth and atom-identity criterion, and apply the previously declared connected-field criterion to autonomous model paths. An individual path remains a stochastic realization. The two landmarks share original parents and are reported separately.
+
+Compare the correct starting structure to every other eligible parent at the same landmark. As fixed reference forecasts use (1) the proportion of eligible training parents with a new event at this horizon, and (2) the same proportion among the 16 training parents closest in observed launch core mass, with stable source-order tie breaking. The latter receives an exact physical measurement as a diagnostic control. Each baseline sees only its training outcomes and the test launch mass for its neighbor query. Report the number of independent observed MD outcomes, the paired and shuffled fair Brier score for the forecast ensemble, the ordinary Brier for its finite ensemble mean and both fixed training baselines. Cross-parent null permutations shuffle whole ensembles. Report lower errors as better. No checkpoint, event definition or model is adjusted from these checks.

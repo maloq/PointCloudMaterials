@@ -1,0 +1,17 @@
+cohort,block,metric,parents_with_events,value
+fresh,1,onset_r,16,0.9449913618053911
+fresh,1,shift_r,16,-0.003538915605951767
+fresh,1,support,16,3.2084061115453673
+fresh,1,duration_frames,16,64.17702126617854
+fresh,8,onset_r,16,0.9476437406458436
+fresh,8,shift_r,16,-0.0036924186873925164
+fresh,8,support,16,5.009802755916065
+fresh,8,duration_frames,16,66.52135076255306
+historical,1,onset_r,4,0.9490655634702343
+historical,1,shift_r,4,-0.003454303429036652
+historical,1,support,4,1.6656828588290966
+historical,1,duration_frames,4,23.886034798534798
+historical,8,onset_r,4,0.9509275853190454
+historical,8,shift_r,4,-0.00330387310792208
+historical,8,support,4,6.164605496739486
+historical,8,duration_frames,4,27.545384400899948

@@ -1,0 +1,10 @@
+{
+  "family": "lj_birth_launch_specificity",
+  "files": {
+    "docs/metrics/lj_birth_launch_specificity.md": "bb360384eec4de5f8e77e937efd858c8cf7c9ae218fccb6a4350bed128e0f4b6",
+    "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+    "src/training_methods/rate_memory_wm/eval/atomistic_replication.py": "d4e8ef7ad4bf95a8772f07dea46b07796eba325c0c9b011ef0ed990ce1ea8875"
+  }
+}

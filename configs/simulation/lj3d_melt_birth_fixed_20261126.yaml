@@ -1,0 +1,17 @@
+collection: lj3d-melt-birth-fixed-20261126
+output: ${storage:simulation_runs}/lj3d-melt-birth-fixed-20261126
+common:
+  parent_config: configs/training/rmwm_lj3d_reference_v1.yaml
+  liquids: 8
+  production_temperature: 0.55
+  max_macros: 299
+  persistence_frames: 6
+  minimum_overlap: 0.5
+  post_frames: 299
+shards:
+  train-00: {role: train, seed: 261126101}
+  train-01: {role: train, seed: 261126102}
+  train-02: {role: train, seed: 261126103}
+  train-03: {role: train, seed: 261126104}
+  test-00: {role: test, seed: 261126201}
+  test-01: {role: test, seed: 261126202}

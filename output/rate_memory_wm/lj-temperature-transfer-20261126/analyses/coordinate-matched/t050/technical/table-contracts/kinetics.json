@@ -1,0 +1,5 @@
+{
+  "table": "kinetics.csv",
+  "family": "lj_atomistic_temperature",
+  "sha256": "61c61a83be806c004a59371f09fbd3920d83cf178acaa85c6c5d5b4986e5dc7f"
+}

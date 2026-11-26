@@ -1,0 +1,12 @@
+{
+  "family": "lj_component_kinetics",
+  "files": {
+    "configs/training/rmwm_lj3d_birth_dynamics.yaml": "b6567884a92f64317ddc22402edcefbb0e6d1c3e9defe964400e5194c027fd2e",
+    "docs/metrics/lj_component_kinetics.md": "5dc4ebff45e32221e847013144fd481b09c6f7ab83ca953fc85420b47110b658",
+    "src/experiment_runner/metric_docs.py": "f70f21a12a4a4c412d8bf308c8e59a3d756d00e918ee9beafa64a57f02588205",
+    "src/training_methods/rate_memory_wm/envs/unseeded.py": "fe6cd89fc98cf342d118cf707dfb2461c7769de3afad43f2969b1f3219b2203f",
+    "src/training_methods/rate_memory_wm/eval/melt_birth_dynamics.py": "7636e6dc0cb0058e1e1da2df925af0c223119cd86eb192f8bffca796cc3a1bc4",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/melt_birth_dynamics.py": "df068964c14085d7b0140d7dd739bebd9c489aab69e6fe80f9525f5fa6461ffb"
+  }
+}

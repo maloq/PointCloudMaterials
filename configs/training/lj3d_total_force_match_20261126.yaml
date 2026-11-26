@@ -1,0 +1,28 @@
+output: output/rate_memory_wm/lj-spatial-dynamics-20261126/analyses/force-matched
+training_root: ${storage:simulation_runs}/lj3d-melt-birth-fixed-20261126
+training_manifest_sha256: a81d9668bca3a26276e378df8dcec1320a7ec080071e73320a61ceaac44fcd9c
+train_shards: [train-00, train-01, train-02, train-03]
+train_frames: [0, 25, 100, 250]
+training_labels: native total atom vector forces recomputed on stored instantaneous positions, no pair labels or energy supervision
+model: uniform first-order hat splines of squared distance over zero to the simulator cutoff squared, periodic minimum-image displacement vectors; fit the unknown radial multiplier summed across neighbors to net per-atom forces
+nodes: 1025
+roughness_weight: 0.1
+ridge_weight: 1.0e-9
+loss: sum of square errors on unsaturated native components plus squared second differences and squared coefficients with frozen weights
+checkpoint: one direct regularized solve on all predetermined training frames, no model selection
+reference_root: ${storage:simulation_runs}/lj3d-spatial-dynamics-20261126
+test_shards: [test-00, test-01, test-02, test-03]
+simulation_output: ${storage:simulation_runs}/lj3d-total-force-matched-20261126
+thermostat_seed: 271126901
+draws_per_parent: 4
+production_temperature: 0.55
+n_macros: 299
+heldout_force_frames: [0, 100, 250]
+heldout_force_sources: first native branch per fresh parent
+confidence_seed: 271126991
+bootstrap_samples: 2000
+evaluation: 32 new parent liquids, 4 new noise streams per model plus 4 native MD streams; compare native atom identity and 6 saved frame persistent growth; incidence at full horizon, cumulative incidence, event-conditioned time and morphology (soft masses, periodic pair gyration, anisotropy, adjacent ID overlap and average q6 at first threshold window). Time-integrated and final fair Brier plus fair CRPS for unsquared mass at native 0.4 cadence; MD leave-one-branch-out reference. Parent-cluster paired percentile bootstrap with 2000 draws on model-reference score differences and event rates. First test parent for visualization.
+run_id: lj-total-force-match-20261126-1025
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, entity: teshbek, project: PointCloudMaterials, mode: online, name: lj-total-force-match-20261126}

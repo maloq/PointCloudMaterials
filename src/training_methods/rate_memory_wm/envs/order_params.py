@@ -77,15 +77,15 @@ def compute_steinhardt_lechner_dellago(
 
 
 @torch.no_grad()
-def largest_cluster_masses(
+def largest_cluster_membership(
     w_core: torch.Tensor,
     w_pre: torch.Tensor,
     nbr_idx: torch.Tensor,
     dist: torch.Tensor,
     *,
     r_nb: float = 1.40,
-) -> torch.Tensor:
-    """Extract continuous (n_core, n_pre) masses of the largest connected ordered cluster on GPU -> [B, 2]."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return masses, the largest component mask, and component IDs (zero for liquid)."""
     b, n_atoms, k = nbr_idx.shape
     dev = w_core.device
     w_tot = w_core + w_pre
@@ -122,13 +122,21 @@ def largest_cluster_masses(
 
     liq_core = w_core.sum(dim=-1)
     liq_pre = w_pre.sum(dim=-1)
-    return torch.stack(
+    masses = torch.stack(
         [
             torch.where(has_any, best_core, liq_core),
             torch.where(has_any, best_pre, liq_pre),
         ],
         dim=-1,
     )
+
+    return masses, active & (labels == best_idx + 1), labels
+
+
+def largest_cluster_masses(
+    w_core: torch.Tensor, w_pre: torch.Tensor, nbr_idx: torch.Tensor, dist: torch.Tensor, *, r_nb: float = 1.40,
+) -> torch.Tensor:
+    return largest_cluster_membership(w_core, w_pre, nbr_idx, dist, r_nb=r_nb)[0]
 
 
 def compute_grid_physical_fields(

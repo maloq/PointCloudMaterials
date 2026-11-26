@@ -1,0 +1,11 @@
+{
+  "family": "lj_spatial_generation",
+  "files": {
+    "docs/metrics/lj_spatial_generation.md": "8ec55da5adac1ea9452a690b7f1e0a03893feffaeec0a0ea4eaacbd745241223",
+    "src/training_methods/rate_memory_wm/eval/melt_component_audit.py": "6a4834ff6da82eb558b51c862436daebfdbf69b0d319e62e1dc42ad2988d7558",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/melt_spatial_conditional.py": "1c385a4b7f46c71e4b9815a40cb96e4aeefe8545c8a8e18e1d77b214b1e22b25",
+    "src/training_methods/rate_memory_wm/eval/melt_spatial_kinetics.py": "22bc53044711de3014c86fba084bf253f2c0cd8745259d7b6e28faee3f6a239d",
+    "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd"
+  }
+}

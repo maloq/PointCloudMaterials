@@ -1,0 +1,13 @@
+{
+  "family": "lj_atomistic_replication",
+  "files": {
+    "docs/metrics/lj_atomistic_replication.md": "30d7277a093444ca99f217d1d13ef2ac3afaff22de3b82e2fdad86444212f5d9",
+    "docs/metrics/lj_total_force_match.md": "4d8628cd6c2a6b675e725375406b721e881b4dc3e60f40bcdba0fe178be15d97",
+    "configs/analysis/lj_atomistic_replication_20261126.yaml": "d5db9de0682c043f07a09ec0c4828d2e37c1d644117bb91204804bb3471c02c1",
+    "configs/analysis/lj_learned_atomistic_acceptance_20261126.yaml": "c9ab31d3c1fd719c8280f529dab45cdc9c59692c04ceb1e0ec5c95c5a3274362",
+    "src/training_methods/rate_memory_wm/eval/lj_force_match.py": "6725b1c9336bff7f8fe1669fc2a26c6afaa87e33b8897b7eed5470a57425ac12",
+    "src/training_methods/rate_memory_wm/eval/atomistic_replication.py": "d4e8ef7ad4bf95a8772f07dea46b07796eba325c0c9b011ef0ed990ce1ea8875",
+    "src/training_methods/rate_memory_wm/eval/atomistic_acceptance.py": "6d146767781df1a9cb8b4d7c8886fdd25e05bfd65eb46277cae11b78e74fee39",
+    "configs/analysis/lj_atomistic_replication_n4000_20261126.yaml": "8cacbaea6368677bcdd21dc2700a9c91d39a8b33a57debcd1ac0dc72733ae291"
+  }
+}

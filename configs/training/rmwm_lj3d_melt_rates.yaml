@@ -1,0 +1,32 @@
+parent: configs/training/rmwm_lj3d_reference_v1.yaml
+output: output/rate_memory_wm/lj-fates-20261126
+beta: [0.003, 0.03, 0.3]
+shared:
+  protocol: lj3d_unseeded_birth_rates_20261126
+  seed: 42
+  epochs: 20
+  data:
+    batch_size: 2
+    swarm_path: ${storage:simulation_runs}/lj3d-melt-shooting-20261126/swarm.h5
+  rmwm:
+    model_swarm_size: 4
+    md_subsample: 4
+    max_ema_encode_frames: 4
+  eval:
+    run_probes: false
+    run_rollouts: false
+evaluation:
+  source_ids_train: [0, 1, 2, 3, 4, 5, 6, 7]
+  source_ids_test: [8, 9]
+  anchor: 38
+  md_branch: 0
+  model_branch: 0
+  macros: [1, 6, 12]
+  iz: 4
+  branches: 32
+  seed: 151126
+  channel: maximum spatial variance across train launch frames
+  latent_scale: train launch frame 1st and 99th percentiles
+  core_readout: ridge on mean and max scalar channels of train EMA future frames (branches 0 and 1, all horizons), standardized predictors, penalty 1 per normalized feature
+  rate: launch VIB KL per node on test, divided by ln(2)
+  score: test future normalized physical fields, trajectory energy score, alpha 0.85, joint 0.6 and marginal 0.4

@@ -1,0 +1,3 @@
+method,parents,draws,events,censored,fraction,low95,high95,median_onset_tau,median_confirmed_tau,median_core,median_precursor,median_members,median_pair_radius,median_pair_anisotropy,median_adjacent_ID_overlap,median_mean_q6,median_mean_q4
+MD,32,4,54,74,0.421875,0.34375,0.5,94.4,96.4,215.03165,661.46124,964.5,4.351278340774533,0.0012102419705928291,0.8955966489423464,0.3495016,0.067101344
+learned,32,4,61,67,0.4765625,0.3984375,0.5546875,92.0,94.0,212.83359,629.1395,940.0,4.341451463026135,0.001754480613767262,0.8927523990279417,0.34955904,0.06626656

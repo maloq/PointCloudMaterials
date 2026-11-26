@@ -209,7 +209,7 @@ class Trainer:
                     self.optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     if self.grad_clip > 0:
-                        nn.utils.clip_grad_norm_(self.method.parameters(), self.grad_clip)
+                        nn.utils.clip_grad_norm_(self.method.parameters(), self.grad_clip, error_if_nonfinite=True)
                     self.optimizer.step()
                 bs = len(next(iter(batch.values())))
                 for k, v in metrics.items():
@@ -230,6 +230,11 @@ class Trainer:
             ckpt = torch.load(resume, map_location=self.device, weights_only=False)
             self.method.load_state_dict(ckpt["model"])
             self.optimizer.load_state_dict(ckpt["optimizer"])
+            if "scheduler" in ckpt:
+                self.scheduler.load_state_dict(ckpt["scheduler"])
+                torch.set_rng_state(ckpt["rng_cpu"].cpu())
+                if self.device.type == "cuda":
+                    torch.cuda.set_rng_state(ckpt["rng_device"].cpu(), self.device)
             start_epoch = int(ckpt["epoch"]) + 1
             best_val = float(ckpt.get("best_val", best_val))
 
@@ -249,6 +254,9 @@ class Trainer:
                 "epoch": epoch,
                 "model": self.method.state_dict(),
                 "optimizer": self.optimizer.state_dict(),
+                "scheduler": self.scheduler.state_dict(),
+                "rng_cpu": torch.get_rng_state(),
+                "rng_device": torch.cuda.get_rng_state(self.device) if self.device.type == "cuda" else None,
                 "best_val": best_val,
             }
             save_torch(self.output_dir / "last.pt", payload)

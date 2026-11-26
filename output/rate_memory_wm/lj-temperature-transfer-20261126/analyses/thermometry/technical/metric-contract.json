@@ -1,0 +1,13 @@
+{
+  "family": "lj_temperature_response",
+  "files": {
+    "docs/metrics/lj_temperature_response.md": "f8fce3b629e6b9432283fba7cdee1199eb394e0ca776a87efdab2ff762db9770",
+    "experiments/lj_temperature_transfer_20261126/ARCHIVE-NOTE.md": "9b6bacb603f7538709963a78d0f46e0d5e03eda0f05e8d7858c7ee2088f5d747",
+    "experiments/lj_temperature_transfer_20261126/PROTOCOL.md": "56c783463e92137a417b659796997ec0d4a68696ff32f8f0fd8a86eff8a11665",
+    "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/melt_spatial_kinetics.py": "22bc53044711de3014c86fba084bf253f2c0cd8745259d7b6e28faee3f6a239d",
+    "src/training_methods/rate_memory_wm/eval/temperature_kinetic.py": "e2e35040ac60f698ec60dec047efe1e0b046d9748e946528313d5d1335d2e58b",
+    "src/training_methods/rate_memory_wm/eval/temperature_response.py": "8e0882ebc0a0881a38031583cd41f2e251874b3a6849eb2dea3e98a2967c8b63"
+  }
+}

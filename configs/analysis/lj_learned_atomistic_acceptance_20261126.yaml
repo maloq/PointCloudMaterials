@@ -1,0 +1,12 @@
+frozen_before_inspecting_prospective_mass_or_event_metrics: true
+matched_sets: evaluate 2048 and 4000 separately, pooling only branches nested in the same parent for exchangeability; identities are independent over parents, not frames
+proper_scores: mean over complete native times. Require fair Brier and fair CRPS for model no greater than 1.15 times corresponding expected native noise score
+force_accuracy: for total-force model require held-out relative Cartesian RMSE at most 0.01, evaluated on 3 configurations of each independent parent. Optional diagnostic only for coordinate-only model.
+spatial_onset: retain full atom-ID event criterion and geometry definition from lj3d_total_force_match_20261126
+absolute_event_margins: fraction at 79.6 and 119.6 must differ by at most 0.15 each; supremum difference between native and forecast time-of-confirmation CDF at most 0.20
+growth_shrink_margins: for all pairs of observations exactly 8 LJ units apart, record fraction with core mass increase of at least 50 and fraction with decrease of at least 50 separately; require absolute difference at most 0.10 each
+morphology_margins: event-conditioned median periodic pair radius differs by at most 10% of native median; absolute median differences of pair anisotropy, mean q6, adjacent atom-ID overlap at most 0.05, 0.025, 0.05 respectively
+native_variability: 1999 random splits of native and learned trajectories pooled within each parent, reallocating entire histories at the observed arm sizes. Test the two absolute horizon incidence differences, supremum CDF difference, two absolute growth/shrink differences, four absolute morphology differences. One two-sided exchangeability test per absolute difference (one-sided for the inherently nonnegative CDF supremum); reject any at Bonferroni 0.05/9. This check asks whether arm labels have an effect beyond replicate scatter.
+decision: pass only if all deterministic margins and exchangeability tests pass; separated outcome if no eligible events or traces. Report every metric and interval regardless of outcome. Passing describes this prospective test, not mathematical equivalence or general material transfer.
+permutation_seed: 271127801
+conditional_model: if adding a separately fitted position-only model, score with exactly the same locked criteria on each dataset

@@ -1,0 +1,21 @@
+{
+  "id": "rate_memory_wm/lj-temperature-transfer-20261126",
+  "study": "experiments/lj_temperature_transfer_20261126/README.md",
+  "execution": "complete",
+  "evidence": "frozen-model held-out evaluation with 768 new temperature-quench trajectories, 384 historical same-parent atomistic paths, reused initial latent ensembles, and 1536 post-exposure latent continuations",
+  "interpretation": "README.md",
+  "components": [
+    "temperature-response",
+    "common-launch",
+    "atomistic-transfer",
+    "frozen-slow-field",
+    "thermometry"
+  ],
+  "temperature": [
+    0.5,
+    0.55,
+    0.6
+  ],
+  "parents": 32,
+  "atom_count": 2048
+}

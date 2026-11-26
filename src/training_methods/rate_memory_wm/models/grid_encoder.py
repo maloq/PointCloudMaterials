@@ -52,6 +52,12 @@ def make_periodic_grid_centers(grid_size: int, box_length: float, device: torch.
     return torch.stack([gx, gy, gz], dim=-1).reshape(-1, 3)
 
 
+def _neighbors(values: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+    """Index selected atoms directly, keeping higher-order gradients sparse in the edge count."""
+    batch = torch.arange(values.shape[0], device=indices.device)[:, None, None]
+    return values[batch, indices]
+
+
 def _knn_periodic(
     pos_dst: torch.Tensor,
     pos_src: torch.Tensor,
@@ -81,17 +87,16 @@ def _knn_periodic(
         end = min(start + chunk_size, n_dst)
         dst_c = pos_dst[:, start:end, None, :]  # [B, C, 1, 3]
         src_e = pos_src[:, None, :, :]          # [B, 1, N_src, 3]
-        disp = periodic_displacement(dst_c, src_e, b_val)  # [B, C, N_src, 3]
         with torch.no_grad():
-            d2 = disp.detach().pow(2).sum(dim=-1)
+            disp = periodic_displacement(dst_c, src_e, b_val)
+            d2 = disp.pow(2).sum(dim=-1)
             if exclude_self and n_dst == n_src:
                 arange_c = torch.arange(start, end, device=pos_dst.device).view(1, -1, 1)
                 arange_s = torch.arange(n_src, device=pos_dst.device).view(1, 1, -1)
-                d2 = d2.masked_fill(arange_c == arange_s, float("inf"))
+                d2.masked_fill_(arange_c == arange_s, float("inf"))
             top_idx = torch.topk(d2, k=k, dim=-1, largest=False).indices
 
-        gather_idx = top_idx.unsqueeze(-1).expand(-1, -1, -1, 3)
-        top_disp = torch.gather(disp, 2, gather_idx)
+        top_disp = periodic_displacement(dst_c, _neighbors(pos_src, top_idx), b_val)
         top_dist = torch.sqrt(top_disp.pow(2).sum(dim=-1) + 1e-12)
         idx_chunks.append(top_idx)
         disp_chunks.append(top_disp)
@@ -159,11 +164,7 @@ class EquivariantAtomLayer(nn.Module):
         env = cosine_cutoff(dist, self.r_cut).unsqueeze(-1)  # [B, N, K, 1]
 
         hs_i = h_s.unsqueeze(2).expand(-1, -1, k, -1)
-        hs_j = torch.gather(
-            h_s.unsqueeze(1).expand(-1, n_atoms, -1, -1),
-            2,
-            nbr_idx.unsqueeze(-1).expand(-1, -1, -1, self.hidden_s),
-        )
+        hs_j = _neighbors(h_s, nbr_idx)
         edge_in = torch.cat([hs_i, hs_j, rad_feat], dim=-1)
         msg_s = (self.edge_s(edge_in) * env).sum(dim=2) / float(max(k, 1))
 
@@ -312,11 +313,7 @@ class EquivariantGridEncoder3D(nn.Module):
         w_im = cosine_cutoff(g_dist, self.r_grid).unsqueeze(-1)  # [B, M, K_g, 1]
         g_rad = self.grid_radial(g_dist)  # [B, M, K_g, R]
 
-        hs_atoms = torch.gather(
-            h_s.unsqueeze(1).expand(-1, self.num_nodes, -1, -1),
-            2,
-            g_idx.unsqueeze(-1).expand(-1, -1, -1, self.hidden_s),
-        )
+        hs_atoms = _neighbors(h_s, g_idx)
         w_sum = w_im.sum(dim=2).clamp_min(1e-6)  # [B, M, 1] local smooth atom count proxy
         pooled_s = (w_im * hs_atoms).sum(dim=2) / w_sum
         pooled_rad = (w_im * g_rad).sum(dim=2) / w_sum
@@ -324,12 +321,7 @@ class EquivariantGridEncoder3D(nn.Module):
         grid_s = self.grid_s_proj(torch.cat([pooled_s, pooled_rad, density_hint], dim=-1))
 
         if self.d_v > 0 and self.degree_dims and self.grid_eq_gate is not None:
-            total_m = sum(self.degree_dims)
-            heq_atoms = torch.gather(
-                h_eq.reshape(b, 1, n_atoms, self.d_v * total_m).expand(-1, self.num_nodes, -1, -1),
-                2,
-                g_idx.unsqueeze(-1).expand(-1, -1, -1, self.d_v * total_m),
-            ).view(b, self.num_nodes, g_idx.shape[2], self.d_v, total_m)
+            heq_atoms = _neighbors(h_eq, g_idx)
             # Combine pooled atom orientation tensors + grid-to-atom relative bond harmonics
             unit_ga = g_disp / g_dist.unsqueeze(-1).clamp_min(1e-6)
             ga_harms = real_spherical_harmonics(unit_ga, self.l_degrees)

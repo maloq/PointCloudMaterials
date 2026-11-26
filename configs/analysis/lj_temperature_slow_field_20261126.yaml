@@ -1,0 +1,19 @@
+output: output/rate_memory_wm/lj-temperature-transfer-20261126/analyses/frozen-slow-field
+old_run: output/rate_memory_wm/lj-spatial-dynamics-20261126
+base_md: ${storage:simulation_runs}/lj3d-spatial-extension-20261126
+native:
+  t050: ${storage:simulation_runs}/lj3d-melt-temperature-t050-20261126
+  t060: ${storage:simulation_runs}/lj3d-melt-temperature-t060-20261126
+temperatures: [t050, t055, t060]
+shards: [test-00, test-01, test-02, test-03]
+draws: 16
+frames: 300
+cadence: 0.4
+encoder_sha256: 5ae4e8789694883763a2e186757b8d6b21feb9404bac54ad9c3527c0db1afae4
+model_sha256: 1ba58f7a85e2205f73c3c58348d2e1147a026225b6239d28383b811a08aa2038
+readout_sha256: 6213c2ec3ef5d1b8d70ddb9b3bead516df03ed56d2d9cabe54711c65f8705cb7
+t0: Reuse all pre-existing prospective t0 slow-field paths, cells in original shard and file order; compare each ensemble against its four native continuations.
+t40: Initialize from frame 100 of every independent primary native path at the assigned production temperature, 32 parents each; use only this parent's native draw zero as the outcome. Evaluate 200 frames at local times 0..79.6 including 12.8. Encoder input is instantaneous noisy xyz quantized to float16 as in the archived .55 forecast; duplicate initial slow code as lagged state.
+noise: Use original offset-specific parent and draw stream shared across temperature assignments. No parameter, checkpoint or seed depends on temperature or future observations.
+endpoint: Within each forward window, strict core mass >200, positive net growth and >=0.5 adjacent overlap for six frames, first confirmed at the sixth. Native mobile atom IDs and model voxel histogram overlap. Primary frame-100 outcome includes all parents, including rediscovery of pre-existing nuclei; secondary incidence among parents with no earlier confirmed birth by 40 uses the same forward window.
+scores: Time-averaged fair Brier and fixed 79.6 and 119.6 times from zero; time-averaged and +12.8 and +79.6 from frame 100. Matched-versus-all-foreign within the same temperature/launch time. Median first confirmed time from full event distribution with administrative censoring. Aggregate t050 minus t060 contrasts in model and MD estimated via simultaneous resampling of 32 parent IDs (5000 bootstrap samples).

@@ -1,0 +1,32 @@
+output: output/rate_memory_wm/lj-birth-dynamics-20261126/analyses/latent-only
+encoder_recipe: configs/training/rmwm_lj3d_frozen_transition.yaml
+fixed: ${storage:simulation_runs}/lj3d-melt-birth-fixed-20261126
+confirm: ${storage:simulation_runs}/lj3d-melt-birth-confirm-20261126
+historical: ${storage:simulation_runs}/lj3d-unseeded-cold-20261126/history.h5
+fixed_manifest_sha256: a81d9668bca3a26276e378df8dcec1320a7ec080071e73320a61ceaac44fcd9c
+confirm_manifest_sha256: 6d9de111165825d13dec2ebf7a1c534015987c29a6f4f0f7b726e8e62d3483c4
+train_shards: [train-00, train-01, train-02, train-03]
+confirm_shards: [confirm-00, confirm-01]
+cadence: 0.4
+state: frozen EMA bottleneck posterior mean, instantaneous positions only, per-frame normalization
+summary: voxel mean, population standard deviation, mean of top 26 voxels per invariant (12 scalars and four multiplet magnitudes)
+projection: train-global centering and component scaling, full SVD PCA, whiten first 6 scores
+components: 6
+top_voxels: 26
+transition: local empirical 8-frame increments, 25% attraction to neighbor centroid at final frame (linear ramp), Gaussian innovations using weighted unbiased covariance of whole increment paths
+period: 8
+query: current projected state and difference from the state one block ago, with first-frame padding; standardize each feature on train
+neighbors: 64
+per_parent_neighbors: 4
+kernel: softmax of minus twice squared distance divided by squared distance to last neighbor
+readout: train-only local weighted mean of native core mass on projected state, same 64 neighbors and 4 per train parent; diagnostic only
+members: 128
+seed: 261126408
+encode_batch: 8
+event: first six consecutive native frames with core mass at least 200 and positive endpoint growth over first frame; mass-only necessary proxy, no identity or connectivity
+evaluation: one comparison per parent on confirmation and historical (separately); deterministic example first confirmation parent; cumulative frequency vs time, full-frame readout MAE, Pearson r, event confusion/FPR, parent Brier for forecast, event incidence at full horizon, per-parent native-median path MAE; no selection on outcomes
+checkpoint: single train fit using all 32 parents, fixed budget; test not used in transforms, model or readout
+run_id: lj-birth-latent-only-20261126-pc6
+tracking:
+  - {kind: jsonl}
+  - {kind: wandb, project: PointCloudMaterials, entity: teshbek, mode: online, name: lj-birth-latent-only-20261126-pc6}

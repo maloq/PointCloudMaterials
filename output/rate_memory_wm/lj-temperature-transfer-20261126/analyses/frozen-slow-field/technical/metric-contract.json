@@ -1,0 +1,18 @@
+{
+  "family": "lj_temperature_slow_field",
+  "files": {
+    "docs/metrics/lj_temperature_slow_field.md": "7c3d1be3cd3e608dbff6c9205402e454cd4a2a28fd686ec565bf8c735105fb36",
+    "configs/analysis/lj_temperature_slow_field_20261126.yaml": "fa32cf8cbca4b4ec39afffe29374b93736cf0daa9bdbf8a9619692daf95c26a9",
+    "configs/training/rmwm_lj3d_slow_field.yaml": "11afdde492cfde2d21d7052b152df648035ddd7f34ee30b15fd1a6b723e1ccb4",
+    "src/training_methods/rate_memory_wm/eval/temperature_slow_scores.py": "e1ade7c3db100df6aac018445c711b3c8d890a3fead2195a8fbb63f493730e72",
+    "src/training_methods/rate_memory_wm/eval/temperature_slow_field.py": "e187a075cbc41c6fc0b8c560f8a94b90f77d1ef88d1e80e06dd10e22aebb496a",
+    "src/training_methods/rate_memory_wm/eval/temperature_compact.py": "a61ea0c4aa74dab8d7431e45d04ebfa77a5bb547ff667d7b38e7bfa5eb93d7f6",
+    "src/training_methods/rate_memory_wm/eval/melt_component_fields.py": "ffce44fe3f89a736b00553c411c70fc8b7b7e230de8d5bd31d2a0ca724594cf2",
+    "src/training_methods/rate_memory_wm/eval/melt_voxel_component.py": "3cbbbf4b0c0d6d48286b54f1d2fdafaab0e84863f10feb783153e4aa86932afd",
+    "src/training_methods/rate_memory_wm/eval/birth_launch_specificity.py": "ae117643bcff33eded0a9be21be0c666ec7e603cbaac9ef559c949d8613d477e",
+    "src/training_methods/rate_memory_wm/melt_slow_field.py": "a88d7ca5681f8ca2ce30130086ff696c7ba9a8420bb549722cbefeee73ddce4d",
+    "src/training_methods/rate_memory_wm/melt_latent_only.py": "0d8d771edc5b10cd4d7308e2acda18803f92ae0956079f3d52d97f84678a7fd5",
+    "src/training_methods/rate_memory_wm/melt_transition.py": "5d13536d5d8a49c5237dae82eaba9859a9931f67163cd14d0d74535d151b0218",
+    "src/training_methods/rate_memory_wm/melt_spatial_readout.py": "a67e35572573040b8ca3879bcd2192e20d8d41b875bea5a2b3e68dec53ed0774"
+  }
+}

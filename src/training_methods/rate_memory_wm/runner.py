@@ -124,7 +124,7 @@ def run_rmwm_experiment(
 
     method = build_method(c)
     assert isinstance(method, RateMemoryWorldModelMethod)
-    tracker = make_tracker(c, output_dir=tech_dir)
+    tracker = make_tracker(c, output_dir=tech_dir, run_id=c.get("run_id"))
     opt = c.get("optim", {})
     trainer = Trainer(
         method,
