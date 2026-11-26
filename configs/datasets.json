@@ -17608,9 +17608,9 @@
         "materials": [
           "LJ"
         ],
-        "role": "nucleation_swarm_trajectories",
+        "role": "seeded_nucleus_growth_reference",
         "classification": "research",
-        "description": "Stratified 800-anchor x 32-branch BAOAB Langevin shooting swarms (Delta_t=0.40 tau_LJ, K=12 saved macrosteps + absorption continuation to 20 tau_LJ, exact 4-direction JVP compliance, 8^3 Eulerian physical fields, disjoint source-group train/test split).",
+        "description": "Historical spherical-seeded 3D LJ reference (r_seed > 0, T*=0.78); superseded for pre-birth studies by lj3d-spontaneous-birth-040-v1.",
         "evidence": [
           "output/rate_memory_wm/phase1_lj3d_n2048/technical/phase1_receipt.json"
         ],
@@ -17619,6 +17619,34 @@
         ],
         "ancestry": {
           "split_policy": "disjoint_source_groups_train_test_80_20",
+          "seed": 42
+        }
+      }
+    },
+    "lj3d-spontaneous-birth-040-v1": {
+      "root": "datasets",
+      "path": "lj3d_spontaneous_birth_n2048_800x32.zarr",
+      "kind": "dataset",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "3D Shifted Lennard-Jones Spontaneous Pure-Melt Nucleus-Birth Swarm Dataset (N=2048, 800x32, zero seeds)",
+        "materials": [
+          "LJ"
+        ],
+        "role": "spontaneous_nuclei_birth_swarms",
+        "classification": "research",
+        "description": "800 natural H=5 windows backtracked from 384 independent 100%-pure-melt trajectories (melted at T*=6.0, zero crystal seeds, evolved unbiased at rho*=0.990, T*=0.58) with 32-branch BAOAB Langevin birth-committor shooting (K=12 saved macrosteps + 16 extra birth-horizon macrosteps, exact 4-direction JVP compliance, disjoint parent-melt train/test ancestry).",
+        "evidence": [
+          "output/rate_memory_wm/phase1_lj3d_spontaneous_birth/technical/phase1_receipt.json"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "ancestry": {
+          "split_policy": "disjoint_parent_melts_train_test_80_20",
+          "n_parent_melts": 384,
+          "seeded": false,
           "seed": 42
         }
       }

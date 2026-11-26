@@ -1,17 +1,17 @@
 method: rate_memory_wm
-protocol: rmwm_lj3d_grid_v1
+protocol: rmwm_lj3d_spontaneous_birth_v1
 seed: 42
 epochs: 80
 amp: false
-output_dir: output/rate_memory_wm/lj3d_n2048_m4_vib
-phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_n2048
+output_dir: output/rate_memory_wm/lj3d_spontaneous_birth_m4_vib
+phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_spontaneous_birth
 
 rmwm:
   variant: rmwm
   modality: M4
   encoder_kind: grid3d
   grid_size: 8
-  box_length: 12.78
+  box_length: 12.74
   hidden_s: 32
   d_s: 12
   d_v: 2
@@ -38,32 +38,34 @@ rmwm:
   out_fields: 8
 
 data:
-  swarm_path: ${storage:datasets}/lj3d_swarm_n2048_800x32.zarr
-  save_generated_to: ${storage:datasets}/lj3d_swarm_n2048_800x32.zarr
+  swarm_path: ${storage:datasets}/lj3d_spontaneous_birth_n2048_800x32.zarr
+  save_generated_to: ${storage:datasets}/lj3d_spontaneous_birth_n2048_800x32.zarr
   batch_size: 16
   test_fraction: 0.20
   seed: 42
   generator:
     kind: lj3d
     n_atoms: 2048
-    rho_star: 0.982
-    t_star: 0.78
+    rho_star: 0.990
+    t_star: 0.58
     r_cut: 2.50
     dt_md: 0.004
-    gamma_langevin: 0.50
+    gamma_langevin: 0.35
     n_anchors: 800
+    n_parent_melts: 384
+    parent_macros: 155
     swarm_size: 32
     history_len: 5
     future_steps: 12
     steps_per_macro: 100
     vib_window_steps: 50
-    committor_extra_macros: 38
-    cryst_absorb_threshold: 200.0
-    melt_absorb_threshold: 3.0
+    committor_extra_macros: 16
+    birth_core_threshold: 30.0
+    onset_core_cutoff: 5.0
     jvp_steps: 25
     jvp_directions: 4
     grid_size: 8
-    equil_steps: 400
+    melt_equil_steps: 500
     parallel_trajs: 256
     future_coords_float16: true
     seed: 42
@@ -79,6 +81,7 @@ eval:
   run_probes: true
   run_rollouts: true
   probe_epochs: 200
+  pre_core_cutoff: 5.0
   long_horizon_steps: 300
 
 tracking:
