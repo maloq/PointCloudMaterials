@@ -23,7 +23,8 @@ python scripts/run.py --config CONFIG --dry-run
 | --- | --- |
 | `python -m src.training_methods.ssl.train --config-name ssl_contrastive ...` | Hydra + PyTorch Lightning Contrastive SSL (`VICReg` / `VISReg` / `SwAV` / `FactorVAE`). |
 | `python -m src.training_methods.ssl.train --config-name ssl_temporal ...` | Hydra + PyTorch Lightning Temporal SSL on `(B, T, N, 3)` trajectory sequences. |
-| `python -m src.training_methods --config configs/training/supervised.yaml` | Extensible Pure-PyTorch trainer (`supervised`, `forecast`, `bcr`, `reconstruction`). |
+| `python -m src.training_methods --config configs/training/supervised.yaml` | Extensible Pure-PyTorch trainer (`supervised`, `forecast`, `bcr`, `reconstruction`, `rate_memory_wm`). |
+| `python -m src.training_methods.rate_memory_wm [generate\|train\|sweep] --config configs/training/rmwm_toy.yaml` | Rate-Memory World Model: swarm data generation, SO(3) VIB/FSQ/RFSQ + NeuralGLE training, frozen probes & rollouts. |
 
 ## Analysis & Plotting (`src/analysis/`)
 

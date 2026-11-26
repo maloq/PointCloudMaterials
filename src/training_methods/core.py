@@ -148,6 +148,9 @@ class ReconstructionMethod(TrainMethod):
 
 def build_method(cfg: dict[str, Any]) -> TrainMethod:
     name = str(cfg.get("method", "supervised")).strip().lower()
+    if name in ("rate_memory_wm", "rmwm") and name not in METHODS:
+        from src.training_methods.rate_memory_wm import RateMemoryWorldModelMethod  # noqa: F401
+
     if name not in METHODS:
         raise KeyError(f"Unknown method {name!r}. Registered: {sorted(METHODS)}")
     return METHODS[name](cfg)
@@ -265,10 +268,18 @@ class Trainer:
 
 def train_from_config(cfg: dict[str, Any] | str | Path, *, arrays: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run a Pure-PyTorch training method from a config dict or JSON/YAML path."""
-    c = load_config(cfg) if isinstance(cfg, (str, Path)) else dict(cfg)
+    c = load_config(cfg, resolve_tokens=True) if isinstance(cfg, (str, Path)) else dict(cfg)
+    if str(c.get("method", "")).strip().lower() in ("rate_memory_wm", "rmwm"):
+        from src.training_methods.rate_memory_wm import run_rmwm_experiment, run_rmwm_sweep
+
+        if c.get("grid") and arrays is None:
+            runs = run_rmwm_sweep(c)
+            return {"completed_runs": len(runs), "rows": [r["summary_row"] for r in runs]}
+        return run_rmwm_experiment(c, arrays=arrays)
+
     if c.get("seed") is not None:
         torch.manual_seed(int(c["seed"]))
-    out = resolve_path(c.get("output_dir", "outputs/train"))
+    out = resolve_path(c.get("output_dir") or c.get("output") or "outputs/train")
     out.mkdir(parents=True, exist_ok=True)
     save_json(out / "resolved_config.json", c)
 

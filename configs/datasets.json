@@ -17596,6 +17596,32 @@
           "original_manifest_sha256": "8e515dab72684e69d847164a044fa96bd3f7bb69da0edf0f716a8c421c621cfa"
         }
       }
+    },
+    "lj3d-nucleation-swarm-040-v1": {
+      "root": "datasets",
+      "path": "lj3d_swarm_n2048_800x32.zarr",
+      "kind": "dataset",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "3D Shifted Lennard-Jones Supercooled Nucleation Swarm Dataset (N=2048, 800x32)",
+        "materials": [
+          "LJ"
+        ],
+        "role": "nucleation_swarm_trajectories",
+        "classification": "research",
+        "description": "Stratified 800-anchor x 32-branch BAOAB Langevin shooting swarms (Delta_t=0.40 tau_LJ, K=12 saved macrosteps + absorption continuation to 20 tau_LJ, exact 4-direction JVP compliance, 8^3 Eulerian physical fields, disjoint source-group train/test split).",
+        "evidence": [
+          "output/rate_memory_wm/phase1_lj3d_n2048/technical/phase1_receipt.json"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "ancestry": {
+          "split_policy": "disjoint_source_groups_train_test_80_20",
+          "seed": 42
+        }
+      }
     }
   },
   "registry_discovery_roots": [

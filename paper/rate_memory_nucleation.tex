@@ -1,0 +1,1178 @@
+% A single, progressively annotated diagram. Build with Tectonic or XeLaTeX twice (Lato, Fira Math).
+% All figures are editable TikZ. To print the speaker notes, enable "show notes" below.
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{amsmath,fontspec,unicode-math}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,plotmarks}
+\usefonttheme{professionalfonts}
+\defaultfontfeatures[Lato-Regular.ttf]{Scale=.96,BoldFont=Lato-Semibold.ttf,
+  ItalicFont=Lato-Italic.ttf,BoldItalicFont=Lato-SemiboldItalic.ttf}
+\setsansfont{Lato-Regular.ttf}
+\setmainfont{Lato-Regular.ttf}
+\setmathfont[Scale=.94]{FiraMath-Regular.otf}
+% Keep the calligraphic free energy and loss distinct from the decoder F.
+\setmathfont[range={cal,bfcal},Scale=.94]{latinmodern-math.otf}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{}
+\setbeamertemplate{headline}{}
+\setbeameroption{hide notes}
+\hypersetup{pdftitle={Crystal nucleation in a latent simulation},
+  pdfsubject={Information, stochastic dynamics and memory}}
+\definecolor{Paper}{HTML}{F8FCFF}
+\definecolor{Strip}{HTML}{E8F3FE}
+\definecolor{Ink}{HTML}{1F3144}
+\definecolor{Quiet}{HTML}{556B78}
+\definecolor{Line}{HTML}{BECDDC}
+\definecolor{Purple}{HTML}{7627A4}
+\definecolor{Gold}{HTML}{D99B13}
+\definecolor{Ochre}{HTML}{805306}
+\definecolor{Blue}{HTML}{214E78}
+\definecolor{Red}{HTML}{CE3944}
+\definecolor{Green}{HTML}{18805F}
+\definecolor{Teal}{HTML}{208578}
+\setbeamercolor{background canvas}{bg=Paper}
+\newcommand{\fs}[2]{\fontsize{#1}{#2}\selectfont}
+\newcommand{\Fenergy}{\mathcal F_\theta}
+\newcommand{\core}{\mathrm{core}}
+\newcommand{\pre}{\mathrm{pre}}
+\tikzset{
+  every node/.style={inner sep=0pt,outer sep=0pt,text=Ink,font=\sffamily\fs{11}{13}},
+  role/.style={font=\sffamily\bfseries\fs{14.0}{16}},
+  tag/.style={font=\sffamily\fs{9}{10.7}},
+  tiny tag/.style={font=\sffamily\fs{7.9}{9.5}},
+  wire/.style={draw=Quiet!85!Line,line width=.75pt,line cap=round,-{Stealth[length=1.8mm,width=1.45mm]}},
+  return/.style={draw=loopc,line width=1.05pt,line cap=round,-{Stealth[length=2.1mm,width=1.6mm]}},
+  trace/.style={line width=1.35pt,line cap=round,line join=round},
+  thin arrow/.style={line width=.6pt,-{Stealth[length=1.55mm,width=1.25mm]}}
+}
+% Every frame uses the same component colours.
+\colorlet{enc}{Purple}
+\colorlet{gate}{Gold}
+\colorlet{gateText}{Ochre}
+\colorlet{stepcol}{Blue}
+\colorlet{loopc}{Red}
+\colorlet{dec}{Green}
+\newenvironment{canvas}{\begin{tikzpicture}[remember picture,overlay,x=1cm,y=1cm]
+  \begin{scope}[shift={(current page.south west)}]}{\end{scope}\end{tikzpicture}}
+\newcommand{\titleline}[1]{%
+  \node[anchor=north west,font=\sffamily\bfseries\fs{17.4}{20}] at (.60,8.60) {#1};
+  \node[anchor=north east,tiny tag,text=Quiet] at (15.40,8.53) {\insertframenumber\,/\,\inserttotalframenumber};}
+
+% LJ anchor 29, final averaged history frame, centred on Eulerian grid site
+% (4,4,4). Rows: atom ID / dx / dy / dz (sigma) / measured qbar6.
+\def\ljSlab{%
+    92/3.087085/0.723707/-0.708344/0.131056,1655/1.513142/1.460507/-0.687439/0.098358,1147/-1.82286/1.686129/-0.641426/0.330396,1873/1.6552/0.213468/-0.559111/0.220133,
+    1144/-2.639599/0.637325/-0.552978/0.261049,1301/-0.718332/-0.270204/-0.483058/0.2075,601/-2.897206/-0.448785/-0.467271/0.147634,1853/3.476099/1.709321/-0.419088/0.124179,
+    860/-2.965575/-1.550218/-0.416855/0.126624,1600/2.132396/-0.672723/-0.375056/0.183651,891/-3.44607/1.520012/-0.364333/0.328062,1369/0.182332/0.75309/-0.348251/0.248802,
+    1659/-0.580673/1.696441/-0.325948/0.307892,1911/3.184618/-0.529982/-0.316508/0.146418,1854/2.497629/-1.7797/-0.262146/0.103766,1595/1.341654/-1.238358/-0.15224/0.116916,
+    1110/-1.592373/0.823736/-0.145945/0.243198,1980/2.462012/1.363551/-0.072086/0.185286,890/-2.050138/-0.90795/-0.047388/0.102644,1626/2.548567/0.25411/-0.004079/0.197302,
+    1398/0.841593/-0.106271/0.034976/0.159784,1303/0.278236/-0.978679/0.068364/0.139792,1657/0.819214/1.656411/0.092862/0.177734,894/-2.458607/1.400151/0.208473/0.256037,
+    1630/1.481896/0.880208/0.229453/0.206357,1123/-1.394459/-0.121602/0.273695/0.167839,1407/-2.469859/0.138504/0.358758/0.13068,1850/3.335625/0.883049/0.36371/0.158959,
+    1405/-0.156323/-0.120014/0.376965/0.234258,1402/-0.674218/0.791217/0.390591/0.231384,863/-1.409987/1.731658/0.428096/0.210372,1365/-0.79603/-0.999912/0.443355/0.161679,
+    570/-3.031129/-0.876158/0.46908/0.16557,1337/1.756903/-0.153547/0.519354/0.227383,1844/3.290885/-1.166621/0.520014/0.105958,1817/2.212498/-1.119478/0.540545/0.148701,
+    1627/0.518694/0.718327/0.595782/0.214208,1625/-0.076252/1.637256/0.620149/0.221287,674/-3.269817/0.824413/0.657649/0.200922}
+\newcommand{\atoms}[1]{%
+  \begin{scope}[shift={(1.48,3.50)}]
+    \ifnum#1>1
+      \fill[enc!4!Paper] (-1.0,-.54) rectangle (1.0,.54);
+      % Neighbouring grid centres are L/8 apart; grid lines are at cell boundaries.
+      \foreach \x in {-.67,-.223,.223,.67}{\draw[enc!36,line width=.36pt] (\x,-.54)--(\x,.54);}
+      \foreach \y in {-.223,.223}{\draw[enc!36,line width=.36pt] (-1,\y)--(1,\y);}
+    \fi
+    \foreach \id/\dx/\dy/\dz/\order in \ljSlab {
+      \filldraw[enc,draw=Paper,line width=.25pt] (.28*\dx,.28*\dy) circle (.054);}
+    \ifnum#1>1 \draw[enc,line width=.65pt] (-.045,-.045) rectangle (.045,.045);\fi
+  \end{scope}
+  \node[tag] at (1.48,2.79) {LJ atoms \(X_0\)};
+  \node[tiny tag,text=Quiet] at (1.48,2.49) {start 29, \(t=0\)};}
+% Measured MD target after one macrostep; native 8 x 8 xy slice, iz=0.
+\newcommand{\fieldmap}{%
+  \begin{scope}[shift={(13.92,3.47)}]
+    \foreach \x/\y/\rho in {0/0/0.994502,0/1/1.005815,0/2/0.994944,0/3/1.009226,
+    0/4/0.99284,0/5/0.965727,0/6/0.979901,0/7/0.984226,
+    1/0/0.98596,1/1/0.998351,1/2/1.002011,1/3/0.993867,
+    1/4/0.98488,1/5/0.982512,1/6/0.988251,1/7/0.975411,
+    2/0/0.990069,2/1/0.984259,2/2/0.990274,2/3/0.987842,
+    2/4/1.006709,2/5/1.004995,2/6/0.999969,2/7/0.99291,
+    3/0/0.977768,3/1/0.973014,3/2/0.974372,3/3/0.97992,
+    3/4/1.008993,3/5/1.005606,3/6/1.005793,3/7/1.002804,
+    4/0/0.980423,4/1/0.979225,4/2/0.987864,4/3/0.976595,
+    4/4/0.9974,4/5/0.994073,4/6/0.99894,4/7/1.014135,
+    5/0/0.989918,5/1/0.986185,5/2/0.982938,5/3/0.980647,
+    5/4/0.97199,5/5/0.975249,5/6/0.972853,5/7/0.992277,
+    6/0/0.973578,6/1/0.95859,6/2/0.975769,6/3/0.978663,
+    6/4/0.973225,6/5/0.969406,6/6/0.971625,6/7/0.973769,
+    7/0/0.98776,7/1/0.971373,7/2/0.983311,7/3/0.998033,
+    7/4/0.985825,7/5/0.948147,7/6/0.970873,7/7/0.986152}{
+      \pgfmathtruncatemacro{\shade}{round(min(100,max(0,100*(\rho-.92)/.11)))}
+      \fill[dec!\shade!Paper] (-.63+.158*\x,-.48+.12*\y) rectangle ++(.157,.119);}
+  \end{scope}}
+\newcommand{\bitcells}[3]{%
+  \begin{scope}[shift={(#1,#2)}]
+    \foreach \i in {1,...,#3}{%
+      \filldraw[fill=gate!20!Paper,draw=gate!78!Ochre,line width=.45pt]
+        (.245*\i-.245,0) rectangle ++(.20,.23);
+      \pgfmathtruncatemacro{\digit}{mod(\i,2)}
+      \node[font=\sffamily\fs{5.4}{6},text=Ochre] at (.245*\i-.145,.115) {\digit};}
+  \end{scope}}
+% Four different silhouettes are computational operators. The thin wires carry states.
+\newcommand{\encoderShape}{%
+  \begin{scope}[shift={(1.82,6.03)}]
+    \foreach \dx/\dy/\shade in {-.22/.20/7,0/.10/13,.22/0/22}{
+      \begin{scope}[shift={(\dx,\dy)}]
+        \filldraw[fill=enc!\shade!Paper,draw=enc,line width=.95pt,rounded corners=1.3pt]
+          (-.76,-.68)--(.48,-.68)--(.79,.67)--(-.45,.67)--cycle;
+        \foreach \y in {-.23,.22}{\draw[enc!40,line width=.35pt] (-.61+.23*\y,\y)--(.63+.23*\y,\y);}
+        \foreach \x in {-.34,.08}{\draw[enc!40,line width=.35pt] (\x,-.68)--(\x+.31,.67);}
+      \end{scope}}
+    % Five nearest neighbours of LJ atom 1405 in the same frame.
+    \foreach \id/\dx/\dy/\dz in {1303/0.434559/-0.858665/-0.308601,1301/-0.562009/-0.15019/-0.860023,1400/-0.650079/-0.096208/0.80913,1402/-0.517894/0.911231/0.013626,
+    1398/0.997917/0.013743/-0.341989}{
+      \draw[enc!75,line width=.55pt] (.15,-.02)--(.15+.35*\dx,-.02+.35*\dy);
+      \fill[enc] (.15+.35*\dx,-.02+.35*\dy) circle(.047);}
+    \fill[Paper,draw=enc,line width=.9pt] (.15,-.02) circle(.059);
+  \end{scope}}
+\newcommand{\bottleneckShape}{%
+  \begin{scope}[shift={(4.86,6.08)}]
+    \path[draw=gate!85!Ochre,fill=gate!14!Paper,line width=1.15pt,line join=round]
+      (-.93,-.62)..controls (-.50,-.62) and (-.38,-.20)..(0,-.20)
+      ..controls (.38,-.20) and (.50,-.62)..(.93,-.62)--(.93,.62)
+      ..controls (.50,.62) and (.38,.20)..(0,.20)
+      ..controls (-.38,.20) and (-.50,.62)..(-.93,.62)--cycle;
+    \foreach \y in {-.36,0,.36}{
+      \draw[gate!75!Ochre,line width=.55pt] (-.77,\y)
+       ..controls (-.48,\y) and (-.31,.23*\y)..(0,.23*\y)
+       ..controls (.31,.23*\y) and (.48,\y)..(.77,\y);}
+    \draw[gate!75!Ochre,line width=1pt] (-.12,-.20)--(-.12,.20) (.12,-.20)--(.12,.20);
+  \end{scope}}
+\newcommand{\dynamicsShape}[1]{%
+  \begin{scope}[shift={(8.97,6.08)}]
+    \draw[draw=stepcol,fill=stepcol!6!Paper,line width=1.15pt,rounded corners=14pt]
+      (-1.44,-.69) rectangle (1.44,.69);
+    \ifnum#1<4
+      \draw[stepcol!26,line width=.55pt,densely dashed] (-1.11,0)--(1.11,0);
+      \draw[stepcol,line width=1.25pt] (-1.07,-.17)..controls (-.59,-.50) and (-.43,.32)..(.09,.30)
+        ..controls (.52,.30) and (.60,-.17)..(1.06,.05);
+      \foreach \x/\y in {-1.07/-.17,.09/.30,1.06/.05}
+        \fill[Paper,draw=stepcol,line width=.85pt] (\x,\y) circle(.066);
+    \else\ifnum#1<7
+      \draw[stepcol,line width=1.25pt] (-1.14,.28)..controls (-.74,-.52) and (-.54,-.47)..(-.11,.11)
+       ..controls (.27,.67) and (.39,.35)..(.61,-.03)..controls (.84,-.46) and (1.00,-.26)..(1.15,.04);
+      \draw[Red!92!stepcol,line width=.77pt,line join=round] (-.70,-.32)--(-.56,-.09)--(-.46,-.14)--(-.30,.15)--(-.19,.10)--(-.03,.34)--(.10,.31)--(.18,.46)--(.32,.33);
+      \fill[Red] (.32,.33) circle(.047);
+    \else
+      \foreach \dy in {-.37,0,.37}{
+        \draw[stepcol,line width=1.05pt] (-1.08,0)--(-.63,0)
+          ..controls (-.13,0) and (.12,\dy)..(.73,\dy)--(1.00,\dy);
+        \fill[Paper,draw=stepcol,line width=.8pt] (1.00,\dy) circle(.052);}
+      \fill[stepcol] (-1.08,0) circle(.055);
+    \fi\fi
+  \end{scope}}
+\newcommand{\decoderShape}{%
+  \begin{scope}[shift={(13.70,6.08)}]
+    \path[fill=dec!12!Paper,draw=dec,line width=1.08pt,line join=round]
+      (-.95,-.26)--(.57,-.69)--(.97,-.52)--(.97,.68)--(.57,.52)--(-.95,.26)--cycle;
+    \path[fill=dec!27!Paper,draw=dec,line width=.9pt]
+      (.57,-.69)--(.97,-.52)--(.97,.68)--(.57,.52)--cycle;
+    \foreach \y in {-.38,-.08,.22}{\draw[dec!72,line width=.50pt] (.57,\y)--(.97,\y+.17);}
+    \draw[dec!72,line width=.50pt] (.77,-.60)--(.77,.60);
+    \foreach \s in {-.52,0,.52}{\draw[dec!63,line width=.5pt] (-.8,.36*\s)--(.50,\s);}
+  \end{scope}}
+% The probe inset shows the simulation reference, coloured by measured qbar6.
+\newcommand{\probepattern}{%
+  \begin{scope}[shift={(11.91,3.46)}]
+    \foreach \id/\dx/\dy/\dz/\order in \ljSlab {
+      \pgfmathtruncatemacro{\shade}{round(min(100,max(0,250*\order)))}
+      \filldraw[fill=Blue!\shade!Strip,draw=Blue!42!Paper,line width=.20pt]
+        (.162*\dx,.162*\dy) circle (.034);}
+  \end{scope}}
+\newcommand{\memoryunit}[1]{%
+  \ifnum#1>4
+    \node[draw=loopc,line width=1.0pt,rounded corners=4pt,fill=Paper,inner xsep=7pt,
+       inner ysep=2.3pt,font=\fs{12}{14},text=Red!82!Ink] at (8.97,\loopdepth) {\(m_k\)};
+  \fi}
+% The optional argument selects a compact return loop for formula slides.
+\newcommand{\maindiagram}[2][0]{%
+  \node[role,text=enc] at (1.90,7.43) {Encoder \(E\)};
+  \node[role,text=gateText] at (4.86,7.43) {Bottleneck};
+  \node[role,text=stepcol] at (8.97,7.43) {Latent step \(G\)};
+  \node[role,text=dec] at (13.70,7.43) {Decoder \(F\)};
+  \draw[wire] (2.86,6.08)--(3.82,6.08);
+  \draw[wire] (5.85,6.08)--(7.42,6.08);
+  \draw[wire] (10.47,6.08)--(12.65,6.08);
+  \node[tag,text=enc] at (3.34,6.37) {\(h_0\)};
+  \node[tag,text=Blue] at (6.70,6.37) {\(z_k\)};
+  \ifnum#2<7
+    \node[tag,text=Blue] at (11.65,6.38) {\(z_{k+1}\)};
+  \else
+    \node[tag,text=Blue] at (11.65,6.42) {\(z_{k+1}^{(s)}\)};
+  \fi
+  \encoderShape\bottleneckShape\dynamicsShape{#2}\decoderShape
+  \ifnum#1=1
+    \def\loopdepth{5.06}
+    \draw[return] (11.04,6.04)--(11.04,5.42) ..controls (11.04,5.18) and (10.74,5.06)..(10.44,5.06)
+      --(7.21,5.06)..controls (6.86,5.06) and (6.69,5.17)..(6.69,5.42)--(6.69,6.00);
+    \memoryunit{#2}
+  \else
+    \def\loopdepth{3.83}
+    \draw[return] (11.04,6.04)--(11.04,5.42)
+      ..controls (11.04,4.39) and (10.22,3.83)..(8.97,3.83)
+      ..controls (7.47,3.83) and (6.69,4.40)..(6.69,5.45)--(6.69,6.00);
+    \memoryunit{#2}
+    \ifnum#2<5 \node[tag,text=Red!78!Ink] at (8.97,3.20) {Repeat the latent step};
+    \else\ifnum#2=10
+      \node[tag,text=Red!78!Ink] at (8.97,3.15) {Test the value of memory};
+    \else \node[tag,text=Red!78!Ink] at (8.97,3.20) {Memory of earlier steps};
+    \fi\fi
+    \atoms{#2}
+    \draw[wire] (1.48,4.11)--(1.48,5.26);
+    \ifnum#2=2
+      \draw[thin arrow,enc] (3.00,4.19)..controls (2.48,4.15) and (2.19,3.83)..(1.65,3.57);
+      \node[anchor=west,align=left,tag,text=Purple] at (2.75,4.54) {Pool the atoms\\near each site.};
+    \fi
+    \ifnum#2=3
+      \bitcells{4.28}{4.41}{5}
+      \draw[thin arrow,Ochre] (4.86,4.26)--(4.86,3.99);
+      \bitcells{4.63}{3.58}{2}
+    \fi
+    \ifnum#2>2
+      \node[tag,text=gateText] at (4.86,5.09) {\(R\) bits per site};
+    \fi
+    \ifnum#2>3
+      \ifnum#2<7 \node[tag,text=stepcol] at (8.97,4.97) {Free-energy drift and noise};
+      \else \node[tag,text=stepcol] at (8.97,4.97) {Fresh noise for each path};
+      \fi
+    \fi
+    \draw[wire] (13.92,5.37)--(13.92,4.10);
+    \fieldmap
+    \ifnum#2<6
+      \node[tag] at (13.92,2.79) {MD field target \(Y_1\)};
+    \else
+      \fill[Quiet] (11.89,6.08) circle (.044);
+      \draw[wire] (11.89,6.08)--(11.89,4.12);
+      \probepattern
+      \node[tag,text=dec!70!Ink] at (13.93,2.79) {Field target \(Y_1\)};
+      \node[tag,text=dec!70!Ink] at (11.91,2.79) {Probe \(P_\eta\)};
+      \node[tiny tag,text=Quiet] at (11.91,2.49) {MD \(\bar q_6,\ t=0\)};
+    \fi
+    \node[tiny tag,text=Quiet] at (13.93,2.49) {MD \(\rho,\ t=0.4\)};
+  \fi}
+
+
+% Snapshot of the LJ MD data used below, SHA-256 of compressed Zarr chunks.
+% obs_bar_hist/3.0.0.0 43434de3130b1cd6e1a118350e349dad3d70674aa545afb5d009ba89af3b93bd
+% n_core_pre_curr/0.0 1759808f1934533339cd4ea43c05785268933ae54e03b1f390a76eaaa82d01ab
+% fields_curr/3.0.0 8e3216e81e590cc41be06d2cb7921a81bbad9293b4da64540665dfb2b3b94d18
+% fields_swarm_fut/3.0.0.0.0 d08b44048b97e510c0c964d0dc076a56c6132538dfcb9adf40b58881f4f0d3ee
+% n_core_pre_fut/0.0.0.0 c4609e6a2f74b4693e9b95a2907043191cc2336cd6bb6844b4c0b41035ffa08a
+% n_core_pre_fut/1.0.0.0 f07051ce05e69a4b745d34333ef6b52779914b1337776fcf8dd3c53d3d42808a
+% n_core_pre_fut/2.0.0.0 e7e6906c063f8fd8be73aba075ee9a75e3170d4cf879f49693ebb3b100f5e0ad
+% n_core_pre_fut/3.0.0.0 e995c793fb8d8d6b68492826230523614793ed2661f1ce80167486d511e68cf2
+% n_core_pre_fut/4.0.0.0 9a9fc17fecddea109c3a16b77b2d6d7dd1ed89ef99edaddaea89168fa4653bba
+% n_core_pre_fut/5.0.0.0 13ad2a70643b825f16ac42ca18d59dda54842ecdf666c59b8f27854e458d641b
+% n_core_pre_fut/6.0.0.0 2c3481945ff49c2672b8e91f7992eeb3c4a64bc007320250dcf1a54d3d2d5889
+% n_core_pre_fut/7.0.0.0 54babf7ebd44fe93cf2d76ca738b911dbcc93be0ad61b8869dd36b8bc8471568
+% Source: configs/training/rmwm_lj3d.yaml; native generator envs/lj3d.py.
+% MD times in tau_LJ: relative to the last of 5 history frames, dt=100*.004.
+% Source groups are floor(anchor/4), test = first 40 of PCG64(42).permutation(200).
+% Baseline z=(n_core,n_pre), direct soft counts in atom equivalents. First fixed
+% 64 anchors, training parent groups only, branches 0..3, steps 0..11. Flatten
+% transitions in anchor/branch/step order. At each simulated z, stable-sort
+% by squared Euclidean distance, pick one of 16 nearest precursors uniformly
+% with numpy.default_rng(42).choice and add its observed dz to the current z.
+% Sampled transition indices below are zero-based (anchor, branch, step).
+% [[2, 0, 1], [40, 2, 2], [23, 2, 2], [23, 1, 5], [16, 0, 6], [51, 0, 5], [58, 0, 9], [56, 1, 6], [56, 1, 6], [34, 2, 4], [56, 2, 1], [2, 1, 11]]
+
+% Each plot uses the native saved time spacing. Physical data coordinates are
+% embedded here so the deck can be compiled without access to the MD dataset.
+\newcommand{\panel}[3]{%
+  \fill[Strip] (0,0) rectangle (16,2.33);
+  \draw[Line,line width=.55pt] (0,2.33)--(16,2.33);
+  \node[anchor=north west,align=left,font=\sffamily\bfseries\fs{11.4}{13.2}] at (.62,2.06) {#1};
+  \node[anchor=north west,align=left,tag] at (.63,1.49) {#2};
+  \node[anchor=west,tiny tag,text=Quiet] at (.63,.30) {#3};}
+\newcommand{\ljSource}{LJ start 29}
+
+% Plot all vertices at their native times. #1 sets a linear scale in cm per unit.
+\newcommand{\futureAxis}[2]{%
+  \foreach \y in {#1}{
+    \draw[Line,line width=.38pt] (0,\y)--(4.8,\y);
+    \node[tiny tag,text=Quiet,anchor=east,xshift=-3pt] at (0,\y) {\(\y\)};}
+  \foreach \x in {0,1.6,3.2,4.8}{
+    \draw[Quiet,line width=.42pt] (\x,#2)--++(0,-1.3pt);
+    \node[tiny tag,text=Quiet,anchor=north,yshift=-2pt] at (\x,#2) {\(\x\)};}}
+\newcommand{\timeUnits}{\node[tiny tag,text=Quiet] at (10.52,.28) {Time from launch \(t/\tau_{\mathrm{LJ}}\)};}
+\tikzset{observed/.style={trace,Blue,mark=*,mark size=.74pt},
+ simulated/.style={trace,Red,dash pattern=on 3pt off 2pt,mark=square*,mark size=.85pt}}
+\newcommand{\coreRollout}{%
+\panel{Core mass over time}{\textcolor{Blue}{MD branch 0}\\\textcolor{Red!85!Ink}{Analogue baseline, seed 42}\\Mass in atom equivalents}{\ljSource, same initial state}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=0.01600000cm]
+  \begin{scope}[shift={(0,-40)}]
+    \futureAxis{40,80,120}{40}
+    \draw[observed] plot coordinates {
+      (0.0,73.336487) (0.4,84.326393) (0.8,85.107193) (1.2,79.628929) (1.6,101.986931) (2.0,106.855278)
+      (2.4,103.483009) (2.8,114.298988) (3.2,111.743942) (3.6,99.290024) (4.0,104.426720) (4.4,107.797035)
+      (4.8,95.001701)};
+    \draw[simulated] plot coordinates {
+      (0.0,73.336487) (0.4,66.764809) (0.8,80.029900) (1.2,70.108498) (1.6,72.066223) (2.0,66.614281)
+      (2.4,68.779800) (2.8,56.911606) (3.2,57.393890) (3.6,57.876175) (4.0,48.298023) (4.4,53.353683)
+      (4.8,63.473297)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\siteDensity}{%
+\panel{Density at a grid site}{Number density \(\rho\sigma^3\)\\Site \((4,4,4)\) in the atom view}{\ljSource, MD branch 0}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=21.33333333cm]
+  \begin{scope}[shift={(0,-0.96)}]
+    \futureAxis{0.96,0.99,1.02}{0.96}
+    \draw[observed] plot coordinates {
+      (0.0,0.966886) (0.4,0.984619) (0.8,0.969013) (1.2,0.990316) (1.6,0.993427) (2.0,0.988210)
+      (2.4,0.982820) (2.8,0.978100) (3.2,0.966923) (3.6,0.972303) (4.0,0.982972) (4.4,0.998193)
+      (4.8,1.008301)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\entropyPanel}{%
+\panel{Density code entropy}{\textcolor{Blue}{2-bit} and \textcolor{Teal!76!Ink}{4-bit} density codes\\Entropy in bits per grid site}{\ljSource, MD branch 0}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=0.42666667cm]
+  \begin{scope}[shift={(0,0)}]
+    \futureAxis{0,1.5,3}{0}
+    \draw[observed] plot coordinates {
+      (0.0,0.753981) (0.4,0.627806) (0.8,0.682038) (1.2,0.682038) (1.6,0.698424) (2.0,0.724477)
+      (2.4,0.778619) (2.8,0.694276) (3.2,0.617341) (3.6,0.706977) (4.0,0.671742) (4.4,0.634504)
+      (4.8,0.651255)};
+    \draw[trace,Teal,densely dashed] plot coordinates {
+      (0.0,2.457435) (0.4,2.346275) (0.8,2.394126) (1.2,2.359262) (1.6,2.488424) (2.0,2.407442)
+      (2.4,2.535118) (2.8,2.482906) (3.2,2.341464) (3.6,2.373998) (4.0,2.434542) (4.4,2.392642)
+      (4.8,2.353502)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\precursorRollout}{%
+\panel{Precursor mass}{\textcolor{Blue}{MD branch 0}\\\textcolor{Red!85!Ink}{Analogue baseline, seed 42}\\Mass in atom equivalents}{\ljSource, same initial state}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=0.01422222cm]
+  \begin{scope}[shift={(0,-100)}]
+    \futureAxis{100,145,190}{100}
+    \draw[observed] plot coordinates {
+      (0.0,127.602425) (0.4,132.039551) (0.8,159.950729) (1.2,161.512039) (1.6,150.898254) (2.0,163.606445)
+      (2.4,146.048477) (2.8,155.416626) (3.2,157.127869) (3.6,178.559814) (4.0,153.596695) (4.4,163.117523)
+      (4.8,176.288788)};
+    \draw[simulated] plot coordinates {
+      (0.0,127.602425) (0.4,124.635796) (0.8,141.400200) (1.2,131.777473) (1.6,124.869164) (2.0,147.199768)
+      (2.4,156.824905) (2.8,159.751541) (3.2,153.357376) (3.6,146.963211) (4.0,136.914383) (4.4,128.662430)
+      (4.8,118.607445)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\historyPanel}{%
+\panel{Core mass at launch}{\textcolor{Blue}{Observed history} to \(t=0\)\\\textcolor{Teal!76!Ink}{MD continuation} after launch\\Mass in atom equivalents}{\ljSource, MD branch 0}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.4640625cm,y=0.02133333cm]
+  \begin{scope}[shift={(1.6,-60)}]
+    \fill[Blue!8!Strip] (-1.6,60) rectangle (0,120);
+    \draw[Line,line width=.38pt] (-1.6,60)--(4.8,60); \node[tiny tag,anchor=east,xshift=-3pt,text=Quiet] at (-1.6,60) {\(60\)};
+    \draw[Line,line width=.38pt] (-1.6,90)--(4.8,90); \node[tiny tag,anchor=east,xshift=-3pt,text=Quiet] at (-1.6,90) {\(90\)};
+    \draw[Line,line width=.38pt] (-1.6,120)--(4.8,120); \node[tiny tag,anchor=east,xshift=-3pt,text=Quiet] at (-1.6,120) {\(120\)};
+    \foreach \x in {-1.6,0,1.6,3.2,4.8}{\draw[Quiet,line width=.42pt] (\x,60)--++(0,-1.3pt);\node[tiny tag,anchor=north,yshift=-2pt,text=Quiet] at (\x,60) {\(\x\)};}
+    \draw[Quiet,densely dashed,line width=.58pt] (0,60)--(0,120);
+    \draw[observed] plot coordinates {
+      (-1.6,97.768387) (-1.2,82.670860) (-0.8,87.299461) (-0.4,80.042992) (0.0,73.336479)};
+    \draw[trace,Teal,mark=*,mark size=.74pt] plot coordinates {
+      (0.0,73.336487) (0.4,84.326393) (0.8,85.107193) (1.2,79.628929) (1.6,101.986931) (2.0,106.855278)
+      (2.4,103.483009) (2.8,114.298988) (3.2,111.743942) (3.6,99.290024) (4.0,104.426720) (4.4,107.797035)
+      (4.8,95.001701)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\densityPanel}{%
+\panel{Density field targets}{Measured number density\\\(xy\) layer \(i_z=0\)}{\ljSource, MD branch 0}
+% x increases to the right and y upwards. Rho is stored in reduced LJ units.
+\def\slice##1##2##3{%
+  \begin{scope}[shift={(##1,.66)},x=.174cm,y=.174cm]
+    \foreach \x/\y/\rho in {##3}{
+      \pgfmathtruncatemacro{\shade}{round(100*(\rho-.92)/.11)}
+      \fill[Blue!\shade!Strip] (\x,\y) rectangle ++(1,1);}
+    \draw[Quiet!60,line width=.40pt] (0,0) rectangle (8,8);
+    \node[tiny tag,anchor=north,yshift=-3pt] at (4,0) {\(t/\tau_{\rm LJ}=##2\)};
+  \end{scope}}
+\slice{5.6}{0}{
+    0/0/0.9881,0/1/0.974829,0/2/0.972416,0/3/0.964103,
+    0/4/0.971218,0/5/0.978406,0/6/0.961222,0/7/0.985832,
+    1/0/0.95902,1/1/0.963995,1/2/0.987563,1/3/0.995787,
+    1/4/1.014721,1/5/0.993427,1/6/0.98682,1/7/0.997831,
+    2/0/0.981132,2/1/0.976806,2/2/0.983523,2/3/0.994463,
+    2/4/1.01367,2/5/1.005879,2/6/1.013401,2/7/1.005002,
+    3/0/0.976637,3/1/0.993132,3/2/0.983635,3/3/0.993291,
+    3/4/1.006817,3/5/1.013465,3/6/0.994547,3/7/0.996371,
+    4/0/0.963917,4/1/0.986369,4/2/0.978605,4/3/0.988166,
+    4/4/0.992702,4/5/0.987196,4/6/0.995394,4/7/1.010772,
+    5/0/0.993978,5/1/0.99776,5/2/0.993742,5/3/0.986672,
+    5/4/0.967058,5/5/0.962034,5/6/0.980906,5/7/1.01014,
+    6/0/1.01137,6/1/0.990115,6/2/0.986904,6/3/0.990358,
+    6/4/0.992595,6/5/0.965614,6/6/0.984317,6/7/1.002515,
+    7/0/1.011239,7/1/0.993527,7/2/0.967311,7/3/0.96976,
+    7/4/0.964142,7/5/0.958683,7/6/0.968893,7/7/1.004149}
+\slice{8.12}{2.4}{
+    0/0/0.982224,0/1/0.993536,0/2/1.008758,0/3/0.997287,
+    0/4/0.979082,0/5/0.967212,0/6/0.980366,0/7/0.989273,
+    1/0/0.948787,1/1/0.988861,1/2/0.984236,1/3/0.994208,
+    1/4/0.965514,1/5/0.96059,1/6/0.973422,1/7/0.960659,
+    2/0/0.985512,2/1/0.985351,2/2/0.989873,2/3/0.984591,
+    2/4/0.970952,2/5/0.975346,2/6/1.000404,2/7/0.977856,
+    3/0/0.989616,3/1/0.957128,3/2/0.97114,3/3/0.995804,
+    3/4/1.005286,3/5/1.024101,3/6/1.016473,3/7/0.995234,
+    4/0/0.973342,4/1/0.966241,4/2/0.98399,4/3/1.001569,
+    4/4/0.997951,4/5/1.009215,4/6/0.992122,4/7/0.982383,
+    5/0/0.975438,5/1/0.975632,5/2/0.989427,5/3/1.014287,
+    5/4/0.989809,5/5/0.994568,5/6/1.003031,5/7/0.993436,
+    6/0/0.988574,6/1/0.973744,6/2/0.985427,6/3/0.985228,
+    6/4/0.977751,6/5/0.971849,6/6/0.98011,6/7/0.981692,
+    7/0/0.972111,7/1/0.983155,7/2/1.014249,7/3/0.974531,
+    7/4/0.954743,7/5/0.949888,7/6/0.945538,7/7/0.956381}
+\slice{10.64}{4.8}{
+    0/0/0.966071,0/1/0.992707,0/2/0.983015,0/3/0.988572,
+    0/4/0.995253,0/5/1.01743,0/6/0.980552,0/7/0.977945,
+    1/0/0.966402,1/1/0.981041,1/2/0.98505,1/3/0.97439,
+    1/4/0.994932,1/5/1.023125,1/6/1.011544,1/7/0.980026,
+    2/0/0.963488,2/1/0.984099,2/2/0.96668,2/3/0.958355,
+    2/4/0.974108,2/5/0.986995,2/6/1.003589,2/7/0.99421,
+    3/0/0.993556,3/1/0.979738,3/2/0.980147,3/3/0.979811,
+    3/4/0.995226,3/5/0.987263,3/6/1.010052,3/7/1.011742,
+    4/0/0.96369,4/1/0.956182,4/2/0.967653,4/3/1.006678,
+    4/4/1.002115,4/5/1.006732,4/6/1.025727,4/7/1.003381,
+    5/0/0.96182,5/1/0.975758,5/2/0.985848,5/3/1.011685,
+    5/4/0.990906,5/5/0.98981,5/6/0.992533,5/7/0.959301,
+    6/0/0.960891,6/1/0.976664,6/2/0.990494,6/3/0.982559,
+    6/4/0.982239,6/5/0.985645,6/6/0.986979,6/7/0.965667,
+    7/0/0.979216,7/1/0.993891,7/2/0.983771,7/3/0.972393,
+    7/4/0.974218,7/5/0.983662,7/6/0.977535,7/7/0.9671}
+\node[tag] at (14.12,1.77) {\(\rho\sigma^3\)};
+\foreach \i in {0,...,23}{\pgfmathtruncatemacro{\shade}{round(100*\i/23)}
+  \fill[Blue!\shade!Strip] (13.22+.074*\i,1.12) rectangle ++(.075,.25);}
+\draw[Quiet!60,line width=.35pt] (13.22,1.12) rectangle ++(1.776,.25);
+\node[tiny tag,anchor=north] at (13.22,1.0) {0.92};
+\node[tiny tag,anchor=north] at (15.0,1.0) {1.03};
+}
+
+\newcommand{\branchesPanel}{%
+\panel{Four MD futures}{Core mass in atom equivalents\\Branches \textcolor{Blue}{0}, \textcolor{Red!85!Ink}{1}, \textcolor{Teal!77!Ink}{2} and \textcolor{Ochre}{3}}{\ljSource, shared positions at \(t=0\)}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=0.01600000cm]
+  \begin{scope}[shift={(0,-40)}]
+    \futureAxis{40,80,120}{40}
+    \draw[observed] plot coordinates {
+      (0.0,73.336487) (0.4,84.326393) (0.8,85.107193) (1.2,79.628929) (1.6,101.986931) (2.0,106.855278)
+      (2.4,103.483009) (2.8,114.298988) (3.2,111.743942) (3.6,99.290024) (4.0,104.426720) (4.4,107.797035)
+      (4.8,95.001701)};
+    \draw[trace,Red,densely dashed] plot coordinates {
+      (0.0,73.336487) (0.4,81.603554) (0.8,98.978035) (1.2,96.603363) (1.6,101.365631) (2.0,81.089348)
+      (2.4,80.358131) (2.8,77.293289) (3.2,86.039589) (3.6,80.429283) (4.0,83.055389) (4.4,73.503944)
+      (4.8,77.877731)};
+    \draw[trace,Teal,dashdotted] plot coordinates {
+      (0.0,73.336487) (0.4,94.098351) (0.8,78.740700) (1.2,65.516899) (1.6,54.490665) (2.0,62.996986)
+      (2.4,86.860352) (2.8,78.853638) (3.2,81.332642) (3.6,86.302666) (4.0,86.773544) (4.4,105.798782)
+      (4.8,114.524818)};
+    \draw[trace,Ochre,densely dotted] plot coordinates {
+      (0.0,73.336487) (0.4,83.082756) (0.8,83.243568) (1.2,109.134018) (1.6,96.045387) (2.0,108.354897)
+      (2.4,97.468437) (2.8,109.006432) (3.2,112.983849) (3.6,100.260544) (4.0,104.447540) (4.4,77.732742)
+      (4.8,72.210732)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\precursorTarget}{%
+\panel{Precursor mass in MD}{Median across 32 MD paths\\10th--90th percentile band\\Mass in atom equivalents}{\ljSource, branches 0--31}
+\begin{scope}[shift={(5.79,.73)}]
+ \begin{scope}[x=1.9520833cm,y=0.01066667cm]
+  \begin{scope}[shift={(0,-100)}]
+    \futureAxis{100,160,220}{100}
+    \fill[Teal!28!Strip] plot coordinates {
+      (0.0,127.602425) (0.4,145.014618) (0.8,154.066960) (1.2,160.178795) (1.6,159.778697) (2.0,163.571939)
+      (2.4,176.390726) (2.8,175.750696) (3.2,190.517538) (3.6,180.277692) (4.0,204.164040) (4.4,195.011275)
+      (4.8,197.682266)
+      (4.8,119.560402) (4.4,129.045630) (4.0,119.505720) (3.6,123.980966) (3.2,123.999361) (2.8,131.742018)
+      (2.4,129.078687) (2.0,121.362392) (1.6,118.030261) (1.2,117.585593) (0.8,120.768829) (0.4,121.597997)
+      (0.0,127.602425)} -- cycle;
+    \draw[observed] plot coordinates {
+      (0.0,127.602425) (0.4,132.134125) (0.8,135.121895) (1.2,143.877068) (1.6,141.084473) (2.0,145.322456)
+      (2.4,146.493118) (2.8,156.113297) (3.2,151.170059) (3.6,157.734688) (4.0,154.478928) (4.4,161.375771)
+      (4.8,162.579285)};
+  \end{scope}
+ \end{scope}
+\end{scope}\timeUnits
+}
+
+\newcommand{\drawpage}[3]{%
+  \begin{canvas}\titleline{#2}\maindiagram{#1}#3\end{canvas}}
+
+% Technical definitions share the operators and return loop with the adjacent
+% experiment slides. The light-blue area separates the definition from its use.
+\newcommand{\definitionPage}[7]{%
+  \begin{canvas}
+  \titleline{#2}
+  \maindiagram[1]{#1}
+  \node[font=\fs{14.5}{17}] at (8,4.15) {\(#3\)};
+  \fill[Strip] (0,0) rectangle (16,3.43);
+  \draw[Line,line width=.55pt] (0,3.43)--(16,3.43);
+  \node[anchor=north west,font=\sffamily\bfseries\fs{11.6}{14}] at (.65,3.08) {#4};
+  \node[anchor=north west,font=\sffamily\bfseries\fs{11.6}{14}] at (8.12,3.08) {#6};
+  \node[anchor=north west,align=left,font=\sffamily\fs{10.1}{13.3}] at (.65,2.43) {#5};
+  \node[anchor=north west,align=left,font=\sffamily\fs{10.1}{13.3}] at (8.12,2.43) {#7};
+  \end{canvas}}
+
+\newcommand{\energyScorePage}{%
+  \begin{canvas}
+  \titleline{How does the loss reward a spread of futures?}
+  \maindiagram[1]{8}
+  \node[tag] at (8.0,4.52) {Compare a forecast path \(A\) with an MD reference \(B\) and an independent forecast draw \(A'\).};
+  \node[font=\fs{15.4}{17.4}] at (8,3.91)
+    {\(\displaystyle \mathrm{ES}=\textcolor{Teal}{\mathbb E\,d(A,B)}
+       -\tfrac12\,\textcolor{Blue}{\mathbb E\,d(A,A')}\)};
+  \fill[Strip] (0,0) rectangle (16,3.34);
+  \draw[Line] (0,3.34)--(16,3.34);
+  \node[anchor=west,font=\sffamily\bfseries\fs{11.1}{13}] at (.65,2.98) {Two forecasts from MD};
+  \node[tag,anchor=west] at (.65,2.46) {LJ start 29. Paths 0--15 form each forecast. Paths 16--31 are the reference.};
+  \node[tag,anchor=west,text=Quiet] at (.68,1.85) {Forecast of core mass};
+  \node[tag,text=Teal!80!Ink] at (7.18,1.85) {Distance to MD};
+  \node[tag,text=Blue] at (10.51,1.85) {Half forecast spread};
+  \node[tag] at (14.04,1.85) {Score \(\downarrow\)};
+  \draw[Line,line width=.55pt] (.68,1.63)--(15.34,1.63);
+  \node[tag,anchor=west] at (.68,1.30) {One mean path};
+  \node[tag,anchor=west] at (.68,.80) {All 16 paths};
+  \foreach \x/\a/\b in {7.18/15.73/23.77,10.51/0.00/13.02,14.04/15.73/10.75}{%
+    \node[tag] at (\x,1.30) {\(\a\)};
+    \node[tag] at (\x,.80) {\(\b\)};}
+  \node[tiny tag,anchor=west,text=Quiet] at (.68,.27) {\(d\) is the RMS difference in core mass over the 12 saved times \(t/\tau_{\rm LJ}=0.4,0.8,\ldots,4.8\).};
+  \end{canvas}}
+\newcommand{\lossitem}[5]{%
+  \node[anchor=north west,font=\sffamily\bfseries\fs{10.9}{13},text=#3] at (#1,#2) {#4};
+  \node[anchor=north west,align=left,font=\sffamily\fs{9.3}{11.3},text=Ink] at (#1,#2-.48) {#5};}
+\newcommand{\objectivePage}{%
+  \begin{canvas}
+  \titleline{The full training loss}
+  \maindiagram[1]{9}
+  \node[font=\fs{15.0}{17}] at (8,4.35)
+    {\(\displaystyle \mathcal L_{\rm train}=
+      \textcolor{Blue}{w_z S_z+w_Y S_Y}
+      +\textcolor{Green}{w_0\mathcal L_0}
+      +\textcolor{Purple}{\lambda\mathcal L_{\rm resp}}
+      +\textcolor{Ochre}{\beta R}\)};
+  \fill[Strip] (0,0) rectangle (16,3.73);
+  \draw[Line] (0,3.73)--(16,3.73);
+  \lossitem{.68}{3.46}{Blue}{Future paths \(S_z, S_Y\)}
+    {Compare latent paths with encoded MD and\\decoded fields with measured MD fields.}
+  \lossitem{8.24}{3.46}{Green}{Present field \(\mathcal L_0\)}
+    {Fit \(F(z_0)\) to the measured field \(Y_0\)\\using mean squared error.}
+  \lossitem{.68}{1.75}{Purple}{Mechanical response \(\mathcal L_{\rm resp}\)}
+    {Use a small displacement to compare the\\sensitivity of the learned drift with MD.}
+  \lossitem{8.24}{1.75}{Ochre}{Information rate \(R\)}
+    {In the variational bottleneck, each extra bit\\per grid site costs \(\beta\).}
+  \end{canvas}}
+
+\newcommand{\sourcegroup}[4]{%
+  \node[anchor=north west,font=\sffamily\bfseries\fs{12.5}{15},text=#2] at (.70,#1) {#3};
+  \node[anchor=north west,align=left,font=\sffamily\fs{10.2}{13.5}] at (.70,#1-.59) {#4};}
+\newcommand{\sourcePage}{%
+  \begin{canvas}
+  \titleline{LJ trajectories and the baseline simulation}
+  \sourcegroup{7.77}{Blue}{The MD rollout reference}{%
+    2,048 atoms. Held-out start 29 is the first test start with \(5\leq n_{\core}(0)<90\).\\
+    Five history frames span \(-1.6\) to \(0\,\tau_{\rm LJ}\). From the same positions at \(t=0\),\\
+    32 MD branches run to \(4.8\,\tau_{\rm LJ}\). Saved spacing is \(0.4\,\tau_{\rm LJ}\) throughout.}
+  \draw[Line] (.70,5.42)--(15.30,5.42);
+  \sourcegroup{5.20}{Red!80!Ink}{The analogue model on slides \pageref{fig-core}, \pageref{lj-state} and \pageref{fig-energy}}{%
+    State \(z^{\rm base}=(n_{\core},n_{\pre})\). For each step, sample one of the 16 nearest training states\\
+    and add its observed one-step change. After launch the model uses its own simulated state.\\
+    The library contains 2,688 transitions from 56 training starts, branches 0--3. Seed 42.}
+  \draw[Line] (.70,2.86)--(15.30,2.86);
+  \sourcegroup{2.66}{Teal!78!Ink}{Atom and field images}{%
+    The opening comparison uses launch 29. The cluster slices on slide \pageref{lj-morphology} and the encoder inset use\\
+    positions averaged over the last \(0.2\,\tau_{\rm LJ}\). The field targets on later slides use density layer \(i_z=0\).}
+  \fill[Strip] (0,0) rectangle (16,.95);
+  \node[tiny tag,anchor=west,text=Quiet] at (.70,.49)
+    {26 Nov 2026 \hspace{.28cm} \texttt{datasets/lj3d\_swarm\_n2048\_800x32.zarr}};
+  \end{canvas}}
+
+\begin{document}
+% The historical coordinate rollout is described at dafadd07 in
+% experiments/ni_phase_measurements_20261014/method_explained.tex (local state).
+% cdafa639, src/research/ni_latent_sim/data.py and REGIMES3X.md document
+% the native-observation variant. Both pictures below use LJ launch 29.
+% Left: 80 atoms, selected by 3D periodic distance to ID 1405 at t=0.
+% Rows are zero-based ID / dx / dy / dz, relative to that atom (LJ sigma).
+% Right: 8x8 measured number density at iz=4, zero-based ix,iy.
+% obs_hist/3.0.0.0 0e52e5d1ee5aec167b9fd169208bf6f7ec000d2d56d77699a7e163d486d011c9
+% fields_curr/3.0.0 8e3216e81e590cc41be06d2cb7921a81bbad9293b4da64540665dfb2b3b94d18
+\begin{frame}[plain,label=spatial-support]
+  \begin{canvas}
+  \titleline{From atom-centred patches to a spatial grid}
+  \node[role,text=enc] at (4.02,7.60) {Follow an atom};
+  \node[role,text=Blue] at (11.98,7.60) {Follow a location};
+  \draw[Line,line width=.48pt] (8.02,2.58)--(8.02,7.70);
+  % Left panel uses the same atom ID as the neighbourhood icon in later slides.
+  \begin{scope}[shift={(3.62,5.70)}]
+    \foreach \id/\dx/\dy/\dz in {1620/0.66613/-0.32374/-2.34599,1366/-0.26230/-0.66953/-2.27386,1621/-0.09129/0.77421/-2.05939,115/1.71727/-0.21232/-1.97340,
+      1362/-0.92403/-0.00457/-1.92630,1654/0.98477/0.58079/-1.83199,1142/-1.71622/0.99472/-1.80086,1397/-0.97120/1.73926/-1.75497,
+      1333/0.83019/-1.49591/-1.53355,1589/0.50253/1.69156/-1.38275,1880/0.22355/-0.03021/-1.33927,1656/-0.14709/-1.16819/-1.32774,
+      2038/0.26906/-2.35256/-1.29836,1780/-1.14548/-0.99603/-1.28144,1652/-0.73868/0.81539/-1.27776,1847/1.04543/-0.52884/-1.26870,
+      1146/-1.60572/0.05822/-1.24578,1147/-1.73496/1.73883/-1.08683,1873/1.77982/0.21074/-1.06252,1655/1.69907/1.48311/-1.06112,
+      1301/-0.63277/-0.27560/-0.85067,1622/-0.75935/-2.00449/-0.81237,1659/-0.53539/1.72556/-0.73868,1369/0.21009/0.87260/-0.71090,
+      1600/2.27086/-0.64541/-0.67942,1650/0.39383/2.52946/-0.67173,1820/0.75533/-1.90965/-0.52978,1110/-1.53198/0.85878/-0.50619,
+      1595/1.45193/-1.07271/-0.48760,1626/2.53417/0.40878/-0.43051,1398/1.01066/0.03173/-0.41266,1371/-1.78144/-1.96408/-0.38153,
+      890/-2.00030/-0.92871/-0.35757,1657/0.87511/1.65737/-0.31374,1303/0.50177/-0.86780/-0.26628,1630/1.61446/0.78272/-0.11259,
+      1365/-0.67811/-0.92426/-0.06520,1561/1.67690/-2.14884/-0.06480,1123/-1.28580/-0.06135/-0.05667,1402/-0.58271/0.81920/-0.05013,
+      1407/-2.35275/0.21032/-0.00040,1405/0.00000/0.00000/0.00000,863/-1.15524/1.64038/0.09810,1530/-0.26005/-1.89699/0.13622,
+      1653/-0.49748/2.55265/0.13746,1343/-1.11453/-2.49395/0.15939,1817/2.38609/-1.08073/0.18819,1337/1.89150/-0.19900/0.18882,
+      1627/0.63902/0.73482/0.21184,1625/0.03300/1.54332/0.21261,1631/0.62299/2.57814/0.40235,122/2.46112/0.90433/0.40392,
+      1339/1.19194/-0.92369/0.51191,1050/0.74517/-2.05016/0.61385,1305/-1.54419/0.68338/0.62769,1374/-1.26844/-1.49977/0.65677,
+      828/-1.96249/-0.55650/0.69578,1344/0.00967/-0.90585/0.74581,1400/-0.88859/-0.18493/0.80517,1307/1.81055/-1.65188/0.80719,
+      1593/0.95702/1.71724/0.82956,1436/1.49851/0.68997/0.88833,1567/0.47317/0.04144/0.94227,1119/-0.86827/1.29115/1.09499,
+      1859/-0.30648/2.19111/1.14149,1662/2.08384/-0.40143/1.14742,1599/-0.46510/-1.88847/1.15729,1410/0.16237/1.20663/1.30101,
+      773/-0.83230/-1.03633/1.44935,1507/0.69474/-1.44490/1.45713,1096/-1.57797/-0.37709/1.65227,1799/1.21350/-0.47159/1.74178,
+      1624/-0.67045/0.22673/1.75090,1596/0.09159/-0.46210/1.78207,1089/-1.85387/0.59648/1.79293,1912/0.68645/0.34760/1.83747,
+      64/0.94896/1.56297/1.95340,1437/-0.33325/1.13530/2.08936,803/-0.76424/-0.64439/2.46301,1347/-0.12234/0.17427/2.58492}{
+      \pgfmathtruncatemacro{\shade}{round(45+40*(\dz+3)/6)}
+      \filldraw[fill=enc!\shade!Paper,draw=Paper,line width=.28pt]
+        (.52*\dx,.52*\dy) circle (.071);}
+    \draw[enc!75!Ink,line width=.75pt] (.075,.055)--(.91,.58)--(1.56,.58);
+    \filldraw[fill=Paper,draw=enc,line width=1.12pt] (0,0) circle (.10);
+    \fill[enc] (0,0) circle (.052);
+    \node[tiny tag,anchor=west,text=enc!72!Ink] at (1.63,.58) {central atom \(j\)};
+  \end{scope}
+  % The coordinate of the selected site coincides with the centre of its cell.
+  \begin{scope}[shift={(9.83,4.46)},x=.335cm,y=.335cm]
+    \foreach \ix/\iy/\rho in {0/0/0.980328,0/1/0.985690,0/2/0.976779,0/3/0.966904,
+      0/4/0.972476,0/5/0.967107,0/6/0.993862,0/7/0.976025,
+      1/0/1.005720,1/1/0.994358,1/2/0.975084,1/3/0.949403,
+      1/4/0.967237,1/5/0.975694,1/6/0.998415,1/7/0.996094,
+      2/0/0.992977,2/1/0.998154,2/2/0.978603,2/3/0.945787,
+      2/4/0.953421,2/5/0.960613,2/6/0.972965,2/7/0.988291,
+      3/0/0.982435,3/1/0.976765,3/2/0.966176,3/3/0.969021,
+      3/4/0.967646,3/5/0.955152,3/6/0.962881,3/7/0.982515,
+      4/0/0.998875,4/1/0.960657,4/2/0.961980,4/3/0.963704,
+      4/4/0.966886,4/5/0.963898,4/6/0.953735,4/7/0.994218,
+      5/0/0.985593,5/1/1.002037,5/2/1.006726,5/3/1.003789,
+      5/4/0.993786,5/5/0.973284,5/6/0.965328,5/7/0.969947,
+      6/0/0.970536,6/1/0.985282,6/2/0.994322,6/3/0.987419,
+      6/4/0.988557,6/5/1.006987,6/6/0.981045,6/7/0.952414,
+      7/0/0.989791,7/1/0.994893,7/2/0.982101,7/3/0.979285,
+      7/4/0.976442,7/5/0.986570,7/6/0.981945,7/7/0.976038}{
+      \pgfmathtruncatemacro{\shade}{round(min(100,max(0,100*(\rho-.92)/.11)))}
+      \fill[Blue!\shade!Strip] (\ix,\iy) rectangle ++(1,1);}
+    \draw[Paper!85!Line,line width=.26pt,step=.335cm] (0,0) grid (8,8);
+    \draw[Blue!75!Quiet,line width=.55pt] (0,0) rectangle (8,8);
+    \draw[Paper,line width=1.9pt] (4,4) rectangle ++(1,1);
+    \draw[Blue,line width=.55pt] (4,4) rectangle ++(1,1);
+    \filldraw[fill=Paper,draw=Blue,line width=.7pt] (4.5,4.5) circle (1.45pt);
+  \end{scope}
+  \node[tiny tag,text=Blue,anchor=west,align=left] at (12.99,6.45) {fixed site\\\((4,4,4)\)};
+  \node[tiny tag,anchor=west,text=Quiet] at (12.99,5.40) {Density \(\rho\sigma^3\)};
+  \foreach \i in {0,...,17}{
+    \pgfmathtruncatemacro{\shade}{round(100*\i/17)}
+    \fill[Blue!\shade!Strip] (13.0+.094*\i,5.01) rectangle ++(.095,.20);}
+  \draw[Line,line width=.35pt] (13.0,5.01) rectangle ++(1.692,.20);
+  \node[tiny tag,anchor=north] at (13.0,4.94) {0.92};
+  \node[tiny tag,anchor=north] at (14.69,4.94) {1.03};
+  \node[font=\fs{13.0}{16}] at (4.02,3.92) {\(S_k^{(j)}\in\mathbb R^{80\times6}\)};
+  \node[font=\fs{13.0}{16}] at (11.98,3.92) {\(z_k=\big(z_k^{(m)}\big)_{m=1}^{512}\)};
+  \node[anchor=north,align=center,tag] at (4.02,3.53)
+    {Choose atom \(j\) and its 79 nearest neighbours.\\
+     Measure their positions and velocities relative to \(j\).};
+  \node[anchor=north,align=center,tag] at (11.98,3.53)
+    {The encoder pools nearby atoms at each fixed site.\\
+     The bottleneck gives one code per site on the \(8^3\) grid.};
+  \fill[Strip] (0,0) rectangle (16,2.37);
+  \draw[Line,line width=.55pt] (0,2.37)--(16,2.37);
+  \node[anchor=west,font=\sffamily\bfseries\fs{11.5}{14}] at (.65,1.89) {What changes during a rollout?};
+  \node[anchor=west,align=left,font=\sffamily\fs{10.7}{13}] at (.65,1.20)
+    {A patch tracks the surroundings of one moving atom. The grid tracks all sites together,\\
+     so we can follow an ordered region as it grows into neighbouring sites.};
+  \node[tiny tag,anchor=west,text=Quiet] at (.65,.31)
+    {LJ start 29 at \(t=0\). Projected atom positions (left) and measured number density in the \(xy\) layer \(i_z=4\) (right).};
+  \end{canvas}
+  \note{The earlier coordinate-rollout project encoded one local state per tagged atom. At launch the periodic nearest-80 selection includes the centre and 79 neighbours. Relative positions and velocities give six entries per atom, with minimum-image displacements. That coordinate rollout tracks the selected identities. Earlier native observation sequences also used a fixed central ID, with neighbour membership refreshed each frame. In the current LJ M4 model atoms still exchange local messages. Smooth distance weights then pool features onto fixed periodic sites and the bottleneck supplies one latent code per site. The latent step can couple neighbouring grid sites. Both illustrations apply the spatial definitions to the same saved LJ frame; the older protocol supplies the definition only. In the right panel the colours show measured number density from instantaneous positions; the actual M4 encoder also receives vibration-averaged geometry and auxiliary atom features.}
+\end{frame}
+\begin{frame}[plain,label=fig-core]
+  \drawpage{1}{Crystal nucleation in a latent simulation}{\coreRollout}
+  \note{The upper diagram describes the proposed neural architecture. The measured and simulated curves below use the same two order coordinates, \(z^{\rm base}=(n_{\core},n_{\pre})\). This figure uses a separate nonparametric analogue baseline. The blue line is branch zero of held-out start 29. The red line is generated recursively from the initial state, using only the training transition library. Soft masses are sums of bond-order weights in the largest connected ordered cluster. A single draw illustrates a path; it does not estimate forecast skill.}
+\end{frame}
+
+\begin{frame}[plain,label=lj-morphology]
+  \begin{canvas}
+  \titleline{Nuclei and crystals in Lennard--Jones MD}
+  \node[tag,anchor=west] at (.66,7.74) {Each slice passes through an ordered cluster. The three seeded configurations are shown at the same scale.};
+  \definecolor{surround}{HTML}{CBD8E3}
+  \definecolor{shellatom}{HTML}{58A89B}
+  % obs_bar_hist[81,4] centre atom 906; native chunk sha256 ba1e78a09f6ccdd0ab813edfdbbf958f4e3a9b644c2201094a0e0755e8e2b89b.
+  \node[anchor=west,font=\sffamily\bfseries\fs{12.3}{15}] at (0.65,7.11) {Small nucleus};
+  \begin{scope}[shift={(2.91,4.57)}]
+    \begin{scope}[x=.424cm,y=.424cm]
+      \fill[white] (-5.35,-5.35) rectangle (5.35,5.35);
+      \begin{scope}
+      \clip (-5.35,-5.35) rectangle (5.35,5.35);
+      \draw[Blue!52!white,line width=.9pt] (-1.2697,-2.0029)--(-0.6783,-1.0794);
+      \draw[Blue!52!white,line width=.9pt] (-0.6783,-1.0794)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (1.0587,0.0485)--(1.4950,1.0229);
+      \draw[Blue!52!white,line width=.9pt] (1.0587,0.0485)--(0.4383,0.9839);
+      \draw[Blue!52!white,line width=.9pt] (1.0587,0.0485)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (1.4950,1.0229)--(0.4383,0.9839);
+      \draw[Blue!52!white,line width=.9pt] (0.4383,0.9839)--(0.0000,0.0000);
+      \foreach \id/\x/\y in {1104/3.0177/-2.4039,143/-5.3420/-0.0487,851/1.7759/-2.7661,649/-2.9682/2.3899,1246/-0.9723/3.9193,727/-4.2801/-2.5600,
+          492/-4.2043/0.2981,1447/1.1423/4.3396,221/-4.0875/2.4755,734/-2.2933/4.3206,1413/-1.2301/1.7667,1946/4.3495/5.5386,
+          375/-1.2363/-5.6056,227/-5.3615/1.5746,1186/0.0423/4.0857,1102/2.9460/-0.8790,684/-2.7304/-0.9361,962/-3.2536/4.8601,
+          930/-0.1754/2.9565,212/-4.8456/-5.2012,149/-3.0565/-5.3151,626/0.0529/-4.1223,957/-5.0432/4.4072,1666/3.0520/4.0768,
+          1415/-0.1705/1.9192,735/-5.2383/5.4740,1404/2.4050/4.8672,1610/4.3873/0.2081,420/-5.5097/3.4635,939/-3.5777/1.2461,
+          174/-3.1223/-2.7998,849/1.2906/-3.8574,625/-1.3490/-3.9882,1525/5.5336/-3.7265,852/1.7728/-5.2829,1188/1.4261/5.4110,
+          390/-2.3955/1.5777,992/-4.2887/5.1431,402/-2.1017/-5.0045,93/3.2187/5.5224,714/-3.7334/-0.7110,1215/-0.5065/5.6208,
+          1243/5.5962/-5.2100,744/-5.0890/2.5443,1866/5.2517/-0.5764,430/-2.7210/-3.9834,1323/5.2626/0.7230,628/-0.2429/-5.1862,
+          599/0.7498/-4.8898,716/-4.4418/-1.6000,1123/0.8392/2.4066,1101/2.0537/-1.8623,964/-2.5961/3.3234,1248/-2.1750/5.2600,
+          921/0.4432/5.1584,434/-3.6609/-4.5171,1409/1.6528/3.0995,1045/2.7654/-4.9493,1298/3.6221/-5.4642,1325/5.1716/1.8127,
+          1294/4.3284/-2.6247,1356/4.0373/-0.7839,682/-2.2998/-0.0408,1700/3.8844/4.5479,1638/4.8647/4.6329,8/-4.6994/-0.5859,
+          453/-4.4534/1.6664,1966/-5.1965/-2.3570,901/-1.9356/2.4965,486/-4.9781/0.6991,1444/0.7140/3.5252,850/3.1817/-3.9848,
+          713/-3.3047/0.2923,1223/-0.6199/4.6227,1227/-1.6421/3.4657,462/-4.5939/-3.4252,1884/4.4131/2.6597,1889/4.5273/3.6720,
+          715/-3.6291/3.1375,1686/4.7908/-1.6432,999/-3.9380/4.2291,1152/2.1281/4.0284,1301/4.5983/-3.7173}{
+        \filldraw[fill=surround,draw=white,line width=.33pt] (\x,\y) circle (2.25pt);}
+      \foreach \id/\x/\y in {1132/1.8762/-0.8817,1353/3.3863/0.0837,1130/2.1530/0.2022,653/-2.4206/-1.9447,1410/3.6259/3.1834,594/0.1914/-3.0932,
+          877/-0.2207/-2.0381,879/0.6792/-0.9256,655/-1.7369/-1.0784,627/-0.8623/-3.0691,656/-1.9618/-2.9510,905/-1.1524/-0.1376,
+          1634/3.8389/1.1022,1606/3.2323/2.1356,1384/2.8050/0.9796,907/-0.6129/0.9520,880/0.9698/-2.1364,1157/2.1710/1.8219,
+          1668/2.7070/3.1721}{
+        \filldraw[fill=shellatom,draw=white,line width=.33pt] (\x,\y) circle (2.75pt);}
+      \foreach \id/\x/\y in {654/-1.2697/-2.0029,908/-0.6783/-1.0794,1129/1.0587/0.0485,1131/1.4950/1.0229,1160/0.4383/0.9839,906/0.0000/0.0000}{
+        \filldraw[fill=Blue,draw=white,line width=.33pt] (\x,\y) circle (3.15pt);}
+      \end{scope}
+      \draw[Line,line width=.50pt] (-5.35,-5.35) rectangle (5.35,5.35);
+    \end{scope}
+  \end{scope}
+  \node[anchor=west,font=\sffamily\fs{11.2}{13}] at (0.65,1.91) {Core mass \(n_{\core}=16.3\)};
+  \node[tag,anchor=west,text=Quiet] at (0.65,1.48) {Start 81, \(t=0.0\,\tau_{\rm LJ}\)};
+  % obs_bar_hist[29,4] centre atom 1168; native chunk sha256 43434de3130b1cd6e1a118350e349dad3d70674aa545afb5d009ba89af3b93bd.
+  \node[anchor=west,font=\sffamily\bfseries\fs{12.3}{15}] at (5.74,7.11) {Larger nucleus};
+  \begin{scope}[shift={(8.00,4.57)}]
+    \begin{scope}[x=.424cm,y=.424cm]
+      \fill[white] (-5.35,-5.35) rectangle (5.35,5.35);
+      \begin{scope}
+      \clip (-5.35,-5.35) rectangle (5.35,5.35);
+      \draw[Blue!52!white,line width=.9pt] (1.1211,-1.8031)--(0.0905,-2.0054);
+      \draw[Blue!52!white,line width=.9pt] (1.1211,-1.8031)--(1.6776,-0.8584);
+      \draw[Blue!52!white,line width=.9pt] (1.1211,-1.8031)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(-0.0701,1.8802);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(-1.5839,0.8969);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(-1.0978,-0.1046);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(0.5435,0.9658);
+      \draw[Blue!52!white,line width=.9pt] (-0.5139,0.9092)--(-1.1608,1.8587);
+      \draw[Blue!52!white,line width=.9pt] (1.7180,0.9153)--(2.2942,-0.0036);
+      \draw[Blue!52!white,line width=.9pt] (1.7180,0.9153)--(1.1613,1.8584);
+      \draw[Blue!52!white,line width=.9pt] (1.7180,0.9153)--(0.5435,0.9658);
+      \draw[Blue!52!white,line width=.9pt] (1.7180,0.9153)--(1.0990,0.0808);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(0.0905,-2.0054);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(-1.0978,-0.1046);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(-1.6383,-1.0332);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(-0.9695,-1.9649);
+      \draw[Blue!52!white,line width=.9pt] (-0.4986,-1.0098)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (0.0905,-2.0054)--(-0.9695,-1.9649);
+      \draw[Blue!52!white,line width=.9pt] (0.0905,-2.0054)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (0.0905,-2.0054)--(-0.4636,-2.9179);
+      \draw[Blue!52!white,line width=.9pt] (2.2942,-0.0036)--(1.6776,-0.8584);
+      \draw[Blue!52!white,line width=.9pt] (2.2942,-0.0036)--(1.0990,0.0808);
+      \draw[Blue!52!white,line width=.9pt] (1.1613,1.8584)--(-0.0701,1.8802);
+      \draw[Blue!52!white,line width=.9pt] (1.1613,1.8584)--(0.5435,0.9658);
+      \draw[Blue!52!white,line width=.9pt] (-0.0701,1.8802)--(0.5435,0.9658);
+      \draw[Blue!52!white,line width=.9pt] (-0.0701,1.8802)--(-1.1608,1.8587);
+      \draw[Blue!52!white,line width=.9pt] (-1.5839,0.8969)--(-1.0978,-0.1046);
+      \draw[Blue!52!white,line width=.9pt] (-1.5839,0.8969)--(-1.1608,1.8587);
+      \draw[Blue!52!white,line width=.9pt] (-1.0978,-0.1046)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-1.0978,-0.1046)--(-1.6383,-1.0332);
+      \draw[Blue!52!white,line width=.9pt] (0.0000,0.0000)--(0.5435,0.9658);
+      \draw[Blue!52!white,line width=.9pt] (0.0000,0.0000)--(1.0990,0.0808);
+      \draw[Blue!52!white,line width=.9pt] (0.0000,0.0000)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (-1.6383,-1.0332)--(-0.9695,-1.9649);
+      \draw[Blue!52!white,line width=.9pt] (0.5435,0.9658)--(1.0990,0.0808);
+      \draw[Blue!52!white,line width=.9pt] (1.6776,-0.8584)--(1.0990,0.0808);
+      \draw[Blue!52!white,line width=.9pt] (1.6776,-0.8584)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (1.0990,0.0808)--(0.5452,-0.9073);
+      \draw[Blue!52!white,line width=.9pt] (-0.9695,-1.9649)--(-0.4636,-2.9179);
+      \foreach \id/\x/\y in {1576/4.7479/1.2195,373/-1.7102/-4.6372,1695/2.4146/5.3900,1079/2.7228/-3.2165,1612/5.1217/2.8263,468/-5.0001/0.3252,
+          1477/-0.2540/4.7120,1900/3.2357/3.7565,1415/0.5070/3.8016,515/-5.5633/5.1665,702/-5.4844/-5.2377,661/-2.2437/-3.6491,
+          980/-4.6697/-1.6272,36/4.1944/3.2916,484/-3.9995/4.3499,691/-3.3648/-0.2509,669/-3.4506/-4.1415,1304/5.2945/-4.5440,
+          1071/4.3128/-2.6308,1867/4.9838/3.9628,81/5.4898/1.8813,645/-2.0368/3.6578,1255/-3.7635/5.3984,1633/0.5152/5.4493,
+          462/-3.7429/0.7792,1896/2.3636/4.3636,406/-3.6043/-1.3191,1258/-3.8026/3.1934,1383/1.4143/4.8979,433/-4.4546/-0.5707,
+          146/-4.0565/-2.4496,1831/4.2532/2.2302,962/-3.0389/3.8815,1977/-5.3326/-4.2775,722/-3.0296/-2.4352,1414/4.0010/4.5006,
+          1371/3.6912/-4.3384,692/-5.0272/-3.0113,1643/2.8545/2.8141,1501/-0.5901/5.6158,601/1.9345/-3.8492,121/-2.5531/-5.5378,
+          461/-4.6855/1.2451,389/4.9172/4.9832,755/-5.1982/2.2105,435/-5.6229/-1.4082,666/0.2132/-5.0303,1611/5.0706/0.3545,
+          1413/-1.3007/4.7736,1642/3.3207/1.8852,134/4.0663/5.6377,859/0.9900/-4.1447,377/-4.5448/-4.8939,570/2.1420/-4.8429,
+          750/-3.0135/2.6753,1892/1.4110/3.8181,744/-4.9900/4.2712,1587/5.0917/-1.8106,1893/3.1516/5.0759,1080/4.7105/-0.8310,
+          1356/3.9921/1.0325,1705/-2.4490/5.5424,1780/3.5136/-3.0618,965/-4.8214/3.1704,1622/4.5600/-3.6690,303/-5.6163/0.7733,
+          2038/5.4040/-2.9658,723/-3.3192/1.6738,699/-2.5129/-4.3689,731/-5.4921/-0.3165,1668/0.4611/4.5275,372/-3.5230/-5.1621}{
+        \filldraw[fill=surround,draw=white,line width=.33pt] (\x,\y) circle (2.25pt);}
+      \foreach \id/\x/\y in {690/-2.5755/-1.4172,1585/3.7533/-1.2974,1074/3.1903/-2.2523,1194/-0.6472/3.0088,1109/1.7986/-2.7865,941/-2.6680/0.9845,
+          858/0.0510/-3.9306,1111/2.1730/-1.8088,1363/3.4074/-0.1282,662/-1.4777/-3.0333,944/-2.2423/0.0217,886/0.6002/-3.0466,
+          1417/0.5521/2.8297,1390/2.9781/0.9183,1361/2.8372/-1.0061,1391/2.2658/1.8537,663/-2.0171/-2.1816,943/-2.2439/1.8892,
+          1418/1.6308/2.8067,922/-0.9461/-4.0017,1193/-1.6805/2.7737,382/-1.0050/-5.0223}{
+        \filldraw[fill=shellatom,draw=white,line width=.33pt] (\x,\y) circle (2.75pt);}
+      \foreach \id/\x/\y in {1140/1.1211/-1.8031,1165/-0.5139/0.9092,1389/1.7180/0.9153,914/-0.4986/-1.0098,887/0.0905/-2.0054,1392/2.2942/-0.0036,
+          1420/1.1613/1.8584,1167/-0.0701/1.8802,942/-1.5839/0.8969,915/-1.0978/-0.1046,1168/0.0000/0.0000,913/-1.6383/-1.0332,
+          1166/0.5435/0.9658,1138/1.6776/-0.8584,1139/1.0990/0.0808,916/-0.9695/-1.9649,1137/0.5452/-0.9073,1196/-1.1608/1.8587,
+          885/-0.4636/-2.9179}{
+        \filldraw[fill=Blue,draw=white,line width=.33pt] (\x,\y) circle (3.15pt);}
+      \end{scope}
+      \draw[Line,line width=.50pt] (-5.35,-5.35) rectangle (5.35,5.35);
+    \end{scope}
+  \end{scope}
+  \node[anchor=west,font=\sffamily\fs{11.2}{13}] at (5.74,1.91) {Core mass \(n_{\core}=73.3\)};
+  \node[tag,anchor=west,text=Quiet] at (5.74,1.48) {Start 29, \(t=0.0\,\tau_{\rm LJ}\)};
+  % obs_bar_hist[227,1] centre atom 1168; native chunk sha256 dea3e7433c4e33c36dc77b748800e743a6dba2381df8cb45f714c0b93108b015.
+  \node[anchor=west,font=\sffamily\bfseries\fs{12.3}{15}] at (10.83,7.11) {Crystalline domain};
+  \begin{scope}[shift={(13.09,4.57)}]
+    \begin{scope}[x=.424cm,y=.424cm]
+      \fill[white] (-5.35,-5.35) rectangle (5.35,5.35);
+      \begin{scope}
+      \clip (-5.35,-5.35) rectangle (5.35,5.35);
+      \draw[Blue!52!white,line width=.9pt] (-0.0768,3.8623)--(0.5558,2.9771);
+      \draw[Blue!52!white,line width=.9pt] (-0.0768,3.8623)--(-0.5352,2.8712);
+      \draw[Blue!52!white,line width=.9pt] (-3.2695,0.0874)--(-2.6868,-0.9464);
+      \draw[Blue!52!white,line width=.9pt] (-3.2695,0.0874)--(-2.2267,0.0195);
+      \draw[Blue!52!white,line width=.9pt] (-3.2695,0.0874)--(-2.7654,1.0535);
+      \draw[Blue!52!white,line width=.9pt] (-3.2695,0.0874)--(-3.7344,-0.8411);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(-1.0066,-1.9129);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(0.0324,-1.9541);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(-1.6046,-0.8975);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(-1.0996,0.0357);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(0.5307,-0.9875);
+      \draw[Blue!52!white,line width=.9pt] (-0.5292,-0.9149)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-2.6868,-0.9464)--(-2.2267,0.0195);
+      \draw[Blue!52!white,line width=.9pt] (-2.6868,-0.9464)--(-1.6046,-0.8975);
+      \draw[Blue!52!white,line width=.9pt] (-2.6868,-0.9464)--(-3.7344,-0.8411);
+      \draw[Blue!52!white,line width=.9pt] (-2.6868,-0.9464)--(-2.0623,-2.0356);
+      \draw[Blue!52!white,line width=.9pt] (-2.2267,0.0195)--(-2.7654,1.0535);
+      \draw[Blue!52!white,line width=.9pt] (-2.2267,0.0195)--(-1.6046,-0.8975);
+      \draw[Blue!52!white,line width=.9pt] (-2.2267,0.0195)--(-1.0996,0.0357);
+      \draw[Blue!52!white,line width=.9pt] (-2.2267,0.0195)--(-1.7124,0.9478);
+      \draw[Blue!52!white,line width=.9pt] (-1.0066,-1.9129)--(0.0324,-1.9541);
+      \draw[Blue!52!white,line width=.9pt] (-1.0066,-1.9129)--(-1.6046,-0.8975);
+      \draw[Blue!52!white,line width=.9pt] (-1.0066,-1.9129)--(-2.0623,-2.0356);
+      \draw[Blue!52!white,line width=.9pt] (-1.0066,-1.9129)--(-0.7416,-2.9475);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(1.1173,-1.9020);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(0.5307,-0.9875);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(1.0616,-0.0771);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(2.1580,-0.0935);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(2.7677,-0.9586);
+      \draw[Blue!52!white,line width=.9pt] (1.6421,-0.9916)--(2.2726,-1.8734);
+      \draw[Blue!52!white,line width=.9pt] (0.0324,-1.9541)--(1.1173,-1.9020);
+      \draw[Blue!52!white,line width=.9pt] (0.0324,-1.9541)--(0.5307,-0.9875);
+      \draw[Blue!52!white,line width=.9pt] (0.0324,-1.9541)--(-0.7416,-2.9475);
+      \draw[Blue!52!white,line width=.9pt] (0.0324,-1.9541)--(0.4146,-2.9709);
+      \draw[Blue!52!white,line width=.9pt] (-2.7654,1.0535)--(-1.7124,0.9478);
+      \draw[Blue!52!white,line width=.9pt] (-2.7654,1.0535)--(-2.1055,1.9620);
+      \draw[Blue!52!white,line width=.9pt] (0.5558,2.9771)--(0.0141,1.9157);
+      \draw[Blue!52!white,line width=.9pt] (0.5558,2.9771)--(1.0701,1.9268);
+      \draw[Blue!52!white,line width=.9pt] (0.5558,2.9771)--(-0.5352,2.8712);
+      \draw[Blue!52!white,line width=.9pt] (0.5558,2.9771)--(1.7035,2.7959);
+      \draw[Blue!52!white,line width=.9pt] (1.1173,-1.9020)--(0.5307,-0.9875);
+      \draw[Blue!52!white,line width=.9pt] (1.1173,-1.9020)--(0.4146,-2.9709);
+      \draw[Blue!52!white,line width=.9pt] (1.1173,-1.9020)--(2.2726,-1.8734);
+      \draw[Blue!52!white,line width=.9pt] (-1.6046,-0.8975)--(-1.0996,0.0357);
+      \draw[Blue!52!white,line width=.9pt] (-1.6046,-0.8975)--(-2.0623,-2.0356);
+      \draw[Blue!52!white,line width=.9pt] (0.0141,1.9157)--(-1.0541,1.9370);
+      \draw[Blue!52!white,line width=.9pt] (0.0141,1.9157)--(-0.6183,0.9383);
+      \draw[Blue!52!white,line width=.9pt] (0.0141,1.9157)--(1.0701,1.9268);
+      \draw[Blue!52!white,line width=.9pt] (0.0141,1.9157)--(0.5046,0.9662);
+      \draw[Blue!52!white,line width=.9pt] (0.0141,1.9157)--(-0.5352,2.8712);
+      \draw[Blue!52!white,line width=.9pt] (-1.0996,0.0357)--(-0.6183,0.9383);
+      \draw[Blue!52!white,line width=.9pt] (-1.0996,0.0357)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-1.0996,0.0357)--(-1.7124,0.9478);
+      \draw[Blue!52!white,line width=.9pt] (0.5307,-0.9875)--(1.0616,-0.0771);
+      \draw[Blue!52!white,line width=.9pt] (0.5307,-0.9875)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (1.0616,-0.0771)--(0.5046,0.9662);
+      \draw[Blue!52!white,line width=.9pt] (1.0616,-0.0771)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (1.0616,-0.0771)--(2.1580,-0.0935);
+      \draw[Blue!52!white,line width=.9pt] (1.0616,-0.0771)--(1.6245,0.8411);
+      \draw[Blue!52!white,line width=.9pt] (3.2717,-0.0310)--(2.1580,-0.0935);
+      \draw[Blue!52!white,line width=.9pt] (3.2717,-0.0310)--(2.7677,-0.9586);
+      \draw[Blue!52!white,line width=.9pt] (3.2717,-0.0310)--(3.7512,0.8759);
+      \draw[Blue!52!white,line width=.9pt] (3.2717,-0.0310)--(3.8716,-0.9603);
+      \draw[Blue!52!white,line width=.9pt] (3.2717,-0.0310)--(2.6619,0.8156);
+      \draw[Blue!52!white,line width=.9pt] (-1.0541,1.9370)--(-0.6183,0.9383);
+      \draw[Blue!52!white,line width=.9pt] (-1.0541,1.9370)--(-1.7124,0.9478);
+      \draw[Blue!52!white,line width=.9pt] (-1.0541,1.9370)--(-0.5352,2.8712);
+      \draw[Blue!52!white,line width=.9pt] (-1.0541,1.9370)--(-2.1055,1.9620);
+      \draw[Blue!52!white,line width=.9pt] (-1.0541,1.9370)--(-1.6195,2.9398);
+      \draw[Blue!52!white,line width=.9pt] (-0.6183,0.9383)--(0.5046,0.9662);
+      \draw[Blue!52!white,line width=.9pt] (-0.6183,0.9383)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (-0.6183,0.9383)--(-1.7124,0.9478);
+      \draw[Blue!52!white,line width=.9pt] (1.0701,1.9268)--(0.5046,0.9662);
+      \draw[Blue!52!white,line width=.9pt] (1.0701,1.9268)--(2.1331,1.7913);
+      \draw[Blue!52!white,line width=.9pt] (1.0701,1.9268)--(1.7035,2.7959);
+      \draw[Blue!52!white,line width=.9pt] (1.0701,1.9268)--(1.6245,0.8411);
+      \draw[Blue!52!white,line width=.9pt] (0.5046,0.9662)--(0.0000,0.0000);
+      \draw[Blue!52!white,line width=.9pt] (0.5046,0.9662)--(1.6245,0.8411);
+      \draw[Blue!52!white,line width=.9pt] (-1.7124,0.9478)--(-2.1055,1.9620);
+      \draw[Blue!52!white,line width=.9pt] (2.1331,1.7913)--(1.7035,2.7959);
+      \draw[Blue!52!white,line width=.9pt] (2.1331,1.7913)--(1.6245,0.8411);
+      \draw[Blue!52!white,line width=.9pt] (2.1331,1.7913)--(2.6619,0.8156);
+      \draw[Blue!52!white,line width=.9pt] (-0.5352,2.8712)--(-1.6195,2.9398);
+      \draw[Blue!52!white,line width=.9pt] (-2.1055,1.9620)--(-1.6195,2.9398);
+      \draw[Blue!52!white,line width=.9pt] (2.1580,-0.0935)--(2.7677,-0.9586);
+      \draw[Blue!52!white,line width=.9pt] (2.1580,-0.0935)--(1.6245,0.8411);
+      \draw[Blue!52!white,line width=.9pt] (2.1580,-0.0935)--(2.6619,0.8156);
+      \draw[Blue!52!white,line width=.9pt] (-0.7416,-2.9475)--(0.4146,-2.9709);
+      \draw[Blue!52!white,line width=.9pt] (2.7677,-0.9586)--(2.2726,-1.8734);
+      \draw[Blue!52!white,line width=.9pt] (2.7677,-0.9586)--(3.8716,-0.9603);
+      \draw[Blue!52!white,line width=.9pt] (3.7512,0.8759)--(2.6619,0.8156);
+      \draw[Blue!52!white,line width=.9pt] (1.6245,0.8411)--(2.6619,0.8156);
+      \foreach \id/\x/\y in {1951/-5.2593/-5.1599,572/-1.5322/-5.3886,1643/3.4572/4.8928,526/-4.9017/0.9097,697/-4.1164/-4.9201,1666/2.4607/4.5358,
+          1303/4.2394/-3.6035,1702/4.5134/5.1463,633/0.2280/-5.4344,1837/5.6415/0.2773,347/-3.8321/-3.8316,454/-5.1706/5.2736,
+          381/-4.8344/-4.2244,1931/5.5029/5.6160,1926/1.5432/4.9830,972/-3.5392/2.0150,431/-5.4440/0.0712,457/-5.5674/1.8267,
+          1924/2.5649/5.5228,702/-3.8521/-2.7933,1374/4.3699/-5.4155,795/3.8935/-4.4681,326/4.9872/3.7147,67/-3.5207/-5.6363,
+          1260/-4.8021/4.1993,502/-5.3647/-3.4235,344/-2.4571/-5.4659,1345/1.9429/-5.0929,1871/5.4408/2.8111,1668/2.4962/3.6236,
+          661/-2.8198/-2.9523,693/-4.8948/-2.5324,714/-3.8599/3.6534,863/-0.5861/-4.9536,1867/5.4538/4.5845,970/-3.0061/2.9125,
+          975/-4.3428/2.6758,440/-2.6131/-4.0695,262/-5.3882/2.7752,1323/3.6433/3.2766,1259/-4.1799/5.3728,1119/0.8161/-4.6951,
+          827/2.7481/-4.3640,1859/4.2379/4.3655,953/-1.7651/-4.8251,1372/3.4114/-5.2488}{
+        \filldraw[fill=surround,draw=white,line width=.33pt] (\x,\y) circle (2.25pt);}
+      \foreach \id/\x/\y in {727/-5.2187/-1.6519,1221/-2.6236/4.8547,1621/4.0407/-2.5865,1567/5.1196/-2.9149,1897/4.4213/2.8937,1622/5.2446/-0.7694,
+          1594/4.6163/-1.6791,893/2.2194/-3.6745,718/-3.8366/1.0199,435/-4.3152/0.0871,692/-3.1556/-1.9775,1879/4.8292/0.8853,
+          1110/2.9187/-2.8456,859/1.1134/-3.7437,1957/-0.6069/4.7936,1195/-1.1372/3.8962,1377/0.4526/4.8624,1581/4.3382/-0.0228,
+          1028/-2.2584/3.8478,1419/1.2716/3.7771,1109/1.6174/-2.8370,1364/3.3432/-1.8647,476/-4.2427/-1.7431,724/-4.7703/-0.8034,
+          1222/-1.7153/4.7867,635/-1.2221/-3.9449,1641/2.7512/2.6618,1644/3.2219/1.7563,662/-1.7989/-3.0381,888/-0.2094/-3.8330,
+          1939/4.3101/1.7816}{
+        \filldraw[fill=shellatom,draw=white,line width=.33pt] (\x,\y) circle (2.75pt);}
+      \foreach \id/\x/\y in {1448/-0.0768/3.8623,691/-3.2695/0.0874,914/-0.5292/-0.9149,690/-2.6868/-0.9464,944/-2.2267/0.0195,916/-1.0066/-1.9129,
+          1138/1.6421/-0.9916,887/0.0324/-1.9541,941/-2.7654/1.0535,1417/0.5558/2.9771,1140/1.1173/-1.9020,913/-1.6046/-0.8975,
+          1167/0.0141/1.9157,915/-1.0996/0.0357,1137/0.5307/-0.9875,1139/1.0616/-0.0771,1363/3.2717/-0.0310,1196/-1.0541/1.9370,
+          1165/-0.6183/0.9383,689/-3.7344/-0.8411,1420/1.0701/1.9268,1166/0.5046/0.9662,1168/0.0000/0.0000,942/-1.7124/0.9478,
+          1391/2.1331/1.7913,663/-2.0623/-2.0356,1194/-0.5352/2.8712,943/-2.1055/1.9620,1392/2.1580/-0.0935,885/-0.7416/-2.9475,
+          1193/-1.6195/2.9398,886/0.4146/-2.9709,1361/2.7677/-0.9586,1111/2.2726/-1.8734,1418/1.7035/2.7959,1613/3.7512/0.8759,
+          1362/3.8716/-0.9603,1389/1.6245/0.8411,1390/2.6619/0.8156}{
+        \filldraw[fill=Blue,draw=white,line width=.33pt] (\x,\y) circle (3.15pt);}
+      \end{scope}
+      \draw[Line,line width=.50pt] (-5.35,-5.35) rectangle (5.35,5.35);
+    \end{scope}
+  \end{scope}
+  \node[anchor=west,font=\sffamily\fs{11.2}{13}] at (10.83,1.91) {Core mass \(n_{\core}=212.8\)};
+  \node[tag,anchor=west,text=Quiet] at (10.83,1.48) {Start 227, \(t=-1.2\,\tau_{\rm LJ}\)};
+  \fill[Strip] (0,0) rectangle (16,1.09);
+  \fill[Blue] (.72,.76) circle (.074);
+  \node[tag,anchor=west] at (.91,.76) {Crystalline core};
+  \fill[shellatom] (4.12,.76) circle (.074);
+  \node[tag,anchor=west] at (4.31,.76) {Precursor};
+  \fill[surround] (6.96,.76) circle (.074);
+  \node[tag,anchor=west] at (7.15,.76) {Surrounding atoms};
+  \draw[Ink,line width=.85pt] (12.49,.76)--++(.848,0);
+  \node[tag,anchor=west] at (13.52,.76) {\(2\,\sigma\)};
+  \node[tiny tag,anchor=west,text=Quiet] at (.65,.27) {Each slice is \(0.84\,\sigma\) thick. Core mass sums weights over the full 3D cluster. The crystal threshold is \(n_{\core}>200\).};
+  \end{canvas}
+  \note{These are three independent configurations prepared from seeded Lennard--Jones systems. The snapshots are drawn from the saved vibration-averaged history positions, obs\_bar\_hist, at history indices 4, 4 and 1 respectively. Index 4 is the branch launch. Coordinates are in units of the LJ diameter. We applied the generator's Steinhardt--Lechner--Dellago order weights, kept atoms with combined weight above 0.5, and selected the component with largest total core plus precursor weight, using the dataset's periodic neighbour links below 1.40 sigma. Within this component, colour indicates the larger of the atom's two weights. The core mass sums the continuous core weights over that three-dimensional component. In each case the periodic box is recentered on the core atom nearest the core-weighted centre and cut by the same (111) plane through that atom. The window is 10.70 by 10.70 sigma. Lines join core atoms in the slice separated by less than 1.40 sigma in 3D. The third snapshot meets the LJ recipe's crystalline-core size criterion in a system still containing liquid.}
+\end{frame}
+\begin{frame}[plain]
+  \definitionPage{2}{The encoder maps atoms onto a spatial grid}
+    {h_0=E(X_0),\qquad h_0^{(m)}=\big(s^{(m)},T_4^{(m)},T_6^{(m)}\big),\qquad m=1,\ldots,8^3}
+    {One observed configuration}
+    {\(X_0=\{(\bar{\mathbf r}_i,\mathbf a_i)\}_{i=1}^{N}\) for the LJ model.\\[3pt]
+     \(\bar{\mathbf r}_i\) is its time-averaged position. \(\mathbf a_i\) contains\\
+     local displacement variance and force response\\
+     to four small perturbations.}
+    {What each site encodes}
+    {\(E\) pools nearby atoms with distance weights.\\[3pt]
+     The scalars \(s\) describe local packing. The tensors\\
+     \(T_4,T_6\) encode bond orientations and rotate\\
+     with the local environment.}
+  \note{\(X_0\) is the observed part of the initial MD state. In the LJ M4 recipe the encoder takes per-atom vibration-averaged coordinates, cage variance and four magnitudes of directional force response at the anchor. Neighbour messages use periodic displacements. A smooth cutoff then pools learned atom features, radial functions and a local count at each grid site. \(T_4\) and \(T_6\) are multiplets of degrees four and six. \(h_0\) denotes the features before compression; \(z_0\) is the state passed to the latent simulator.}
+\end{frame}
+\begin{frame}[plain,label=fig-cluster]
+  \drawpage{2}{Atoms move through a fixed grid}{\siteDensity}
+  \note{The earlier \(S_k\in\mathbb R^{80\times6}\) described an atom-centred neighbourhood. Here each \(h_k^{(m)}\) is attached to a fixed periodic grid site. The lower curve reads the native cosine-pooled number density at the exact site shown above, (4,4,4), flat index 292. The illustrated atoms are the minimum-image xy projection of a thin slab from the input frame at launch; the density itself pools the three-dimensional neighbourhood.}
+\end{frame}
+\begin{frame}[plain]
+  \definitionPage{3}{The bottleneck penalizes information per site}
+    {z_0^{(m)}\sim q_m=\mathcal N\!\big(\mu(h_0^{(m)}),\Sigma(h_0^{(m)})\big),
+     \qquad p=\mathcal N(0,I)}
+    {From features to a stochastic code}
+    {At each grid site the bottleneck maps \(h_0^{(m)}\)\\
+     to a Gaussian mean and covariance. Training\\
+     draws a code \(z_0^{(m)}\) from this distribution.\\
+     These codes initialize the latent step \(G\).}
+    {How much information passes?}
+    {\(\displaystyle R=\frac{1}{\ln 2}\,\mathbb E_{X_0,m}\!\left[D_{\rm KL}(q_m\Vert p)\right]\)\\[4pt]
+     \(R\) bounds information in bits per site. The loss\\
+     adds \(\beta R\), so a larger \(\beta\) charges more for\\
+     retaining a distinction between inputs.}
+  \note{This slide defines the variational bottleneck in the LJ M4 configuration. At a random site the average divergence to the common standard normal prior bounds the information the code carries about its input. The average is over configurations and equally weighted sites, and the factor \(1/\ln 2\) converts nats to bits. Each orientational multiplet uses an isotropic noise variance, so its noise law respects rotations. The rate is a variational cost on a continuous code. Nested quantization is a separate experimental option.}
+\end{frame}
+\begin{frame}[plain,label=fig-variance]
+  \drawpage{3}{How many bits does a density field use?}{\entropyPanel}
+  \note{The plotted code is a scalar quantization diagnostic on the saved MD density field. At each time, quantize its 512 site values to either four or sixteen uniform bins on \([0.90,1.10]\) in reduced number-density units, clipping the extreme bins. Plot the empirical Shannon entropy \(-\sum_j p_j\log_2 p_j\) across sites. These fixed reference codes give a measurable example of bit usage. The proposed model measures its own variational rate separately.}
+\end{frame}
+\begin{frame}[plain,label=latent-predictor]
+  \definitionPage{5}{One step of the latent predictor}
+    {\big(z_k,m_k,\xi_k\big)\;\xrightarrow{\;G\;}\;
+     \big(z_{k+1},m_{k+1}\big),\qquad \Delta t=0.4\,\tau_{\rm LJ}}
+    {Inputs at \(t_k\)}
+    {\(z_k\) holds scalar and orientational features\\
+     on the \(8^3\) grid. Four earlier frames initialize\\
+     the memory \(m_0\). At each step, \(G\) uses the\\
+     current memory \(m_k\) and fresh Gaussian noise \(\xi_k\).}
+    {Outputs at \(t_k+\Delta t\)}
+    {Free-energy drift, memory and noise advance \(z_k\).\\
+     The next step uses the predicted grid \(z_{k+1}\)\\
+     and updated memory \(m_{k+1}\). The decoder\\
+     reads physical fields as \(\widehat Y_{k+1}=F(z_{k+1})\).}
+  \begin{canvas}
+    \node[tag,text=stepcol,anchor=west] at (10.95,6.96) {Noise \(\xi_k\)};
+    \draw[thin arrow,stepcol] (10.84,6.90)--(10.30,6.64);
+    \node[tag,text=Red!82!Ink,anchor=west] at (11.19,5.26) {\(m_{k+1}\)};
+  \end{canvas}
+  \note{This is the neural predictor in the LJ M4 architecture. The bottleneck supplies the initial state, and the scalar codes of the four observations at offsets \(-1.6,-1.2,-0.8,-0.4\) in LJ time units initialize four Prony memory modes. At step \(k\), the free-energy gradient and mobility set the conservative drift. The modes contribute to scalar drift and are themselves updated. The symbol \(\xi_k\) collects independent Gaussian innovations for the scalar channels, the orientational channels and the memory modes. Successive calls reuse the predicted state and memory. The routine also reports the reduced free energy \(\mathcal F_\theta(z_k)\) evaluated before the update as a diagnostic. The two-coordinate analogue baseline shown in the trajectory panels has its own empirical transition rule.}
+\end{frame}
+
+\begin{frame}[plain,label=lj-state]
+  \begin{canvas}
+  \titleline{How does the reduced state \(z\) change with time?}
+  \node[tag,anchor=west] at (.65,7.77) {The analogue state \(z_k^{\rm base}=(n_{\core},n_{\pre})_k\) tracks two masses in the largest ordered cluster.};
+  \draw[Line] (8.86,1.42)--(8.86,7.15);
+  \node[anchor=west,font=\sffamily\bfseries\fs{11.6}{14}] at (0.6500,6.9700) {Core mass \(z_1\)};
+  \draw[Line,line width=.4pt] (1.4000,4.8800)--(8.1400,4.8800);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,4.8800) {\(40\)};
+  \draw[Line,line width=.4pt] (1.4000,5.6750)--(8.1400,5.6750);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,5.6750) {\(80\)};
+  \draw[Line,line width=.4pt] (1.4000,6.4700)--(8.1400,6.4700);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,6.4700) {\(120\)};
+  \draw[Quiet,line width=.4pt] (1.4000,4.8800)--(1.4000,4.8100);
+  \draw[Quiet,line width=.4pt] (3.0850,4.8800)--(3.0850,4.8100);
+  \draw[Quiet,line width=.4pt] (4.7700,4.8800)--(4.7700,4.8100);
+  \draw[Quiet,line width=.4pt] (6.4550,4.8800)--(6.4550,4.8100);
+  \draw[Quiet,line width=.4pt] (8.1400,4.8800)--(8.1400,4.8100);
+  \draw[observed] plot coordinates {
+    (1.4000,5.5426) (1.9617,5.7610) (2.5233,5.7765) (3.0850,5.6676) (3.6467,6.1120) (4.2083,6.2087)
+    (4.7700,6.1417) (5.3317,6.3567) (5.8933,6.3059) (6.4550,6.0584) (7.0167,6.1605) (7.5783,6.2275)
+    (8.1400,5.9732)};
+  \draw[simulated] plot coordinates {
+    (1.4000,5.5426) (1.9617,5.4120) (2.5233,5.6756) (3.0850,5.4784) (3.6467,5.5173) (4.2083,5.4090)
+    (4.7700,5.4520) (5.3317,5.2161) (5.8933,5.2257) (6.4550,5.2353) (7.0167,5.0449) (7.5783,5.1454)
+    (8.1400,5.3465)};
+  \node[anchor=west,font=\sffamily\bfseries\fs{11.6}{14}] at (0.6500,4.2100) {Precursor mass \(z_2\)};
+  \draw[Line,line width=.4pt] (1.4000,2.1200)--(8.1400,2.1200);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,2.1200) {\(100\)};
+  \draw[Line,line width=.4pt] (1.4000,2.9150)--(8.1400,2.9150);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,2.9150) {\(145\)};
+  \draw[Line,line width=.4pt] (1.4000,3.7100)--(8.1400,3.7100);
+  \node[tiny tag,text=Quiet,anchor=east] at (1.2600,3.7100) {\(190\)};
+  \draw[Quiet,line width=.4pt] (1.4000,2.1200)--(1.4000,2.0500);
+  \node[tiny tag,text=Quiet,anchor=north] at (1.4000,1.9500) {\(0\)};
+  \draw[Quiet,line width=.4pt] (3.0850,2.1200)--(3.0850,2.0500);
+  \node[tiny tag,text=Quiet,anchor=north] at (3.0850,1.9500) {\(1.2\)};
+  \draw[Quiet,line width=.4pt] (4.7700,2.1200)--(4.7700,2.0500);
+  \node[tiny tag,text=Quiet,anchor=north] at (4.7700,1.9500) {\(2.4\)};
+  \draw[Quiet,line width=.4pt] (6.4550,2.1200)--(6.4550,2.0500);
+  \node[tiny tag,text=Quiet,anchor=north] at (6.4550,1.9500) {\(3.6\)};
+  \draw[Quiet,line width=.4pt] (8.1400,2.1200)--(8.1400,2.0500);
+  \node[tiny tag,text=Quiet,anchor=north] at (8.1400,1.9500) {\(4.8\)};
+  \draw[observed] plot coordinates {
+    (1.4000,2.6076) (1.9617,2.6860) (2.5233,3.1791) (3.0850,3.2067) (3.6467,3.0192) (4.2083,3.2437)
+    (4.7700,2.9335) (5.3317,3.0990) (5.8933,3.1293) (6.4550,3.5079) (7.0167,3.0669) (7.5783,3.2351)
+    (8.1400,3.4678)};
+  \draw[simulated] plot coordinates {
+    (1.4000,2.6076) (1.9617,2.5552) (2.5233,2.8514) (3.0850,2.6814) (3.6467,2.5594) (4.2083,2.9539)
+    (4.7700,3.1239) (5.3317,3.1756) (5.8933,3.0626) (6.4550,2.9497) (7.0167,2.7722) (7.5783,2.6264)
+    (8.1400,2.4487)};
+  \node[tag] at (4.7800,1.4400) {Time from launch \(t/\tau_{\rm LJ}\)};
+  \node[anchor=west,font=\sffamily\bfseries\fs{11.6}{14}] at (9.5100,6.9700) {The same path in the \((z_1,z_2)\) plane};
+  \draw[Line,line width=.4pt] (10.2400,2.1200)--(10.2400,6.4700);
+  \node[tiny tag,text=Quiet,anchor=north] at (10.2400,1.9500) {\(40\)};
+  \draw[Line,line width=.4pt] (12.6650,2.1200)--(12.6650,6.4700);
+  \node[tiny tag,text=Quiet,anchor=north] at (12.6650,1.9500) {\(80\)};
+  \draw[Line,line width=.4pt] (15.0900,2.1200)--(15.0900,6.4700);
+  \node[tiny tag,text=Quiet,anchor=north] at (15.0900,1.9500) {\(120\)};
+  \draw[Line,line width=.4pt] (10.2400,2.1200)--(15.0900,2.1200);
+  \node[tiny tag,text=Quiet,anchor=east] at (10.1100,2.1200) {\(100\)};
+  \draw[Line,line width=.4pt] (10.2400,4.2950)--(15.0900,4.2950);
+  \node[tiny tag,text=Quiet,anchor=east] at (10.1100,4.2950) {\(145\)};
+  \draw[Line,line width=.4pt] (10.2400,6.4700)--(15.0900,6.4700);
+  \node[tiny tag,text=Quiet,anchor=east] at (10.1100,6.4700) {\(190\)};
+  \node[tag,rotate=90] at (9.2700,4.2800) {Precursor mass \(z_2\)};
+  \node[tag] at (12.6800,1.4400) {Core mass \(z_1\)};
+  \draw[observed] plot coordinates {
+    (12.2610,3.4541) (12.9273,3.6686) (12.9746,5.0176) (12.6425,5.0931) (13.9980,4.5801) (14.2931,5.1943)
+    (14.0887,4.3457) (14.7444,4.7985) (14.5895,4.8812) (13.8345,5.9171) (14.1459,4.7105) (14.3502,5.1707)
+    (13.5745,5.8073)};
+  \draw[Blue,line width=1.03pt,-{Stealth[length=2.3mm,width=1.8mm]}] (14.3502,5.1707)--(13.5745,5.8073);
+  \draw[simulated] plot coordinates {
+    (12.2610,3.4541) (11.8626,3.3107) (12.6668,4.1210) (12.0653,3.6559) (12.1840,3.3220) (11.8535,4.4013)
+    (11.9848,4.8665) (11.2653,5.0080) (11.2945,4.6989) (11.3237,4.3899) (10.7431,3.9042) (11.0496,3.5054)
+    (11.6631,3.0194)};
+  \draw[Red,line width=1.03pt,-{Stealth[length=2.3mm,width=1.8mm]}] (11.0496,3.5054)--(11.6631,3.0194);
+  \filldraw[draw=Ink,fill=white,line width=1pt] (12.2610,3.4541) circle (2.5pt);
+  \fill[Strip] (0,0) rectangle (16,1.11);
+  \draw[observed] plot coordinates {(.67,.76)(1.36,.76)};
+  \node[tag,anchor=west] at (1.54,.76) {MD, branch 0};
+  \draw[simulated] plot coordinates {(4.66,.76)(5.35,.76)};
+  \node[tag,anchor=west] at (5.53,.76) {Simulated analogue, seed 42};
+  \filldraw[draw=Ink,fill=white,line width=1pt] (11.16,.76) circle (2.5pt);
+  \node[tag,anchor=west] at (11.37,.76) {Shared initial state};
+  \node[tiny tag,anchor=west,text=Quiet] at (.65,.28) {LJ start 29. Points are spaced by \(0.4\,\tau_{\rm LJ}\). Arrows mark the final time, \(4.8\,\tau_{\rm LJ}\). Masses are in atom equivalents.};
+  \end{canvas}
+  \note{The two time series and the joint path use exactly the same 13 pairs of observations. Both start at (73.34,127.60). At time 2.4 the MD and analogue states are (103.48,146.05) and (68.78,156.82). At 4.8 they are (95.00,176.29) and (63.47,118.61). The analogue samples an empirical increment conditional on its own current pair of masses and never conditions on the later observed branch. These coordinates are the explicitly defined state of the baseline. The proposed neural simulator uses a separate code at each grid site.}
+\end{frame}
+\begin{frame}[plain,label=fig-energy]
+  \drawpage{4}{How does the latent step move the precursor?}{\precursorRollout}
+  \note{The upper icon sketches the proposed free-energy drift and noise. The lower panel displays the precursor coordinate of exactly the same two paths shown for core mass on slide \pageref{fig-core}: a saved LJ branch and a simulated analogue path. The analogue model advances both coordinates jointly. The example is a trajectory in order coordinates and makes no estimate of a free-energy barrier.}
+\end{frame}
+\begin{frame}[plain,label=fig-history]
+  \drawpage{5}{When does the latent step need memory?}{\historyPanel}
+  \note{The model can use earlier latent states through \(m_k\). For the lower curve, the five pre-launch core masses were evaluated with the producer bond-order and connected-component routines on saved vibration-averaged positions. The recomputed value at launch agrees with the archived value. The green curve follows saved MD branch 0; only the blue segment is observation history available at launch. The heat bath and initial velocity draw generate branch variability.}
+\end{frame}
+\begin{frame}[plain]
+  \definitionPage{6}{The decoder predicts measurable fields}
+    {\widehat Y_k^{(m)}=F\!\left(z_k^{(m)}\right),\qquad
+     Y_k^{(m)}=\phi(\Gamma_k)^{(m)}=\big(\rho,u,g_1,\ldots,g_6\big)_k^{(m)}}
+    {Why predict fields?}
+    {Many atomic arrangements share a coarse state.\\
+     At each site, \(F\) predicts number density \(\rho\),\\
+     potential energy per atom \(u\) and six bins\\
+     describing the local pair distances.}
+    {How does this constrain the code?}
+    {\(\phi\) measures the same fields in the MD state \(\Gamma_k\).\\
+     A constant code gives one prediction for different\\
+     measured fields. The present-field error and the\\
+     future path score penalize that loss of information.}
+  \note{The fixed map \(\phi\) is the simulation measurement operator. The learned measurement decoder \(F\) applies the same two-layer network at each grid site to scalar latent channels and the norms of its orientational multiplets. These inputs make the predicted field channels rotation-invariant. Present fields constrain \(F(z_0)\) by MSE, and decoded rollout fields enter the trajectory energy score. This anchors the latent representation to measurable variations without requiring a unique inverse to atom positions. The separate frozen probe \(P_\eta\) reads scientific observables such as core mass.}
+\end{frame}
+\begin{frame}[plain,label=fig-density]
+  \drawpage{6}{What can we read from the predicted state?}{\densityPanel}
+  \note{The decoder \(F\) predicts smooth scalar fields such as number density. The three measured MD targets come from site layer \(i_z=0\) of the same \(8^3\) periodic grid at the launch and at steps 6 and 12 of branch zero. The upper green inset shows another measured target at the first saved future time. All times are in reduced LJ units. The colour scale for the three lower maps is shared.}
+\end{frame}
+\begin{frame}[plain,label=fig-paths]
+  \drawpage{7}{One starting state can have several futures}{\branchesPanel}
+  \note{\(s\) indexes an independent rollout. The four paths shown are the first four LJ MD branches by index, all from the same positions at start 29. Each has an independent initial velocity draw and Langevin noise. The connected marks represent the 12 native future frames plus the common launch. The learned simulator would be assessed against the conditional distribution across many such paths.}
+\end{frame}
+\begin{frame}[plain,label=fig-score]
+  \energyScorePage
+  \note{For this demonstration, A comes from the first 16 MD branches and B from the other 16. The deterministic control always returns the mean path of the first set. The ensemble uses all its individual paths. Cross-distance averages all forecast--reference pairs. Half spread averages half the distance over distinct forecast pairs and is zero for the deterministic forecast. Distance is the RMS over the 12 future core masses, excluding time zero, with exponent one. The stochastic control achieves a lower score at this one start. The training objective uses its configured exponent and multidimensional field and latent targets.}
+\end{frame}
+\begin{frame}[plain]
+  \objectivePage
+  \note{This is the variational model objective. \(S_z\) compares rollouts with target latents encoded from future MD frames by an exponential-moving-average encoder. \(S_Y\) compares decoded rollouts with measured MD fields. Each combines a whole-trajectory score and an average of single-step scores. For the proposed Lennard--Jones M4 configuration their weights are 0.6 and 0.4, with distance exponent 0.85. The current-field term trains the decoder at the start. When response targets are available for M3 or M4, the JVP \(J_f(X_0)d\) of the conservative drift supplies a directional sensitivity magnitude to compare with MD compliance. In VIB, \(R\) is the per-site posterior KL in bits and \(\beta\) sets its cost. In nested quantization the active code budget controls capacity separately. Scientific probes are fitted on frozen states; their labels do not enter this objective.}
+\end{frame}
+\begin{frame}[plain,label=fig-occupancy]
+  \drawpage{10}{How few bits can preserve the precursor?}{\precursorTarget}
+  \note{The precursor mass of the largest connected ordered cluster is a reference observable for a future rate sweep. The curve shows its pointwise median and empirical 10th--90th percentile range across all 32 MD branches from held-out start 29. The interval is path variability, not uncertainty in the median. Estimating a sufficient learned bit rate requires matched trained models at multiple rates.}
+\end{frame}
+\begin{frame}[plain]
+  \sourcePage
+\end{frame}
+\end{document}

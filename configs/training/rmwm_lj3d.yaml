@@ -1,0 +1,89 @@
+method: rate_memory_wm
+protocol: rmwm_lj3d_grid_v1
+seed: 42
+epochs: 80
+amp: false
+output_dir: output/rate_memory_wm/lj3d_n2048_m4_vib
+phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_n2048
+
+rmwm:
+  variant: rmwm
+  modality: M4
+  encoder_kind: grid3d
+  grid_size: 8
+  box_length: 12.78
+  hidden_s: 32
+  d_s: 12
+  d_v: 2
+  l_degrees: [4, 6]
+  num_gnn_layers: 2
+  r_atom: 1.80
+  r_grid: 3.20
+  bottleneck: vib
+  beta: 0.03
+  beta_warmup_start_steps: 25
+  beta_warmup_end_steps: 160
+  memory_mode: prony_s4d
+  memory_len: 4
+  prony_modes: 4
+  num_shells: 2
+  dt_macro: 0.40
+  rollout_steps: 8
+  model_swarm_size: 12
+  md_subsample: 16
+  energy_alpha: 0.85
+  joint_weight: 0.6
+  marginal_weight: 0.4
+  jvp_weight: 0.25
+  out_fields: 8
+
+data:
+  swarm_path: ${storage:datasets}/lj3d_swarm_n2048_800x32.zarr
+  save_generated_to: ${storage:datasets}/lj3d_swarm_n2048_800x32.zarr
+  batch_size: 16
+  test_fraction: 0.20
+  seed: 42
+  generator:
+    kind: lj3d
+    n_atoms: 2048
+    rho_star: 0.982
+    t_star: 0.78
+    r_cut: 2.50
+    dt_md: 0.004
+    gamma_langevin: 0.50
+    n_anchors: 800
+    swarm_size: 32
+    history_len: 5
+    future_steps: 12
+    steps_per_macro: 100
+    vib_window_steps: 50
+    committor_extra_macros: 38
+    cryst_absorb_threshold: 200.0
+    melt_absorb_threshold: 3.0
+    jvp_steps: 25
+    jvp_directions: 4
+    grid_size: 8
+    equil_steps: 400
+    parallel_trajs: 256
+    future_coords_float16: true
+    seed: 42
+
+optim:
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  warmup_epochs: 5
+  grad_clip: 1.0
+
+eval:
+  run_probes: true
+  run_rollouts: true
+  probe_epochs: 200
+  long_horizon_steps: 300
+
+tracking:
+  - kind: jsonl
+  - kind: wandb
+    project: PointCloudMaterials
+    entity: teshbek
+    mode: online

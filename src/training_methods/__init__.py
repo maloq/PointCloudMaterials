@@ -9,6 +9,7 @@ from .data import (
     extract_patches_from_trajectory,
     shift_to_neighbor,
 )
+from .rate_memory_wm import RateMemoryWorldModelMethod, run_rmwm_experiment, run_rmwm_sweep
 from .ssl import BaseSSLModule, ContrastiveSSLModule, TemporalSSLModule, resolve_ssl_module, train_ssl
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "LocalPatchDataset",
     "METHODS",
     "PointCloudDataModule",
+    "RateMemoryWorldModelMethod",
     "TemporalSSLModule",
     "TrainMethod",
     "Trainer",
@@ -27,6 +29,8 @@ __all__ = [
     "extract_patches_from_trajectory",
     "register_method",
     "resolve_ssl_module",
+    "run_rmwm_experiment",
+    "run_rmwm_sweep",
     "shift_to_neighbor",
     "train_from_config",
     "train_ssl",

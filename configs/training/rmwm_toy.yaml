@@ -1,0 +1,64 @@
+method: rate_memory_wm
+protocol: rmwm_toy_multiscale_v1
+seed: 42
+epochs: 60
+amp: false
+output_dir: output/rate_memory_wm/toy_m4_vib
+
+rmwm:
+  variant: rmwm
+  modality: M4
+  encoder_kind: toy
+  obs_dim: 52
+  hidden_s: 64
+  d_s: 6
+  bottleneck: vib
+  beta: 0.04
+  beta_warmup_start_steps: 20
+  beta_warmup_end_steps: 150
+  memory_mode: prony_s4d
+  memory_len: 4
+  prony_modes: 4
+  dt_macro: 0.20
+  rollout_steps: 8
+  model_swarm_size: 12
+  md_subsample: 16
+  energy_alpha: 0.85
+  joint_weight: 0.6
+  marginal_weight: 0.4
+  jvp_weight: 0.25
+  out_fields: 4
+
+data:
+  batch_size: 128
+  test_fraction: 0.2
+  seed: 42
+  save_generated_to: ${storage:cache}/rmwm/toy_multiscale_1000.zarr
+  generator:
+    kind: toy_multiscale
+    n_anchors: 1000
+    n_bath: 50
+    swarm_size: 32
+    history_len: 5
+    future_steps: 12
+    seed: 42
+
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  warmup_epochs: 4
+  grad_clip: 1.0
+
+eval:
+  run_probes: true
+  run_rollouts: true
+  probe_epochs: 200
+  long_horizon_steps: 120
+
+tracking:
+  - kind: jsonl
+  - kind: wandb
+    project: PointCloudMaterials
+    entity: teshbek
+    mode: online

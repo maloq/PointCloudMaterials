@@ -1,0 +1,2 @@
+n_anchors,n_train,n_test,n_atoms,swarm_size,future_steps,n_transition_015_085,n_liquid_ncore_lt_5,n_barrier_ncore_5_90,n_growth_ncore_ge_90,p_committor_min,p_committor_median,p_committor_max,early_npre_gain_over_bulk_liquid,dod_transition_ge_150_passed
+800,640,160,2048,32,12,157,305,337,158,0.0,0.0017089806497097015,1.0,59.604766845703125,True

@@ -1,0 +1,79 @@
+method: rate_memory_wm
+protocol: rmwm_lammps_metallic_v1
+seed: 42
+epochs: 60
+amp: false
+output_dir: output/rate_memory_wm/metallic_lammps_m4
+
+rmwm:
+  variant: rmwm
+  modality: M4
+  encoder_kind: grid3d
+  grid_size: 6
+  box_length: 8.20
+  hidden_s: 32
+  d_s: 12
+  d_v: 2
+  l_degrees: [4, 6]
+  num_gnn_layers: 2
+  r_atom: 1.80
+  r_grid: 2.80
+  bottleneck: rfsq
+  fsq_levels: [4, 4]
+  rfsq_stages: 4
+  nested_dropout: true
+  memory_mode: prony_s4d
+  memory_len: 4
+  prony_modes: 4
+  dt_macro: 0.20
+  rollout_steps: 6
+  model_swarm_size: 8
+  md_subsample: 4
+  energy_alpha: 0.85
+  jvp_weight: 0.15
+  out_fields: 8
+
+data:
+  batch_size: 16
+  seed: 42
+  save_generated_to: ${storage:cache}/rmwm/metallic_lammps_swarm.zarr
+  generator:
+    kind: lammps
+    domain_name: metallic_lammps_melt
+    length_scale: 2.55
+    grid_size: 6
+    max_atoms: 512
+    history_len: 5
+    future_steps: 6
+    anchors_per_source: 24
+    swarm_branches: 4
+    sources:
+      - path: datasets/dump.small.1300-1.lammpstrj
+        role: train
+        temperature: 1300.0
+      - path: datasets/dump.small.1300-2.lammpstrj
+        role: train
+        temperature: 1300.0
+      - path: datasets/dump.small.1300-3.lammpstrj
+        role: test
+        temperature: 1300.0
+
+optim:
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  warmup_epochs: 5
+  grad_clip: 1.0
+
+eval:
+  run_probes: true
+  run_rollouts: true
+  probe_epochs: 150
+  long_horizon_steps: 100
+
+tracking:
+  - kind: jsonl
+  - kind: wandb
+    project: PointCloudMaterials
+    entity: teshbek
+    mode: online
