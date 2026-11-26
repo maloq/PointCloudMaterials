@@ -12,11 +12,13 @@ from torch import nn
 # Installed e3nn's packaged Wigner constants contain builtin Python slices.
 with torch.serialization.safe_globals([slice]):
     from .esen_vendor.common.rotation import rotation_to_wigner
+from .base import Encoder
 from .esen_vendor.common.so3 import CoefficientMapping, SO3_Grid
 from .esen_vendor.esen_block import eSEN_Block
 from .esen_vendor.nn.embedding import EdgeDegreeEmbedding
 from .esen_vendor.nn.layer_norm import get_normalization_layer
 from .esen_vendor.nn.radial import GaussianSmearing
+from .registry import register_encoder
 
 
 def edge_rotation(vectors):
@@ -33,11 +35,16 @@ def edge_rotation(vectors):
     return torch.stack((z, x, -y), dim=1)
 
 
-class SpatialESEN(nn.Module):
+@register_encoder("SpatialESEN")
+class SpatialESEN(Encoder):
+    input_layout = "bn3"
+    output_contract = "invariant"
+
     def __init__(self, *, channels=128, code_dim=128, cutoff=5., radius=8.,
                  num_interactions=2, max_ell=3, max_m=3, radial_basis=32,
                  hidden_channels=128, edge_channels=128, norm_type='layer_norm_sh'):
         super().__init__()
+        self.invariant_dim = int(code_dim)
         self.channels, self.radius, self.cutoff = channels, radius, cutoff
         self.max_ell, self.max_m = max_ell, max_m
         self.mapping = CoefficientMapping(max_ell, max_m)
@@ -74,11 +81,9 @@ class SpatialESEN(nn.Module):
         nn.init.zeros_(self.residual[-1].bias)
 
     def forward(self, q, keep=None):
-        with torch.autocast('cuda', enabled=False):
+        with torch.autocast(q.device.type, enabled=False):
             q = q.float() - q[:, :1].float()
             batch, atoms, _ = q.shape
-            if atoms != 80:
-                raise ValueError('SpatialESEN requires nearest80 neighborhoods')
             with torch.no_grad():
                 valid = q.norm(dim=-1) < self.radius
                 if keep is not None:
@@ -108,7 +113,7 @@ class SpatialESEN(nn.Module):
         for block in self.blocks:
             x = block(x, edge_features, distance, edge, wigner, inverse)
         x = self.norm(x)
-        with torch.autocast('cuda', enabled=False):
+        with torch.autocast(q.device.type, enabled=False):
             scalar = x[:, 0].float().reshape(batch, atoms, self.channels)
             # Same single 6–8 A outer taper, normalization and export as MACE.
             distance = (q.square().sum(-1) + nn.functional.one_hot(

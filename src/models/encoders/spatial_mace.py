@@ -8,17 +8,23 @@ import torch
 from torch import nn
 from e3nn import o3
 from mace import modules
+from .base import Encoder
 from .mace_backend import mace_backend_config
+from .registry import register_encoder
 
 
-class SpatialMACE(nn.Module):
-    def __init__(self, *, d0, n_ref, radius, channels=128, code_dim=128,
+@register_encoder("SpatialMACE")
+class SpatialMACE(Encoder):
+    input_layout = "bn3"
+    output_contract = "invariant"
+
+    def __init__(self, *, d0=1.0, n_ref=12.0, radius=8.0, channels=128, code_dim=128,
                  cutoff=5., backend='cueq', layout=None, conv_fusion=None, num_interactions=2,
                  max_ell=2, correlation=2):
         super().__init__()
         self.channels, self.radius, self.cutoff = channels, radius, cutoff
-        if num_interactions<1:raise ValueError('MACE requires a positive interaction depth')
-        self.num_interactions=num_interactions
+        self.invariant_dim = 2 * channels
+        self.num_interactions = num_interactions
         self.max_ell,self.correlation=max_ell,correlation
         self.layout = ('ir_mul' if backend == 'cueq' else 'mul_ir') if layout is None else layout
         self.conv_fusion = backend == 'cueq' if conv_fusion is None else conv_fusion
@@ -60,8 +66,31 @@ class SpatialMACE(nn.Module):
             0, graph['group'], scalar * weight[:, None]) / self.n_ref
         return torch.cat((scalar[graph['centers']], pooled), -1)
 
+    def export_pooled(self, pooled):
+        return pooled
+
     def forward(self, graph):
         return self.export_pooled(self.pooled_graph(graph))
+
+
+@register_encoder("CapacityMACE")
+class CapacityEncoder(SpatialMACE):
+    """Configurable state dimension with a trainable projected residual."""
+    def __init__(self, *, code_dim=128, **config):
+        super().__init__(code_dim=code_dim, **config)
+        self.invariant_dim = int(code_dim)
+        width, output = 2*self.channels, code_dim
+        self.register_buffer('pooled_mean', torch.zeros(width))
+        self.register_buffer('pooled_scale', torch.ones(width))
+        self.projection = nn.Linear(width, output, bias=False)
+        nn.init.orthogonal_(self.projection.weight)
+        self.readout = nn.Sequential(nn.Linear(width, output), nn.SiLU(), nn.Linear(output, output))
+        nn.init.normal_(self.readout[-1].weight, std=.01)
+        nn.init.zeros_(self.readout[-1].bias)
+
+    def export_pooled(self, pooled):
+        normalized = (pooled-self.pooled_mean)/self.pooled_scale
+        return self.projection(normalized)+self.readout(normalized)
 
 
 def compile_spatial_encoder(encoder, example):

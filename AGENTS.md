@@ -1,5 +1,15 @@
 # Working rules
 
+- Storage administration (user relayed administrator instructions, 2026-10-23):
+  do not run `du`, `find`, `ls -R`, or equivalent recursive discovery on `/store`.
+  Use `myquota`; obtain per-directory breakdowns from the administrator. STORE
+  has a 1 TB hard quota and a failed disk; avoid parallel storage scans. Keep
+  active datasets on WORK or SCRATCH and do not train from STORE. Pack finished
+  experiment/simulation sets into one archive per set for STORE. This supersedes
+  earlier guidance to publish loose completed trees there. Do not mass-delete
+  results as a substitute for packing; explicit, scoped user deletion requests
+  remain separate. Preserve scientific provenance and frozen recipes.
+
 - Dataset split default (user instruction, 2026-10-13): new experiments use only
   train and test. Preserve the declared training ancestry; map every former
   selection/validation/calibration/evaluation role to test, without carving out

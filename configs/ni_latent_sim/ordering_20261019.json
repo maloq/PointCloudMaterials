@@ -300,6 +300,6 @@
       "dense_value"
     ]
   ],
-  "diagnostic_path": "/store/PERSO/vmorozov/experiments/ni_latent_flow/validation-20261018-v2/analyses/raw_direct_block-s20261025/technical/frozen-diagnostics.pt",
+  "diagnostic_path": "${storage:training_storage}/ni_latent_flow/validation-20261018-v2/analyses/raw_direct_block-s20261025/technical/frozen-diagnostics.pt",
   "diagnostic_sha256": "2dda1b043c9b66e08b841a832f0938fadfa5e0576584757e0321bac08ccae797"
 }

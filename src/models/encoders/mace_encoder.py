@@ -6,6 +6,7 @@ import torch.nn as nn
 from .base import Encoder
 from .registry import register_encoder
 
+torch.serialization.add_safe_globals([slice])
 try:
     from mace.modules.blocks import (
         EquivariantProductBasisBlock,
@@ -168,25 +169,26 @@ class MACEBackboneEncoder(Encoder):
 
     def __init__(
         self,
-        latent_size: int,
+        latent_size: int = 128,
         *,
-        r_max: float,
-        num_interactions: int,
-        max_ell: int,
-        num_features: int,
-        correlation: int,
-        num_bessel: int,
-        num_polynomial_cutoff: int,
-        radial_type: str,
-        radial_MLP: list[int],
-        avg_num_neighbors: float,
-        max_neighbors: int,
-        num_types: int,
-        pool: str,
-        include_parity_odd_scalars: bool,
+        r_max: float = 5.0,
+        num_interactions: int = 2,
+        max_ell: int = 2,
+        num_features: int = 64,
+        correlation: int = 2,
+        num_bessel: int = 8,
+        num_polynomial_cutoff: int = 5,
+        radial_type: str = "bessel",
+        radial_MLP: list[int] | None = None,
+        avg_num_neighbors: float = 12.0,
+        max_neighbors: int = 24,
+        num_types: int = 1,
+        pool: str = "mean",
+        include_parity_odd_scalars: bool = False,
     ) -> None:
         super().__init__()
         _require_backends()
+        radial_MLP = [64, 64] if radial_MLP is None else list(radial_MLP)
 
         if int(num_types) != 1:
             raise ValueError(

@@ -1,0 +1,34 @@
+{
+  "family": "supervised_onset",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/supervised_onset.md": "39f6574164bc174ba0f553bb29c5722b529e1163a86990276282afddbf1d2758",
+      "src/data/fixed_cohort/__init__.py": "0d7ded3a8b6376a8b8b3856913cdf386910d55bf3646d9603d7bf41f673de588",
+      "src/data/fixed_cohort/dataset.py": "f3c4f82181e47ecdc9b9a5d127a880ca21f46fa4324901ae603733f8318563c3",
+      "src/data/fixed_cohort/prepare.py": "b594c24c705f002646c02bc97378b7d6599aa290556a7363025dd2db4dee386c",
+      "src/data/fixed_cohort/protocol.py": "df0e1ca7afbdb348babe2de8722a464ff6db8c0f735c795d18fc9044bfa7f26c",
+      "src/experiment_runner/artifacts.py": "8e782fc566454e74b6e823e1092446606bbbbc4d65ec3ccff0c7e112e753675c",
+      "src/experiment_runner/prediction_context.py": "dbb54816b8187e857662f07da71b87dc9e7b62a584cd7a95d07bced862d0d4e0",
+      "src/experiment_runner/wandb_tracking.py": "1737985020b72ef4f630bfdfc5ec74cb9b2166aa0997387e72f76e33cbdea621",
+      "src/models/encoders/graph_bank.py": "6cfc142a12af98b7d6a0553a94ef8a47782a3bd0ef1387e0130fa650a5ae7ef6",
+      "src/models/encoders/spatial_mace.py": "692223dd71032584f478c95ff700cb7d486e49bf12a5fa750e0d617f06b013c8",
+      "src/research/encoder_context/epochs.py": "687d99675ad62580942b191ee6dfdc4ddaf24d523111bf526948bc7f4c6808e8",
+      "src/research/local_predictability/metrics.py": "edd8c2561c72cb7cb020005fb91e552344ee961cfcc318a60d2e285355cd7319",
+      "src/research/robust_onset/metrics.py": "3ef17fec4bf292e1921b51f4b8dbe1267c490790b17835b99c093673e29447ef",
+      "src/research/supervised_onset/__init__.py": "7785c5c9e231467a2f07a7abcaffeadd5f59647f9276e735df10e381f48d70e4",
+      "src/research/supervised_onset/campaign.py": "906171fffe7f9e7ee6537b829aea1febdb4aaae77d1c9967e3b3168cd67230a9",
+      "src/research/supervised_onset/common.py": "9046a38a414ea9c575444af0cdbd4bd4adda0c3bdb82f403698678286e6c9df2",
+      "src/research/supervised_onset/data.py": "7b08de9244814867708513ad0f14d2ab113ca5a9e385e03ed8b1b6e53c1a3630",
+      "src/research/supervised_onset/evaluate.py": "dd5252d8753607cfe16b18dcef851242beae34ce655a6e92e844b5a348a0a113",
+      "src/research/supervised_onset/fixed_data.py": "f908bc5fc72e6300571d78968988c1764ed7036f1a797b8f39bb591f2c5f11eb",
+      "src/research/supervised_onset/model.py": "2d854851b3c031c0cb063fdf8d29ad46f599d6c376295a1e739a00e6ccf06e70",
+      "src/research/supervised_onset/queue.py": "f0b0ebb625ab451db754ae204838ead103e860c54fac0b8f6e3e31c34e6979c0",
+      "src/research/supervised_onset/tracking.py": "32abcdb72b76a30f891d46fded0206c69c66c9b46ea3d01746dc8a99814c3274",
+      "src/research/supervised_onset/train.py": "d124777ebdb8c6f80d1d8f811d5b018e58d7ee4050a68edb3e0e7e60fc62ec22",
+      "src/research/trajectory_stability/spectrum.py": "6f0283393e2bbeceec4d54e5ef753b91ec69283ee502e0516bec25c87c17a7f2"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

@@ -1,5 +1,13 @@
 # Datasets: start here
 
+**Al 0.01 ps retirement (October 23, complete):** Native 0.01 ps multi-frame
+payloads for sources 886/1004 and their archived prefixes are retired. All four
+existing exact 0.1 ps catalogue views are preserved as verified copies on WORK
+(12,276 frames), with unchanged source/event identities, ancestry and original
+roles. Native 0.1 ps simulations, native restarts and prepared liquids remain.
+Use the current catalogue reader, which applies the retained frame mappings.
+See [scope, storage bindings and receipts](docs/storage/al001_removal_20261023/README.md).
+
 **Ni observed-history/context extension (October19, collecting):** `ni-ordering-histories-20261019` retains21,600native windows and19,800birth-assay rows, extends observed history to1.2ps at0.1ps, and adds12A regional features. Same central atom; nearest80 is reselected at every observed frame for native and birth inputs. Training ancestry28/test62 unchanged. [Workflow](docs/ni_ordering_flow.md).
 
 **Ni native source expansion (October 18, complete):**
@@ -473,3 +481,11 @@ measurements and 91 smooth measurement responses at all 21 saved times of the
 same 630 physical teachers. Values/JVPs use float64; no new MD or independent
 ancestors. Complete before training, with checksummed cache and training-only
 normalizers. See [workflow](docs/ni_phase_sim.md#measurement-supervision-workflow).
+
+## Storage availability update (2026-10-23)
+
+The lower-priority Al million-atom and native 0.30-ps campaigns are being packed.
+Consult [current archive status and restoration instructions](docs/storage/repacking_20261023/README.md);
+older inventory availability and size observations predate this operation.
+The catalogue records `metadata.packed_storage` after a loose set is retired.
+Scientific completion states and cadence labels retain their original meaning.

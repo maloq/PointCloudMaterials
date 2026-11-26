@@ -1,0 +1,75 @@
+method: visreg
+seed: 42
+epochs: 40
+gpu: true
+devices: 1
+precision: 32-true
+output_dir: output/al_166ps_visreg
+progress_bar: false
+log_every_n_steps: 5
+
+encoder:
+  name: DensityEncoder
+  kwargs:
+    kind: mace_product
+    radial_channels: 8
+    max_ell: 6
+    radial_width: 0.12
+    density_scale: 12.0
+    channels: 32
+    product_ell: 4
+    correlation: 3
+    latent_dim: 128
+    hidden_dim: 256
+
+data:
+  trajectory_path: datasets/Al/inherent_configurations_off
+  num_points: 80
+  sequence_length: 1
+  atoms_per_frame: 4000
+  frame_stride: 1
+  coordinate_scale: 9.192189
+  batch_size: 512
+  num_workers: 4
+  val_fraction: 0.15
+  test_fraction: 0.15
+  seed: 42
+
+augment_view1:
+  rotation_mode: so3
+  mirror_prob: 0.5
+  jitter_std: 0.01
+
+augment_view2:
+  rotation_mode: so3
+  mirror_prob: 0.5
+  jitter_std: 0.015
+  drop_ratio: 0.05
+
+vicreg:
+  enabled: true
+  objective: visreg
+  embed_dim: 128
+  projector_mode: mlp
+  visreg_lambda: 0.4
+  visreg_num_projections: 4096
+  visreg_scale_coeff: 1.0
+  visreg_shape_coeff: 0.5
+  visreg_center_coeff: 0.1
+  visreg_std_eps: 1.0e-6
+  weight: 1.0
+
+swav:
+  enabled: false
+
+factor_vae:
+  enabled: false
+
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0e-2
+  min_lr: 1.0e-6
+  warmup_epochs: 5
+
+tracking:
+  kind: csv

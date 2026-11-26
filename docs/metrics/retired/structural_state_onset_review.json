@@ -1,0 +1,15 @@
+{
+  "family": "structural_state_onset_review",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/structural_state_onset_review.md": "cef248b3458357772757fe5940f5500f159b0c409d8c16662c170b24a26b9e9a",
+      "src/experiment_runner/artifacts.py": "8e782fc566454e74b6e823e1092446606bbbbc4d65ec3ccff0c7e112e753675c",
+      "src/research/structural_state/common.py": "54ca0977d946c0770b7687a80519bda3504e96d1a5d60acfa1fe1afff74fbd8f",
+      "src/research/structural_state/report.py": "55f8c6744f1c4215db67bdb0cad46719242f9c0c58f0ce43b6240e14285cc0dc",
+      "src/research/structural_state_onset_review.py": "fe09fd48d83fecf8310d072d2533a68ca09baf8d0231f26a534a3efcc55d03d0"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

@@ -43,4 +43,5 @@ Use the [archive/source index](../docs/archive/README.md) or [generated study ca
 
 </details>
 
+- [Pre-ordered liquid conditional fidelity](ni_preordering_eval_20261023/README.md): conditional occupancy, memory, dwell, and continuous-order autocorrelation across Oct 18/19 frozen generators.
 - [Ni history/context and dense-response comparisons](ni_ordering_flow_20261019/README.md).

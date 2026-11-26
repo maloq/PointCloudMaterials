@@ -1,0 +1,27 @@
+{
+  "family": "crystallization_transfer",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/crystallization_transfer.md": "316d4f3d71837913f660697778fdc15d0933245229b8735a18b81c86acb3f5e3",
+      "src/data/structural_pretraining/batches.py": "05a70bd4274e18fc9d83e166c198f27ba412418f0e09eb4f6aa918deffee681e",
+      "src/data/structural_pretraining/support.py": "22fd61e21659b7ee8cc5583293650708091a77c4daf31673dc0cf06b2658b359",
+      "src/models/encoders/structural.py": "e831db9b90d77ef0ace03755977bb8b896142873494507e3e2701eda40e53429",
+      "src/research/crystallization_transfer/__init__.py": "87dea26048f972a68c7dd3398f003040cb1c351aaecdf78fffc37e80ec204316",
+      "src/research/crystallization_transfer/adaptive.py": "b0a0b2282f5c25c7ebaa8029c9763fae018702b94fbb6854880421d19d5aa81e",
+      "src/research/crystallization_transfer/attention.py": "1aae2cb80bbbf3195a2ae74c99891b93481b27e47ff2ea0654bf5f9b1a543916",
+      "src/research/crystallization_transfer/data.py": "69d95c01b87a795f94715c61d6c5ac1b14efe6f89eda6d6169f0ac53f39646a7",
+      "src/research/crystallization_transfer/metrics.py": "c93cc927b2afa9665f95bde06210bdb18615278de3d9f033d41e7b7469617f32",
+      "src/research/crystallization_transfer/model.py": "2fd55a2e3e2cd85c1f1ced8624a9fbf0c775c11cad1e3b61eb920cea43eaff38",
+      "src/research/crystallization_transfer/queue.py": "d7564348adf0f132d5a08f09baefb2c5f3f7e69b5894fa44ef6a99cb8680cbca",
+      "src/research/crystallization_transfer/refinement.py": "5260fb285b37a513bf1537ac4dec7628f0041af0aae4b7bc8b8be089fb566355",
+      "src/research/crystallization_transfer/runtime.py": "13e806c38031c43dae5471d2810516422f676c582544b063dab98638275a2d62",
+      "src/research/crystallization_transfer/scaling.py": "2e3f6b5231dfdc62b9ee9362134512587464b02be274b569155136ea5f09898a",
+      "src/research/crystallization_transfer/training.py": "1424e3bd1dacea6cc6bbe3ddd3bc9d43a67074534ec5a13b41c3e2eeaf7a9a54",
+      "src/research/forecast_crystallization/local_metrics.py": "df8b85b182a7bd11fd15a2fcda620adab4460357e1e17f37e93e853b0520f490",
+      "src/research/local_predictability/metrics.py": "edd8c2561c72cb7cb020005fb91e552344ee961cfcc318a60d2e285355cd7319"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

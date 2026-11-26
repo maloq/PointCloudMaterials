@@ -1,0 +1,19 @@
+{
+  "state": "complete",
+  "logical_gib_removed": 96.44892020151019,
+  "allocated_gib_removed": 128.94105529785156,
+  "deleted_files": 30,
+  "retained_frames": 12276,
+  "retained_payload_gib": 9.648865342140198,
+  "preserved_datasets": [
+    "al-main-001ps-20261001-source0886-preserved010-20261023",
+    "al-main-001ps-20261001-source1004-preserved010-20261023",
+    "al-main-001ps-20261001-source0886-prefix-preserved010-20261023",
+    "al-main-001ps-20261001-source1004-prefix-preserved010-20261023"
+  ],
+  "work_root": "/work/PERSO/vmorozov/simulations/al001-preserved010-20261023",
+  "native_010_simulations": "untouched",
+  "catalogue_fingerprint": "6ff8df6aa1c87240f177e5b5c4416ce7b62dd31f6d367cabb1bc94de4437b1e3",
+  "catalogue_events_preserved": 80261,
+  "broader_store_repacking": "still required; not attempted in this scoped cleanup"
+}

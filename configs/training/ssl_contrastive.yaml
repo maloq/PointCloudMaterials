@@ -1,0 +1,69 @@
+method: contrastive
+seed: 0
+epochs: 50
+gpu: true
+devices: 1
+precision: 32-true
+output_dir: outputs/ssl_contrastive
+
+encoder:
+  name: SpatialESEN
+  kwargs:
+    channels: 64
+    code_dim: 128
+    cutoff: 5.0
+    radius: 8.0
+    num_interactions: 2
+
+data:
+  trajectory_path: null
+  npz_path: null
+  num_points: 80
+  sequence_length: 1
+  atoms_per_frame: 256
+  frame_stride: 1
+  coordinate_scale: 1.0
+  batch_size: 64
+  num_workers: 0
+  val_fraction: 0.1
+  test_fraction: 0.1
+  seed: 0
+
+augment_view1:
+  rotation_mode: so3
+  jitter_std: 0.02
+
+augment_view2:
+  rotation_mode: so3
+  jitter_std: 0.02
+  drop_ratio: 0.05
+
+vicreg:
+  enabled: true
+  objective: vicreg
+  embed_dim: 512
+  projector_mode: mlp
+  sim_coeff: 25.0
+  std_coeff: 25.0
+  cov_coeff: 1.0
+  weight: 1.0
+
+swav:
+  enabled: false
+  projection_dim: 128
+  hidden_dim: 256
+  num_prototypes: 64
+  weight: 1.0
+
+factor_vae:
+  enabled: false
+  gamma: 10.0
+
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-6
+  warmup_epochs: 5
+
+tracking:
+  kind: csv

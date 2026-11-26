@@ -1,45 +1,52 @@
+"""Unified encoder factory supporting both plain dicts and Hydra DictConfigs."""
 from __future__ import annotations
 
-from omegaconf import DictConfig, OmegaConf
+from typing import Any
 
 from .registry import ENCODERS
-
 
 _REGISTRY_INITIALIZED = False
 
 
 def _ensure_registry_loaded() -> None:
-    """Import the repository's explicit encoder implementation modules."""
     global _REGISTRY_INITIALIZED
     if _REGISTRY_INITIALIZED:
         return
-
     from . import (  # noqa: F401
-        geo_frame_transformer,
-        geo_frame_transformer_v2,
         mace_encoder,
-        mace_temporal,
-        mace_denoising,
         mlp,
-        pointnet,
         pretrained_mace,
-        ri_mae_encoder,
-        vn_encoders,
+        smooth_density,
+        spatial_esen,
+        spatial_mace,
     )
 
     _REGISTRY_INITIALIZED = True
 
 
-def build_encoder(cfg: DictConfig):
-    """Build the encoder named by the repository Hydra config."""
+def _as_dict(obj: Any) -> dict[str, Any]:
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return dict(obj)
+    try:
+        from omegaconf import OmegaConf
+
+        return OmegaConf.to_container(obj, resolve=True)
+    except Exception:
+        return dict(obj)
+
+
+def build_encoder(cfg: Any):
+    """Build an encoder from a dict/DictConfig with `encoder: {name, kwargs}` or `{name, kwargs}`."""
     _ensure_registry_loaded()
-    encoder_name = cfg.encoder.name
-    if encoder_name not in ENCODERS:
-        raise KeyError(
-            f"Unknown encoder {encoder_name!r}. Registered encoders: {sorted(ENCODERS)}"
-        )
-    encoder_kwargs = OmegaConf.to_container(cfg.encoder.kwargs, resolve=True)
-    return ENCODERS[encoder_name](**encoder_kwargs)
+    data = _as_dict(cfg)
+    enc = data["encoder"] if "encoder" in data else data
+    name = enc["name"]
+    if name not in ENCODERS:
+        raise KeyError(f"Unknown encoder {name!r}. Available: {sorted(ENCODERS)}")
+    kwargs = enc.get("kwargs") or {}
+    return ENCODERS[name](**kwargs)
 
 
 def available_encoder_names() -> tuple[str, ...]:

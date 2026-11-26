@@ -1,0 +1,19 @@
+# Ni relocation to WORK, 24 October 2026
+
+The user requested all 13 registered Ni simulation and derived simulation sets on WORK. Their explicit source/destination map and the five eligible lower-priority Al 0.3 ps archive exchanges are in `/work/PERSO/vmorozov/ni-relocation-20261024/plan.json`. The saved inventory estimated 154,135,972,803 bytes and 119,019 Ni files; completed receipts provide actual totals.
+
+Ni destinations are `/work/PERSO/vmorozov/simulations/<original folder basename>`. Each fully transferred STORE source becomes a compatibility symlink. Catalogue scientific identities and producer states are preserved; completed entries resolve through the `simulations` root. `status.json` records `on_work` only after complete source retirement. Pending entries still require migration.
+
+The gateway controller runs independently of Windows and the VPN. It completes the separate IDS batch first. There is only one archive/data operation at a time, guarded by `/work/PERSO/vmorozov/storage-repack-20261023/worker.lock`. Source reads and STORE archive write/readback are limited to 32 MiB/s. Read `coordinator-status.json`, `current.json`, `coordinator.log`, and per-phase logs in the Ni relocation directory. `coordinator-owner.json` identifies the owned process. An interruption or unexpected job, quota, source change or verification failure stops further actions safely.
+
+Before each copy or removal the controller requests fresh read-only process audits from the gateway and current allocated nodes. The owned helpers only inspect `/proc` and shared WORK request files. They expire after 24 hours or stop when `STOP-AUDITORS` exists. Their PID records and logs are in `auditors/`. Do not stop unrelated evaluation or Slurm jobs.
+
+Each Ni tree is archived temporarily to `/scratch/PERSO/vmorozov/ni-relocation-20261024/archives`, then restored and fully SHA-256 verified on WORK before its STORE originals are removed. Full manifests and receipts are on WORK. SCRATCH archives are temporary recovery aids, subject to scratch retention, and are not a long-term backup. The primary readable Ni copy is WORK. Restore through `src.project_runtime.packed_archive.restore(archive, NEW_destination, manifest)` when recovery is needed; exact paths and archive checksums are in each receipt.
+
+When WORK lacks space, the controller publishes an already-verified Al 0.3 ps archive to `/store/PERSO/vmorozov/archives/20261023/`, reads it back and verifies SHA-256, then removes the corresponding manifest-listed WORK source and WORK staging archive. A verified SCRATCH restored copy remains temporarily. It records `stage_removed_at` so a removed WORK archive is not presented as an extant backup. The partially completed Al campaign retains its original scientific state.
+
+Capacity checks use monitoring metrics and personal WORK/SCRATCH quota mounts, never recursive STORE scans. The controller keeps at least 16 GiB of WORK reserve, 24 GiB of SCRATCH reserve and 16 GiB of STORE reserve before archive publication. It aims for STORE usage below decimal 1,000,000,000,000 bytes, stricter than the monitored 1 TiB hard quota. Monitoring can lag deletions; the queue waits rather than exceeding available headroom.
+
+The older Al 0.01 ps removal and the four preserved 0.1 ps catalogue views are separate completed work. Native 0.1 ps content is preserved. Moving Ni 0.1 ps files changes their storage location without discarding samples.
+
+The queue also has a zero-growth capacity option: the already published million-atom Al archive has a 41,738,588,150-byte duplicate staging archive on WORK. If space is needed, it fully rehashes the STORE archive, obtains a fresh process audit, and removes only that WORK duplicate. Its original loose source was already retired and its old SCRATCH recovery was already cleaned; the verified STORE archive is the retained copy. This can reduce new Al archive publication.

@@ -1,0 +1,44 @@
+{
+  "workflow": "preordering",
+  "protocol": "ni-preordering-20261023-v1",
+  "output": "${storage:training_storage}/ni_preordering/conditional-20261023-v1",
+  "cache": "${storage:cache}/ni-preordering/conditional-20261023-v1",
+  "reference_config": "configs/ni_latent_sim/ordering_20261019.json",
+  "seed": 20261023,
+  "sources": [
+    {
+      "tag": "oct19",
+      "family": "ordering",
+      "config": "configs/ni_latent_sim/ordering_20261019.json",
+      "treatments": ["local4", "local13", "regional4", "regional13", "bottleneck128", "dense_value", "dense_derivative"]
+    },
+    {
+      "tag": "oct18",
+      "family": "latent_flow",
+      "config": "configs/ni_latent_sim/validation_20261018.json",
+      "treatments": ["raw_direct_block", "bounded_direct_block", "vae_block_long", "vae_mdn_long"]
+    }
+  ],
+  "panel": {
+    "per_ancestor_regime": 24,
+    "liquid_fraction_max": 0.05
+  },
+  "particles": 32,
+  "batch_size": 16,
+  "quantiles": [0.7, 0.8, 0.9],
+  "primary_quantile": 0.8,
+  "horizons_frames": [10, 30, 60],
+  "lags_frames": [1, 2, 5, 10, 20, 30, 50],
+  "bootstrap": 1000,
+  "decision": {
+    "mask": "probe",
+    "memory_margin": 0.05
+  },
+  "runtime": {
+    "hours": 10,
+    "remote_workers": 4,
+    "partitions": "RTX6000PRO,A100,A40,L40S",
+    "max_attempts": 2,
+    "local_devices": []
+  }
+}

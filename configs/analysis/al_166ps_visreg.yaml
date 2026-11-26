@@ -1,0 +1,46 @@
+output_dir: output/al_166ps_visreg/analysis
+checkpoint: output/al_166ps_visreg/checkpoints/last.ckpt
+cache_latents: true
+batch_size: 512
+
+data:
+  npz_path: output/al_166ps_visreg/eval_dataset.npz
+
+steps:
+  - latent_stats
+  - equivariance
+  - clustering
+  - probing
+  - projections
+
+latent_stats:
+  plot: true
+  max_distance_samples: 3000
+  seed: 42
+
+equivariance:
+  num_rotations: 8
+  max_samples: 256
+  seed: 42
+
+clustering:
+  method: kmeans
+  k_values: [4, 6, 8]
+  l2_normalize: false
+  standardize: false
+  per_cluster: 5
+  profile_keys: [frame_index, q4, q6, w4, w6]
+  seed: 42
+
+probing:
+  cv: 5
+  alpha: 1.0
+  train_fraction: 0.8
+  blocks:
+    steinhardt: [0, 4]
+  seed: 42
+
+projections:
+  methods: [pca, tsne, umap]
+  max_samples: 4000
+  seed: 42

@@ -1,0 +1,165 @@
+{
+  "state": "complete",
+  "started_at": "2026-10-23T16:10:01.263063+00:00",
+  "user_request": "delete 0.01 ps AL simulations (not 0.1 ps) to free some space",
+  "preservation": "four verified 0.1 ps copies on WORK",
+  "loader_verification_sha256": "19a2e573979065509f17387db4218ae4e79dc3d078c51ada1b136a10b65ea09e",
+  "deleted": [
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/positions.npy",
+      "logical_bytes": 16071916352,
+      "allocated_bytes": 21486075904
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/velocities.npy",
+      "logical_bytes": 16071916352,
+      "allocated_bytes": 21485830144
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/timesteps.npy",
+      "logical_bytes": 304936,
+      "allocated_bytes": 598016
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/atom_ids.npy",
+      "logical_bytes": 562560,
+      "allocated_bytes": 851968
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/atom_types.npy",
+      "logical_bytes": 281344,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/box_low.npy",
+      "logical_bytes": 457340,
+      "allocated_bytes": 745472
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source0886/trajectory_binary_float16/box_high.npy",
+      "logical_bytes": 457340,
+      "allocated_bytes": 745472
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/positions.npy",
+      "logical_bytes": 9947031872,
+      "allocated_bytes": 13298360320
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/velocities.npy",
+      "logical_bytes": 9947031872,
+      "allocated_bytes": 13298163712
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/timesteps.npy",
+      "logical_bytes": 188776,
+      "allocated_bytes": 483328
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/atom_ids.npy",
+      "logical_bytes": 562560,
+      "allocated_bytes": 851968
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/atom_types.npy",
+      "logical_bytes": 281344,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/box_low.npy",
+      "logical_bytes": 283100,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/box_high.npy",
+      "logical_bytes": 283100,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source0886/trajectory.lammpstrj.float16/incomplete_final_frame.bin",
+      "logical_bytes": 7298649,
+      "allocated_bytes": 9945088
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/positions.npy",
+      "logical_bytes": 15439180352,
+      "allocated_bytes": 20636737536
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/velocities.npy",
+      "logical_bytes": 15439180352,
+      "allocated_bytes": 20640227328
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/timesteps.npy",
+      "logical_bytes": 292936,
+      "allocated_bytes": 581632
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/atom_ids.npy",
+      "logical_bytes": 562560,
+      "allocated_bytes": 851968
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/atom_types.npy",
+      "logical_bytes": 281344,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/box_low.npy",
+      "logical_bytes": 439340,
+      "allocated_bytes": 729088
+    },
+    {
+      "path": "/store/PERSO/vmorozov/simulations/al-main-001ps-20261001-source1004/trajectory_binary_float16/box_high.npy",
+      "logical_bytes": 439340,
+      "allocated_bytes": 729088
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/positions.npy",
+      "logical_bytes": 10312753280,
+      "allocated_bytes": 13786841088
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/velocities.npy",
+      "logical_bytes": 10312753280,
+      "allocated_bytes": 13787381760
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/timesteps.npy",
+      "logical_bytes": 195712,
+      "allocated_bytes": 483328
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/atom_ids.npy",
+      "logical_bytes": 562560,
+      "allocated_bytes": 851968
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/atom_types.npy",
+      "logical_bytes": 281344,
+      "allocated_bytes": 573440
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/box_low.npy",
+      "logical_bytes": 293504,
+      "allocated_bytes": 581632
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/box_high.npy",
+      "logical_bytes": 293504,
+      "allocated_bytes": 581632
+    },
+    {
+      "path": "/store/PERSO/vmorozov/trajectory-archives/al-float16-20261002/simulations/al-main-010ps-20260927/al-main-half-stop-20261001/runs/al-main-001ps-20261001-source1004/trajectory.lammpstrj.float16/incomplete_final_frame.bin",
+      "logical_bytes": 4872595,
+      "allocated_bytes": 6733824
+    }
+  ],
+  "completed_at": "2026-10-23T16:10:01.575092+00:00",
+  "file_count": 30,
+  "logical_bytes_removed": 103561239500,
+  "allocated_bytes_removed": 138449403904,
+  "protected_fine_files_verified": 42,
+  "native010_targets": 0
+}

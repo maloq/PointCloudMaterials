@@ -1,0 +1,68 @@
+{
+  "state": "verified",
+  "fingerprint": "6ff8df6aa1c87240f177e5b5c4416ce7b62dd31f6d367cabb1bc94de4437b1e3",
+  "checks": [
+    {
+      "source_id": "55d35b875640b42b22db6c4397b94b892f74afa7028dee7458817174fba5ce18",
+      "source": "al-1133cc6a29047af1",
+      "frames": 3811,
+      "events": 24786,
+      "timeline_verified_all_frames": true,
+      "numerical_copy_verified_all_arrays": true,
+      "geometry_velocity_loader_checked_frames": [
+        0,
+        19050,
+        38100
+      ],
+      "missing_frame_rejected": true,
+      "scientific_identity_unchanged": true
+    },
+    {
+      "source_id": "830331eb3ac15c9492a7fbfc3149a4e39b9ecd150425e9931be054498a6c10e7",
+      "source": "al-6cb8077f7f9afe47",
+      "frames": 3661,
+      "events": 20261,
+      "timeline_verified_all_frames": true,
+      "numerical_copy_verified_all_arrays": true,
+      "geometry_velocity_loader_checked_frames": [
+        0,
+        18300,
+        36600
+      ],
+      "missing_frame_rejected": true,
+      "scientific_identity_unchanged": true
+    },
+    {
+      "source_id": "e088b3b2cd8896b1b03b0841091e5fb6602f16cc99021e8ab89dbe215b731486",
+      "source": "al-a19ab63840253e72",
+      "frames": 2359,
+      "events": 19105,
+      "timeline_verified_all_frames": true,
+      "numerical_copy_verified_all_arrays": true,
+      "geometry_velocity_loader_checked_frames": [
+        0,
+        11790,
+        23580
+      ],
+      "missing_frame_rejected": true,
+      "scientific_identity_unchanged": true
+    },
+    {
+      "source_id": "69a9d3336faf2360b1eba1ae5de2f5bed26f74a61a5158fe5629fd027129407b",
+      "source": "al-21c2a445843d51d3",
+      "frames": 2445,
+      "events": 16109,
+      "timeline_verified_all_frames": true,
+      "numerical_copy_verified_all_arrays": true,
+      "geometry_velocity_loader_checked_frames": [
+        0,
+        12220,
+        24440
+      ],
+      "missing_frame_rejected": true,
+      "scientific_identity_unchanged": true
+    }
+  ],
+  "storage_bindings_sha256": "6d6b6778701aecdfaed4dac74bf43d49dc00b3af901b5cff52640cd609a6fb27",
+  "native010_source_unchanged": true
+}

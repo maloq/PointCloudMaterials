@@ -1,0 +1,1491 @@
+{
+  "updated_at": "2026-10-24T05:04:33.757854+00:00",
+  "targets": [
+    {
+      "id": "ni-birth-relaxed-windows-20261008",
+      "source": "/store/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-birth-relaxed-windows-20261008",
+          "source": "/store/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008",
+          "relative": "simulations/ni-birth-relaxed-windows-20261008",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-birth-relaxed-windows-20261008.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-birth-relaxed-windows-20261008.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-birth-relaxed-windows-20261008.json",
+          "inventory": {
+            "files": 92006,
+            "apparent_bytes": 3914913012,
+            "allocated_bytes": 11316396032,
+            "file_extensions": {
+              ".json": 32859,
+              ".lammps": 13145,
+              ".log": 6573,
+              ".npy": 39426,
+              ".data": 2,
+              ".dump": 1
+            },
+            "producer_state_record_counts": {
+              "relaxed": 6572
+            },
+            "metadata_records": 19714,
+            "binary_trajectory_records": 6571,
+            "available_complete_binary_records": 6571,
+            "stored_frames": 6571,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T01:21:28.582986+00:00",
+        "packed": {
+          "files": 92006,
+          "source_bytes": 3914913012,
+          "archive_bytes": 1368358671,
+          "archive_sha256": "38e3af28674e4ee7239826ea53e011bdc2fca3c4e10e81965945ea25c1e896f9",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-birth-relaxed-windows-20261008.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T01:43:02.342360+00:00",
+          "files": 92006,
+          "bytes": 3914913012,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          705366,
+          33188,
+          1368358671,
+          1792805834292641532,
+          1792805834296641560,
+          1
+        ],
+        "prepared_at": "2026-10-24T01:43:03.281389+00:00",
+        "source_redirected_at": "2026-10-24T01:44:43.809208+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-birth-relaxed-windows-20261008.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:07:22.907542+00:00",
+          "files": 92006,
+          "bytes": 3914913012,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008",
+          "target": "/work/PERSO/vmorozov/simulations/ni-birth-relaxed-windows-20261008"
+        }
+      }
+    },
+    {
+      "id": "ni-births-010-20261007",
+      "source": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-births-010-20261007",
+          "source": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007",
+          "relative": "simulations/ni-births-010-20261007",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-births-010-20261007.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-010-20261007.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-births-010-20261007.json",
+          "inventory": {
+            "files": 13801,
+            "apparent_bytes": 50272513060,
+            "allocated_bytes": 68624998400,
+            "file_extensions": {
+              ".json": 2327,
+              ".in": 24,
+              ".log": 1145,
+              ".csv": 24,
+              ".restart": 2434,
+              ".npy": 7847
+            },
+            "producer_state_record_counts": {
+              "complete": 24
+            },
+            "metadata_records": 2266,
+            "binary_trajectory_records": 1121,
+            "available_complete_binary_records": 1121,
+            "stored_frames": 111432,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:50:22.659601+00:00",
+        "packed": {
+          "files": 13801,
+          "source_bytes": 50272513060,
+          "archive_bytes": 41845391950,
+          "archive_sha256": "feb6c4ca1aa9ae4c39a1eade565bc3748c422b43fc589215d89072b189063ff3",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-010-20261007.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T03:33:31.318614+00:00",
+          "files": 13801,
+          "bytes": 50272513060,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724445,
+          33188,
+          41845391950,
+          1792811944963057317,
+          1792811944972057391,
+          1
+        ],
+        "prepared_at": "2026-10-24T03:33:31.457992+00:00",
+        "source_redirected_at": "2026-10-24T03:33:41.216470+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-births-010-20261007.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T03:36:55.478357+00:00",
+          "files": 13801,
+          "bytes": 50272513060,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007",
+          "target": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007"
+        }
+      }
+    },
+    {
+      "id": "ni-births-010-20261007-extension01",
+      "source": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-births-010-20261007-extension01",
+          "source": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01",
+          "relative": "simulations/ni-births-010-20261007-extension01",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-births-010-20261007-extension01.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-010-20261007-extension01.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-births-010-20261007-extension01.json",
+          "inventory": {
+            "files": 1400,
+            "apparent_bytes": 24310966605,
+            "allocated_bytes": 32661774336,
+            "file_extensions": {
+              ".json": 85,
+              ".in": 12,
+              ".log": 12,
+              ".csv": 24,
+              ".restart": 1183,
+              ".npy": 84
+            },
+            "producer_state_record_counts": {
+              "complete": 24
+            },
+            "metadata_records": 48,
+            "binary_trajectory_records": 12,
+            "available_complete_binary_records": 12,
+            "stored_frames": 54362,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T03:47:27.011100+00:00",
+        "packed": {
+          "files": 1400,
+          "source_bytes": 24310966605,
+          "archive_bytes": 20387765858,
+          "archive_sha256": "f596ada926dbe3064e0f9fe899597b137d3150b319fe920a0177e6540f69ba0c",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-010-20261007-extension01.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T04:05:48.457779+00:00",
+          "files": 1400,
+          "bytes": 24310966605,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          707416,
+          33188,
+          20387765858,
+          1792814371729947962,
+          1792814371738948038,
+          1
+        ],
+        "prepared_at": "2026-10-24T04:05:48.470334+00:00",
+        "source_redirected_at": "2026-10-24T04:06:06.875271+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-births-010-20261007-extension01.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T04:06:25.813440+00:00",
+          "files": 1400,
+          "bytes": 24310966605,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01",
+          "target": "/work/PERSO/vmorozov/simulations/ni-births-010-20261007-extension01"
+        }
+      }
+    },
+    {
+      "id": "ni-births-lowT-010-20261008",
+      "source": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-births-lowT-010-20261008",
+          "source": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008",
+          "relative": "simulations/ni-births-lowT-010-20261008",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-births-lowT-010-20261008.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-lowT-010-20261008.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-births-lowT-010-20261008.json",
+          "inventory": {
+            "files": 3306,
+            "apparent_bytes": 41010932494,
+            "allocated_bytes": 55188283392,
+            "file_extensions": {
+              ".json": 395,
+              ".in": 37,
+              ".log": 37,
+              ".csv": 74,
+              ".restart": 2075,
+              ".npy": 686,
+              ".lock": 2
+            },
+            "producer_state_record_counts": {
+              "complete": 72,
+              "running": 1
+            },
+            "metadata_records": 271,
+            "binary_trajectory_records": 98,
+            "available_complete_binary_records": 98,
+            "stored_frames": 90837,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T04:31:16.359357+00:00",
+        "packed": {
+          "files": 3306,
+          "source_bytes": 41010932494,
+          "archive_bytes": 34275820765,
+          "archive_sha256": "51cfc474ace6069670698b1101f6047d6644f5163ef83d0e5888224a73174864",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-lowT-010-20261008.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T05:02:07.198491+00:00",
+          "files": 3306,
+          "bytes": 41010932494,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724144,
+          33188,
+          34275820765,
+          1792817498757596395,
+          1792817498771596507,
+          1
+        ],
+        "prepared_at": "2026-10-24T05:02:07.219112+00:00",
+        "source_redirected_at": "2026-10-24T05:02:29.485432+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-births-lowT-010-20261008.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T05:03:14.378775+00:00",
+          "files": 3306,
+          "bytes": 41010932494,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008",
+          "target": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261008"
+        }
+      }
+    },
+    {
+      "id": "ni-births-lowT-010-20261012",
+      "source": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-births-lowT-010-20261012",
+          "source": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012",
+          "relative": "simulations/ni-births-lowT-010-20261012",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-births-lowT-010-20261012.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-lowT-010-20261012.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-births-lowT-010-20261012.json",
+          "inventory": {
+            "files": 2268,
+            "apparent_bytes": 33412806004,
+            "allocated_bytes": 44921749504,
+            "file_extensions": {
+              ".json": 211,
+              ".in": 30,
+              ".log": 30,
+              ".csv": 60,
+              ".restart": 1727,
+              ".npy": 210
+            },
+            "producer_state_record_counts": {
+              "complete": 60
+            },
+            "metadata_records": 120,
+            "binary_trajectory_records": 30,
+            "available_complete_binary_records": 30,
+            "stored_frames": 73780,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T00:54:08.466930+00:00",
+        "packed": {
+          "files": 2268,
+          "source_bytes": 33412806004,
+          "archive_bytes": 27905628509,
+          "archive_sha256": "17a315e071a59c7f47412731a558c95f2b3fe647f883ca3ef8a7eff7d8163b11",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-births-lowT-010-20261012.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T01:19:48.205118+00:00",
+          "files": 2268,
+          "bytes": 33412806004,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724287,
+          33188,
+          27905628509,
+          1792804244526578833,
+          1792804244536578902,
+          1
+        ],
+        "prepared_at": "2026-10-24T01:19:48.221350+00:00",
+        "source_redirected_at": "2026-10-24T01:20:23.378655+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-births-lowT-010-20261012.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T01:20:54.662184+00:00",
+          "files": 2268,
+          "bytes": 33412806004,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012",
+          "target": "/work/PERSO/vmorozov/simulations/ni-births-lowT-010-20261012"
+        }
+      }
+    },
+    {
+      "id": "ni-dense-path-response-20261011",
+      "source": "/store/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-dense-path-response-20261011",
+          "source": "/store/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1",
+          "relative": "simulations/ni-dense-path-response-20261011-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-dense-path-response-20261011-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-dense-path-response-20261011.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-dense-path-response-20261011.json",
+          "inventory": {
+            "files": 600,
+            "apparent_bytes": 142674381,
+            "allocated_bytes": 235929600,
+            "file_extensions": {
+              ".json": 300,
+              ".pt": 300
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 300,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:14:02.792688+00:00",
+        "packed": {
+          "files": 600,
+          "source_bytes": 142674381,
+          "archive_bytes": 134539091,
+          "archive_sha256": "013de1df38022dead5437a0df3aa776f2c1cad09623bd11c8aa364a3c99e6195",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-dense-path-response-20261011.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:14:27.638613+00:00",
+          "files": 600,
+          "bytes": 142674381,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          726152,
+          33188,
+          134539091,
+          1792808063822431241,
+          1792808063834431329,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:14:27.644222+00:00",
+        "source_redirected_at": "2026-10-24T02:14:38.570911+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-dense-path-response-20261011-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:14:50.205008+00:00",
+          "files": 600,
+          "bytes": 142674381,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-dense-path-response-20261011-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-density-rates-response-20261013",
+      "source": "/store/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-density-rates-response-20261013",
+          "source": "/store/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1",
+          "relative": "simulations/ni-density-rates-20261013-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-density-rates-20261013-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-density-rates-response-20261013.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-density-rates-response-20261013.json",
+          "inventory": {
+            "files": 902,
+            "apparent_bytes": 214487192,
+            "allocated_bytes": 354680832,
+            "file_extensions": {
+              ".json": 451,
+              ".pt": 451
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 451,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:08:55.061670+00:00",
+        "packed": {
+          "files": 902,
+          "source_bytes": 214487192,
+          "archive_bytes": 202264340,
+          "archive_sha256": "ffd900fa9640c2c426a27f20f7ccdf5591eba2d6ea02e10486b82a1dd4f7a247",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-density-rates-response-20261013.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:09:34.000784+00:00",
+          "files": 902,
+          "bytes": 214487192,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          695664,
+          33188,
+          202264340,
+          1792807768488246327,
+          1792807768491246349,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:09:34.006322+00:00",
+        "source_redirected_at": "2026-10-24T02:10:01.000166+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-density-rates-20261013-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:10:18.455949+00:00",
+          "files": 902,
+          "bytes": 214487192,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-density-rates-20261013-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-latent-lifting-20261010",
+      "source": "/store/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-latent-lifting-20261010",
+          "source": "/store/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1",
+          "relative": "simulations/ni-latent-lifting-20261010-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-latent-lifting-20261010-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-latent-lifting-20261010.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-latent-lifting-20261010.json",
+          "inventory": {
+            "files": 98,
+            "apparent_bytes": 1114796,
+            "allocated_bytes": 6021120,
+            "file_extensions": {
+              ".json": 49,
+              ".pt": 49
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 49,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:17:41.002172+00:00",
+        "packed": {
+          "files": 98,
+          "source_bytes": 1114796,
+          "archive_bytes": 962729,
+          "archive_sha256": "47fefb205e2a5f943149313dc3591bf0fd992f61d9f421791945ed2a03de5d50",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-latent-lifting-20261010.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:17:43.219388+00:00",
+          "files": 98,
+          "bytes": 1114796,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          726920,
+          33188,
+          962729,
+          1792808262932899139,
+          1792808262934899153,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:17:43.220984+00:00",
+        "source_redirected_at": "2026-10-24T02:18:16.556002+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-latent-lifting-20261010-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:18:18.469399+00:00",
+          "files": 98,
+          "bytes": 1114796,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-latent-lifting-20261010-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-ordering-branches-20261019",
+      "source": "/store/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-ordering-branches-20261019",
+          "source": "/store/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1",
+          "relative": "simulations/ni-ordering-branches-20261019-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-ordering-branches-20261019-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-ordering-branches-20261019.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-ordering-branches-20261019.json",
+          "inventory": {
+            "files": 65,
+            "apparent_bytes": 8511905,
+            "allocated_bytes": 13246464,
+            "file_extensions": {
+              ".json": 61,
+              ".pt": 1,
+              ".restart": 3
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 0,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:16:29.193271+00:00",
+        "packed": {
+          "files": 412,
+          "source_bytes": 8797220,
+          "archive_bytes": 3839202,
+          "archive_sha256": "d1815e8c7a056e1dd0b4c63adadcf70eaf8342fc45e5096ad0006e55fc67c927",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-ordering-branches-20261019.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:16:32.405261+00:00",
+          "files": 412,
+          "bytes": 8797220,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724288,
+          33188,
+          3839202,
+          1792808190985369183,
+          1792808190987369197,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:16:32.409332+00:00",
+        "source_redirected_at": "2026-10-24T02:17:04.974106+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-ordering-branches-20261019-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:17:15.471080+00:00",
+          "files": 412,
+          "bytes": 8797220,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-ordering-branches-20261019-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-phase-nve-20261013",
+      "source": "/store/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-phase-nve-20261013",
+          "source": "/store/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2",
+          "relative": "simulations/ni-phase-nve-20261013-v2",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-phase-nve-20261013-v2.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-phase-nve-20261013.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-phase-nve-20261013.json",
+          "inventory": {
+            "files": 1890,
+            "apparent_bytes": 180408789,
+            "allocated_bytes": 392232960,
+            "file_extensions": {
+              ".json": 630,
+              ".pt": 630,
+              ".lock": 630
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 630,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:10:36.618480+00:00",
+        "packed": {
+          "files": 1890,
+          "source_bytes": 180408789,
+          "archive_bytes": 168138662,
+          "archive_sha256": "b1e411a71e2bc844d70ba3618fdee18b81d1d99c6828c00bf3635d344f7f9588",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-phase-nve-20261013.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:11:22.534827+00:00",
+          "files": 1890,
+          "bytes": 180408789,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          718816,
+          33188,
+          168138662,
+          1792807875480038950,
+          1792807875483038972,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:11:22.543757+00:00",
+        "source_redirected_at": "2026-10-24T02:11:42.792414+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-phase-nve-20261013-v2.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:12:15.210112+00:00",
+          "files": 1890,
+          "bytes": 180408789,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2",
+          "target": "/work/PERSO/vmorozov/simulations/ni-phase-nve-20261013-v2"
+        }
+      }
+    },
+    {
+      "id": "ni-quench-repeatability-20261009",
+      "source": "/store/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-quench-repeatability-20261009",
+          "source": "/store/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1",
+          "relative": "simulations/ni-quench-repeatability-20261009-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-quench-repeatability-20261009-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-quench-repeatability-20261009.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-quench-repeatability-20261009.json",
+          "inventory": {
+            "files": 1513,
+            "apparent_bytes": 121822811,
+            "allocated_bytes": 252264448,
+            "file_extensions": {
+              ".json": 623,
+              ".lammps": 178,
+              ".npz": 178,
+              ".npy": 534
+            },
+            "producer_state_record_counts": {
+              "relaxed": 89
+            },
+            "metadata_records": 445,
+            "binary_trajectory_records": 89,
+            "available_complete_binary_records": 89,
+            "stored_frames": 89,
+            "binary_records_in_duplicate_groups": 22
+          }
+        },
+        "started_at": "2026-10-24T02:15:17.491833+00:00",
+        "packed": {
+          "files": 1513,
+          "source_bytes": 121822811,
+          "archive_bytes": 84557712,
+          "archive_sha256": "571951f19167d1c4698d101d7685d777f0ef495410f5a0c78915815733d4a0d4",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-quench-repeatability-20261009.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:15:34.915944+00:00",
+          "files": 1513,
+          "bytes": 121822811,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          726695,
+          33188,
+          84557712,
+          1792808129831918326,
+          1792808129835918356,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:15:34.925181+00:00",
+        "source_redirected_at": "2026-10-24T02:15:53.399208+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-quench-repeatability-20261009-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:16:16.335404+00:00",
+          "files": 1513,
+          "bytes": 121822811,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-quench-repeatability-20261009-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-relaxation-speed-20261011",
+      "source": "/store/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-relaxation-speed-20261011",
+          "source": "/store/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1",
+          "relative": "simulations/ni-relaxation-speed-20261011-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-relaxation-speed-20261011-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-relaxation-speed-20261011.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-relaxation-speed-20261011.json",
+          "inventory": {
+            "files": 825,
+            "apparent_bytes": 378103392,
+            "allocated_bytes": 545873920,
+            "file_extensions": {
+              ".json": 294,
+              ".lammps": 168,
+              ".data": 84,
+              ".npz": 186,
+              ".dump": 84,
+              ".log": 9
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 0,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:07:43.583157+00:00",
+        "packed": {
+          "files": 825,
+          "source_bytes": 378103392,
+          "archive_bytes": 203786438,
+          "archive_sha256": "cc3bd230286125e618e7e286ac8f984820d7504bc13d0c8be3fea658e80242d9",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-relaxation-speed-20261011.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:08:02.173259+00:00",
+          "files": 825,
+          "bytes": 378103392,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724634,
+          33188,
+          203786438,
+          1792807675110553522,
+          1792807675114553551,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:08:02.177804+00:00",
+        "source_redirected_at": "2026-10-24T02:08:19.327665+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-relaxation-speed-20261011-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:08:31.546122+00:00",
+          "files": 825,
+          "bytes": 378103392,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-relaxation-speed-20261011-v1"
+        }
+      }
+    },
+    {
+      "id": "ni-relaxation-tolerance005-20261011",
+      "source": "/store/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1",
+      "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1",
+      "state": "on_work",
+      "receipt": {
+        "target": {
+          "id": "ni-relaxation-tolerance005-20261011",
+          "source": "/store/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1",
+          "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1",
+          "relative": "simulations/ni-relaxation-tolerance005-20261011-v1",
+          "archive": "/scratch/PERSO/vmorozov/ni-relocation-20261024/archives/ni-relaxation-tolerance005-20261011-v1.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-relaxation-tolerance005-20261011.json",
+          "receipt": "/work/PERSO/vmorozov/ni-relocation-20261024/receipts/ni-relaxation-tolerance005-20261011.json",
+          "inventory": {
+            "files": 345,
+            "apparent_bytes": 166718362,
+            "allocated_bytes": 240246784,
+            "file_extensions": {
+              ".json": 117,
+              ".lammps": 76,
+              ".data": 38,
+              ".npz": 76,
+              ".dump": 38
+            },
+            "producer_state_record_counts": {},
+            "metadata_records": 0,
+            "binary_trajectory_records": 0,
+            "available_complete_binary_records": 0,
+            "stored_frames": 0,
+            "binary_records_in_duplicate_groups": 0
+          }
+        },
+        "started_at": "2026-10-24T02:12:48.255383+00:00",
+        "packed": {
+          "files": 345,
+          "source_bytes": 166718362,
+          "archive_bytes": 88491615,
+          "archive_sha256": "4b711260ac173a071f45266ab8fa143d876663c3f8f2becb692cb0b3e417d795",
+          "manifest": "/work/PERSO/vmorozov/ni-relocation-20261024/manifests/ni-relaxation-tolerance005-20261011.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T02:12:57.756299+00:00",
+          "files": 345,
+          "bytes": 166718362,
+          "destination": "/work/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          113,
+          724143,
+          33188,
+          88491615,
+          1792807974255769603,
+          1792807974262769654,
+          1
+        ],
+        "prepared_at": "2026-10-24T02:12:57.758861+00:00",
+        "source_redirected_at": "2026-10-24T02:13:23.847969+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/simulations/.ni-relaxation-tolerance005-20261011-v1.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T02:13:29.055670+00:00",
+          "files": 345,
+          "bytes": 166718362,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1",
+          "target": "/work/PERSO/vmorozov/simulations/ni-relaxation-tolerance005-20261011-v1"
+        }
+      }
+    }
+  ],
+  "exchanges": [
+    {
+      "id": "al_meam_1m_450K_400ps_with_melt_20260913T205405Z",
+      "state": "archived_and_work_freed",
+      "receipt": {
+        "target": {
+          "id": "al_meam_1m_450K_400ps_with_melt_20260913T205405Z",
+          "source": "/store/PERSO/vmorozov/simulations/al_meam_1m_450K_400ps_with_melt_20260913T205405Z",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_1m_450K_400ps_with_melt_20260913T205405Z.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_1m_450K_400ps_with_melt_20260913T205405Z.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_1m_450K_400ps_with_melt_20260913T205405Z.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_1m_450K_400ps_with_melt_20260913T205405Z",
+          "inventory": {
+            "files": 1271,
+            "apparent_bytes": 54324178659,
+            "allocated_bytes": 72696733696,
+            "file_extensions": {
+              ".json": 425,
+              ".bin": 114,
+              ".lammps": 105,
+              ".dat": 1,
+              ".log": 2,
+              ".npy": 624
+            },
+            "producer_state_record_counts": {
+              "dynamics_complete": 2,
+              "complete": 2
+            },
+            "metadata_records": 214,
+            "binary_trajectory_records": 104,
+            "available_complete_binary_records": 104,
+            "stored_frames": 7104,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "complete",
+          "source_root_device": 49,
+          "catalogue_cadences": []
+        },
+        "started_at": "2026-10-23T18:19:00.663210+00:00",
+        "packed": {
+          "files": 1278,
+          "source_bytes": 54325756602,
+          "archive_bytes": 41738588150,
+          "archive_sha256": "b0aee3e700bcba5b59440ae3e6ffb340644e3710b59247269bcae81a1ab63196",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_1m_450K_400ps_with_melt_20260913T205405Z.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T19:01:16.876010+00:00",
+          "files": 1278,
+          "bytes": 54325756602,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_1m_450K_400ps_with_melt_20260913T205405Z"
+        },
+        "stage_signature": [
+          103,
+          349754,
+          33188,
+          41738588150,
+          1792781160470229648,
+          1792781160501231595,
+          1
+        ],
+        "prepared_at": "2026-10-23T19:01:16.899560+00:00",
+        "retired": {
+          "retired_at": "2026-10-23T19:01:31.655173+00:00",
+          "files": 1278,
+          "bytes": 54325756602
+        },
+        "published": {
+          "published_at": "2026-10-23T19:43:47.586236+00:00",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_1m_450K_400ps_with_melt_20260913T205405Z.tar.zst",
+          "sha256": "b0aee3e700bcba5b59440ae3e6ffb340644e3710b59247269bcae81a1ab63196",
+          "bytes": 41738588150
+        },
+        "recovery_cleaned_at": "2026-10-23T19:44:09.908288+00:00",
+        "published_signature": [
+          49,
+          5876045178,
+          33188,
+          41738588150,
+          1792783383248598000,
+          1792784627583092000,
+          1
+        ],
+        "published_reverified_at": "2026-10-24T02:39:36.727853+00:00",
+        "stage_removed_at": "2026-10-24T02:39:59.846978+00:00",
+        "stage_removed_reason": "Verified published archive on STORE; WORK space assigned to Ni."
+      }
+    },
+    {
+      "id": "al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831",
+      "state": "archived_and_work_freed",
+      "receipt": {
+        "target": {
+          "id": "al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831",
+          "source": "/work/PERSO/vmorozov/simulations/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831",
+          "inventory": {
+            "files": 730,
+            "apparent_bytes": 11383548378,
+            "allocated_bytes": 11218233856,
+            "file_extensions": {
+              ".json": 204,
+              ".lock": 2,
+              ".yaml": 1,
+              ".log": 81,
+              ".bin": 40,
+              ".lammps": 80,
+              ".npy": 280,
+              ".data": 40,
+              ".meam": 2
+            },
+            "producer_state_record_counts": {
+              "complete": 40
+            },
+            "metadata_records": 202,
+            "binary_trajectory_records": 40,
+            "available_complete_binary_records": 40,
+            "stored_frames": 6440,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "complete",
+          "source_root_device": 103,
+          "catalogue_cadences": [
+            [
+              0.3,
+              40
+            ]
+          ]
+        },
+        "started_at": "2026-10-23T19:55:51.172138+00:00",
+        "packed": {
+          "files": 730,
+          "source_bytes": 11383548378,
+          "archive_bytes": 10054756883,
+          "archive_sha256": "fbf8d7d09cac4ea7758c3b73bd72d5ee70ccb3ced19cb875e211c6398f2dfba3",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T20:04:06.766784+00:00",
+          "files": 730,
+          "bytes": 11383548378,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831"
+        },
+        "stage_signature": [
+          103,
+          350001,
+          33188,
+          10054756883,
+          1792785651115259704,
+          1792785651195264728,
+          1
+        ],
+        "prepared_at": "2026-10-23T20:04:06.771296+00:00",
+        "published": {
+          "published_at": "2026-10-24T02:50:07.821107+00:00",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_1shot_local_20260831.tar.zst",
+          "sha256": "fbf8d7d09cac4ea7758c3b73bd72d5ee70ccb3ced19cb875e211c6398f2dfba3",
+          "bytes": 10054756883
+        },
+        "published_signature": [
+          49,
+          5871345194,
+          33188,
+          10054756883,
+          1792809907642821000,
+          1792810207810453000,
+          1
+        ],
+        "retired": {
+          "retired_at": "2026-10-24T02:50:16.822761+00:00",
+          "files": 730,
+          "bytes": 11383548378
+        },
+        "stage_removed_at": "2026-10-24T02:50:17.660881+00:00",
+        "stage_removed_reason": "Verified published archive on STORE; WORK space assigned to Ni."
+      }
+    },
+    {
+      "id": "al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901",
+      "state": "archived_and_work_freed",
+      "receipt": {
+        "target": {
+          "id": "al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901",
+          "source": "/work/PERSO/vmorozov/simulations/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901",
+          "inventory": {
+            "files": 730,
+            "apparent_bytes": 11383546235,
+            "allocated_bytes": 11218233856,
+            "file_extensions": {
+              ".json": 204,
+              ".lock": 2,
+              ".yaml": 1,
+              ".log": 81,
+              ".bin": 40,
+              ".lammps": 80,
+              ".npy": 280,
+              ".data": 40,
+              ".meam": 2
+            },
+            "producer_state_record_counts": {
+              "complete": 40
+            },
+            "metadata_records": 202,
+            "binary_trajectory_records": 40,
+            "available_complete_binary_records": 40,
+            "stored_frames": 6440,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "complete",
+          "source_root_device": 103,
+          "catalogue_cadences": [
+            [
+              0.3,
+              40
+            ]
+          ]
+        },
+        "started_at": "2026-10-23T20:21:32.013723+00:00",
+        "packed": {
+          "files": 730,
+          "source_bytes": 11383546235,
+          "archive_bytes": 10054768380,
+          "archive_sha256": "711da1617684084260ab50d3d5dbd663b97a566ef3a1b66e4b4f398818fe0a6a",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T20:29:44.225361+00:00",
+          "files": 730,
+          "bytes": 11383546235,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901"
+        },
+        "stage_signature": [
+          103,
+          349337,
+          33188,
+          10054768380,
+          1792787191054948990,
+          1792787191142954515,
+          1
+        ],
+        "prepared_at": "2026-10-23T20:29:44.229721+00:00",
+        "published": {
+          "published_at": "2026-10-24T03:47:14.289887+00:00",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_40branches_local_20260901.tar.zst",
+          "sha256": "711da1617684084260ab50d3d5dbd663b97a566ef3a1b66e4b4f398818fe0a6a",
+          "bytes": 10054768380
+        },
+        "published_signature": [
+          49,
+          5871345195,
+          33188,
+          10054768380,
+          1792813334231166000,
+          1792813634287308000,
+          1
+        ],
+        "retired": {
+          "retired_at": "2026-10-24T03:47:21.003097+00:00",
+          "files": 730,
+          "bytes": 11383546235
+        },
+        "stage_removed_at": "2026-10-24T03:47:21.772799+00:00",
+        "stage_removed_reason": "Verified published archive on STORE; WORK space assigned to Ni."
+      }
+    },
+    {
+      "id": "al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904",
+      "state": "archived_and_work_freed",
+      "receipt": {
+        "target": {
+          "id": "al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904",
+          "source": "/work/PERSO/vmorozov/simulations/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904",
+          "inventory": {
+            "files": 3622,
+            "apparent_bytes": 15141011834,
+            "allocated_bytes": 14723868160,
+            "file_extensions": {
+              ".json": 851,
+              ".sha256": 1,
+              ".bin": 160,
+              ".npz": 160,
+              ".lammps": 320,
+              ".log": 320,
+              ".npy": 1120,
+              ".data": 40,
+              ".meam": 2,
+              ".err": 321,
+              ".out": 321,
+              ".sbatch": 5,
+              ".jsonl": 1
+            },
+            "producer_state_record_counts": {
+              "complete": 160
+            },
+            "metadata_records": 682,
+            "binary_trajectory_records": 160,
+            "available_complete_binary_records": 160,
+            "stored_frames": 8160,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "complete",
+          "source_root_device": 103,
+          "catalogue_cadences": [
+            [
+              0.3,
+              160
+            ]
+          ]
+        },
+        "started_at": "2026-10-23T19:44:12.920437+00:00",
+        "packed": {
+          "files": 3622,
+          "source_bytes": 15141011834,
+          "archive_bytes": 13110268580,
+          "archive_sha256": "c71f69f5399ad485e9bd5d13863351422f2c4622709ed25d7be950e959df47ab",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T19:55:05.594547+00:00",
+          "files": 3622,
+          "bytes": 15141011834,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904"
+        },
+        "stage_signature": [
+          103,
+          344529,
+          33188,
+          13110268580,
+          1792785048742434645,
+          1792785048839440738,
+          1
+        ],
+        "prepared_at": "2026-10-23T19:55:05.604067+00:00",
+        "published": {
+          "published_at": "2026-10-24T04:19:45.872635+00:00",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_15ps_4shot_topup_to16_20260904.tar.zst",
+          "sha256": "c71f69f5399ad485e9bd5d13863351422f2c4622709ed25d7be950e959df47ab",
+          "bytes": 13110268580
+        },
+        "published_signature": [
+          49,
+          5876110521,
+          33188,
+          13110268580,
+          1792815194690671000,
+          1792815585844159000,
+          1
+        ],
+        "retired": {
+          "retired_at": "2026-10-24T04:19:56.191027+00:00",
+          "files": 3622,
+          "bytes": 15141011834
+        },
+        "stage_removed_at": "2026-10-24T04:19:56.856335+00:00",
+        "stage_removed_reason": "Verified published archive on STORE; WORK space assigned to Ni."
+      }
+    },
+    {
+      "id": "al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903",
+      "state": "archived_and_work_freed",
+      "receipt": {
+        "target": {
+          "id": "al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903",
+          "source": "/work/PERSO/vmorozov/simulations/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903",
+          "inventory": {
+            "files": 1052,
+            "apparent_bytes": 11384941149,
+            "allocated_bytes": 11221080576,
+            "file_extensions": {
+              ".json": 363,
+              ".lock": 1,
+              ".sha256": 1,
+              ".bin": 40,
+              ".npz": 40,
+              ".lammps": 200,
+              ".log": 82,
+              ".npy": 280,
+              ".data": 40,
+              ".meam": 2,
+              ".sbatch": 3
+            },
+            "producer_state_record_counts": {
+              "complete": 40
+            },
+            "metadata_records": 322,
+            "binary_trajectory_records": 40,
+            "available_complete_binary_records": 40,
+            "stored_frames": 6440,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "partially_complete",
+          "source_root_device": 103,
+          "catalogue_cadences": [
+            [
+              0.3,
+              40
+            ]
+          ]
+        },
+        "started_at": "2026-10-23T20:30:06.766144+00:00",
+        "packed": {
+          "files": 1052,
+          "source_bytes": 11384941149,
+          "archive_bytes": 10055240540,
+          "archive_sha256": "58d2a671c506eaf790dff0e17fb1c53b7e8d92dfc419e806bb378c92113d3465",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T20:38:19.695808+00:00",
+          "files": 1052,
+          "bytes": 11384941149,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903"
+        },
+        "stage_signature": [
+          103,
+          349779,
+          33188,
+          10055240540,
+          1792787705572236842,
+          1792787705711245565,
+          1
+        ],
+        "prepared_at": "2026-10-23T20:38:19.700232+00:00",
+        "published": {
+          "published_at": "2026-10-24T04:30:31.927384+00:00",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_4shot_topup_to16_20260903.tar.zst",
+          "sha256": "58d2a671c506eaf790dff0e17fb1c53b7e8d92dfc419e806bb378c92113d3465",
+          "bytes": 10055240540
+        },
+        "published_signature": [
+          49,
+          5876045554,
+          33188,
+          10055240540,
+          1792815931834023000,
+          1792816231919964000,
+          1
+        ],
+        "retired": {
+          "retired_at": "2026-10-24T04:30:40.611734+00:00",
+          "files": 1052,
+          "bytes": 11384941149
+        },
+        "stage_removed_at": "2026-10-24T04:30:41.466380+00:00",
+        "stage_removed_reason": "Verified published archive on STORE; WORK space assigned to Ni."
+      }
+    },
+    {
+      "id": "al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831",
+      "state": "pending",
+      "receipt": {
+        "target": {
+          "id": "al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831",
+          "source": "/work/PERSO/vmorozov/simulations/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831",
+          "archive": "/store/PERSO/vmorozov/archives/20261023/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831.tar.zst",
+          "stage": "/work/PERSO/vmorozov/storage-repack-20261023/archives/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831.tar.zst",
+          "receipt": "/work/PERSO/vmorozov/storage-repack-20261023/receipts/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831.json",
+          "recovery": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831",
+          "inventory": {
+            "files": 1371,
+            "apparent_bytes": 22533593210,
+            "allocated_bytes": 22290891264,
+            "file_extensions": {
+              ".json": 364,
+              ".lock": 3,
+              ".yaml": 1,
+              ".log": 161,
+              ".bin": 80,
+              ".lammps": 160,
+              ".npy": 560,
+              ".data": 40,
+              ".meam": 2
+            },
+            "producer_state_record_counts": {
+              "complete": 80
+            },
+            "metadata_records": 362,
+            "binary_trajectory_records": 80,
+            "available_complete_binary_records": 80,
+            "stored_frames": 12880,
+            "binary_records_in_duplicate_groups": 0
+          },
+          "producer_state": "complete",
+          "source_root_device": 103,
+          "catalogue_cadences": [
+            [
+              0.3,
+              80
+            ]
+          ]
+        },
+        "started_at": "2026-10-23T20:04:25.370491+00:00",
+        "packed": {
+          "files": 1371,
+          "source_bytes": 22533593210,
+          "archive_bytes": 20029913861,
+          "archive_sha256": "f21f4498340152a39972e00c10234fe78b2b2a0e9f399ba146155258344c9a68",
+          "manifest": "/work/PERSO/vmorozov/storage-repack-20261023/manifests/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T20:20:45.180707+00:00",
+          "files": 1371,
+          "bytes": 22533593210,
+          "destination": "/scratch/PERSO/vmorozov/storage-repack-20261023/al_meam_position_shooting_70304_400-500K_48ps_2shots_local_followup_20260831"
+        },
+        "stage_signature": [
+          103,
+          344544,
+          33188,
+          20029913861,
+          1792786452361567807,
+          1792786452407570695,
+          1
+        ],
+        "prepared_at": "2026-10-23T20:20:45.186679+00:00"
+      }
+    }
+  ],
+  "completed": 13,
+  "files": 119366,
+  "bytes": 154136258118,
+  "capacity": {
+    "epoch": 1792818273.768718,
+    "store_used": 969132869384,
+    "store_quota": 1099511627776,
+    "store_free": 130378758392,
+    "work_free": 43570429952,
+    "scratch_free": 125976969216
+  }
+}

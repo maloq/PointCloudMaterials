@@ -1,0 +1,37 @@
+output_dir: outputs/analysis
+checkpoint: null
+cache_latents: true
+batch_size: 256
+
+data:
+  trajectory_path: null
+  npz_path: null
+  num_points: 80
+  atoms_per_frame: 256
+  frame_stride: 1
+
+steps:
+  - latent_stats
+  - clustering
+  - probing
+  - projections
+
+latent_stats:
+  plot: true
+  max_distance_samples: 2000
+
+clustering:
+  method: kmeans
+  k_values: [4, 6, 8]
+  l2_normalize: false
+  standardize: false
+  per_cluster: 5
+
+probing:
+  cv: 5
+  alpha: 1.0
+  train_fraction: 0.8
+
+projections:
+  methods: [pca, tsne]
+  max_samples: 5000

@@ -1,0 +1,14 @@
+{
+  "family": "onset_horizons",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/onset_horizons.md": "0c58b71373e222c93ac7d18a1512438d82f1ec6b0ebe808698a01e2926ae654a",
+      "src/research/local_predictability/metrics.py": "edd8c2561c72cb7cb020005fb91e552344ee961cfcc318a60d2e285355cd7319",
+      "src/research/onset_horizons.py": "649ee60b66aa809331e28a6a7810fd913b868e0b33cf4df69c2aee0175ad400e",
+      "src/research/robust_onset/metrics.py": "3ef17fec4bf292e1921b51f4b8dbe1267c490790b17835b99c093673e29447ef"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

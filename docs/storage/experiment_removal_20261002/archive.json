@@ -1,0 +1,21 @@
+{
+  "operation": "move loose preserved results out of docs/ into one archive (user request, 2026-10-24)",
+  "archive": "/work/PERSO/vmorozov/archives/docs-storage-20261023/experiment_removal_20261002-results.tar.zst",
+  "archive_sha256": "860ed7f55f426f798a77b36d863fba53c2187abdcb1c57aea46375aeda6107f3",
+  "archive_bytes": 3521958611,
+  "manifest": "/work/PERSO/vmorozov/archives/docs-storage-20261023/experiment_removal_20261002-results.manifest.json",
+  "archive_layout": "payload/<path relative to former results/>; ARCHIVE-MANIFEST.json at root",
+  "files": 48774,
+  "apparent_bytes": 8118847885,
+  "allocated_kib_released": 4740556,
+  "verification": {
+    "verified_at": "2026-10-24T18:22:23.918265+00:00",
+    "method": "streamed every archive member through SHA-256; compared with the archive manifest, preserved.json and the loose tree",
+    "archive_files_matching_manifest": 48774,
+    "preserved_json_mismatches": 0,
+    "loose_files_matching_archive": 48774,
+    "missing_from_archive": 0
+  },
+  "storage_tier": "WORK; STORE was at its 1 TB hard quota (1096.3 of 1099.5 GB logical) and is not mounted on compute nodes",
+  "removed": "docs/storage/experiment_removal_20261002/results/ (git-ignored; never tracked)"
+}

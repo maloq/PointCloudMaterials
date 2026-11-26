@@ -1,0 +1,20 @@
+{
+  "family": "local_predictability_backbone_v2",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/local_predictability.md": "c3ce04f40dc69fc009e7cd13b783e0643533644116a41622fc5ecf35fb8032db",
+      "docs/metrics/local_predictability_backbone_v2.md": "ad66045229b89a69637cf1d32bfe52220ce2004469e3cd34991e438b379cd3f4",
+      "docs/metrics/local_predictability_native_onset.md": "0082513580d53f6d122d546f8d60340bb07e1c8f2416de0e6dd0cdd62b9654af",
+      "src/data/predictive_memory/targets.py": "c9c9ce7315c59691ee9eaefa956309d6caaf3481fc3353f913e3887b53918256",
+      "src/research/forecast_crystallization/local_metrics.py": "df8b85b182a7bd11fd15a2fcda620adab4460357e1e17f37e93e853b0520f490",
+      "src/research/local_predictability/backbone_data.py": "4dc6ece764eab073ae6f4c36ebbb8410dd934aa6b6f6ebdb9e7a306df6b4b70d",
+      "src/research/local_predictability/backbone_profile.py": "4ba2709d201bf8b000d019e9afad75089639e278b9a099bf8c10d72b4fc8c3d1",
+      "src/research/local_predictability/backbone_v2.py": "de6480d38881be1f2c6f4e949149eff21e6b667c8c5ed60f6d9945a31e24bdea",
+      "src/research/local_predictability/baselines.py": "208b8c61b82e1115affaf6d80bd091d79106a9867324a64ac41c138418c72432",
+      "src/research/local_predictability/metrics.py": "edd8c2561c72cb7cb020005fb91e552344ee961cfcc318a60d2e285355cd7319"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

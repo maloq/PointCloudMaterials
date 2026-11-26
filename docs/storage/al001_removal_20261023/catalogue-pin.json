@@ -1,0 +1,8 @@
+{
+  "dataset": "al-nuclei-birth-010",
+  "fingerprint": "6ff8df6aa1c87240f177e5b5c4416ce7b62dd31f6d367cabb1bc94de4437b1e3",
+  "cadence_ps": 0.1,
+  "manifest_sha256": "78ceb9b53180ca37aada4d2e64f12e6ac3adee534e30da2097770261c9932e90",
+  "database_sha256": "20cd5731ac355208a156e42b9da9f15a8924e597dc3512f12bfd02bb8677d2be",
+  "storage_bindings_sha256": "6d6b6778701aecdfaed4dac74bf43d49dc00b3af901b5cff52640cd609a6fb27"
+}

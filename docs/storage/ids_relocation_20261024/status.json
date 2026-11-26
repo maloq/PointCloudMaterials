@@ -1,0 +1,628 @@
+{
+  "updated_at": "2026-10-24T00:54:01.288213+00:00",
+  "targets": [
+    {
+      "id": "relaxed_encoder--pilot-20260920",
+      "relative": "relaxed_encoder/pilot-20260920",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "relaxed_encoder--pilot-20260920",
+          "relative": "relaxed_encoder/pilot-20260920",
+          "source": "/store/PERSO/vmorozov/relaxed_encoder/pilot-20260920",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/pilot-20260920",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/relaxed_encoder--pilot-20260920.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--pilot-20260920.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/relaxed_encoder--pilot-20260920.json",
+          "source_root_signature": [
+            49,
+            5844945447,
+            16877,
+            76,
+            1789943302588954000,
+            1789943302588954000,
+            5
+          ]
+        },
+        "started_at": "2026-10-23T23:51:24.274237+00:00",
+        "packed": {
+          "files": 333,
+          "source_bytes": 116216832,
+          "archive_bytes": 28765903,
+          "archive_sha256": "a4d700d9392efe1fdb8b46e53dceab839965198bb61d517cd78260666d0a8a58",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--pilot-20260920.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T23:51:33.774465+00:00",
+          "files": 333,
+          "bytes": 116216832,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/pilot-20260920"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          350263,
+          33188,
+          28765903,
+          1792799491763152026,
+          1792799491767152277,
+          1
+        ],
+        "prepared_at": "2026-10-23T23:51:33.777220+00:00",
+        "source_redirected_at": "2026-10-23T23:52:14.533178+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/relaxed_encoder/.pilot-20260920.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-23T23:52:19.447210+00:00",
+          "files": 333,
+          "bytes": 116216832,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/relaxed_encoder/pilot-20260920",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/pilot-20260920"
+        }
+      }
+    },
+    {
+      "id": "relaxed_encoder--expanded-20260921",
+      "relative": "relaxed_encoder/expanded-20260921",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "relaxed_encoder--expanded-20260921",
+          "relative": "relaxed_encoder/expanded-20260921",
+          "source": "/store/PERSO/vmorozov/relaxed_encoder/expanded-20260921",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/expanded-20260921",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/relaxed_encoder--expanded-20260921.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--expanded-20260921.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/relaxed_encoder--expanded-20260921.json",
+          "source_root_signature": [
+            49,
+            5850230414,
+            16877,
+            80,
+            1789992048044329000,
+            1789992048044329000,
+            5
+          ]
+        },
+        "started_at": "2026-10-23T23:53:10.163522+00:00",
+        "packed": {
+          "files": 13708,
+          "source_bytes": 1698454287,
+          "archive_bytes": 537873261,
+          "archive_sha256": "2a8d599ab3bce42553f3256ff25f79cd6e13339fb8801292b264e504dabbc7a3",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--expanded-20260921.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-23T23:56:59.810432+00:00",
+          "files": 13708,
+          "bytes": 1698454287,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/expanded-20260921"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          348063,
+          33188,
+          537873261,
+          1792799768664497167,
+          1792799768667497355,
+          1
+        ],
+        "prepared_at": "2026-10-23T23:56:59.883125+00:00",
+        "source_redirected_at": "2026-10-23T23:57:29.728781+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/relaxed_encoder/.expanded-20260921.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:00:49.153511+00:00",
+          "files": 13708,
+          "bytes": 1698454287,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/relaxed_encoder/expanded-20260921",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/expanded-20260921"
+        }
+      }
+    },
+    {
+      "id": "relaxed_encoder--large-test-20260921",
+      "relative": "relaxed_encoder/large-test-20260921",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "relaxed_encoder--large-test-20260921",
+          "relative": "relaxed_encoder/large-test-20260921",
+          "source": "/store/PERSO/vmorozov/relaxed_encoder/large-test-20260921",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/large-test-20260921",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/relaxed_encoder--large-test-20260921.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--large-test-20260921.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/relaxed_encoder--large-test-20260921.json",
+          "source_root_signature": [
+            49,
+            5845194161,
+            16877,
+            49,
+            1790013694644598000,
+            1790013694644598000,
+            4
+          ]
+        },
+        "started_at": "2026-10-24T00:01:36.395345+00:00",
+        "packed": {
+          "files": 19266,
+          "source_bytes": 2087162190,
+          "archive_bytes": 695144058,
+          "archive_sha256": "3c7ecacd6ffa6752935b6929c18c92aa615a4d96d3c26de3be3c33f3403f8a09",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_encoder--large-test-20260921.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:06:33.796015+00:00",
+          "files": 19266,
+          "bytes": 2087162190,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/large-test-20260921"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          349243,
+          33188,
+          695144058,
+          1792800324979365786,
+          1792800324990366476,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:06:33.957025+00:00",
+        "source_redirected_at": "2026-10-24T00:06:47.767238+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/relaxed_encoder/.large-test-20260921.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:11:27.046638+00:00",
+          "files": 19266,
+          "bytes": 2087162190,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/relaxed_encoder/large-test-20260921",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/relaxed_encoder/large-test-20260921"
+        }
+      }
+    },
+    {
+      "id": "relaxed_tda--al-expanded-20260917",
+      "relative": "relaxed_tda/al-expanded-20260917",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "relaxed_tda--al-expanded-20260917",
+          "relative": "relaxed_tda/al-expanded-20260917",
+          "source": "/store/PERSO/vmorozov/relaxed_tda/al-expanded-20260917",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_tda/al-expanded-20260917",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/relaxed_tda--al-expanded-20260917.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_tda--al-expanded-20260917.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/relaxed_tda--al-expanded-20260917.json",
+          "source_root_signature": [
+            49,
+            5826250257,
+            16877,
+            79,
+            1789682406400156000,
+            1789682406400156000,
+            5
+          ]
+        },
+        "started_at": "2026-10-24T00:11:40.765219+00:00",
+        "packed": {
+          "files": 11078,
+          "source_bytes": 1064469706,
+          "archive_bytes": 365990879,
+          "archive_sha256": "fef3c04e9a67c8898a12c7050b5ed13de071af5ecf07b982b2abda510ca403de",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/relaxed_tda--al-expanded-20260917.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:14:06.804683+00:00",
+          "files": 11078,
+          "bytes": 1064469706,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/relaxed_tda/al-expanded-20260917"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          349462,
+          33188,
+          365990879,
+          1792800815193091825,
+          1792800815199092201,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:14:06.863653+00:00",
+        "source_redirected_at": "2026-10-24T00:14:19.420482+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/relaxed_tda/.al-expanded-20260917.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:17:01.286748+00:00",
+          "files": 11078,
+          "bytes": 1064469706,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/relaxed_tda/al-expanded-20260917",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/relaxed_tda/al-expanded-20260917"
+        }
+      }
+    },
+    {
+      "id": "liquid-predictability--full-relaxation-20260928",
+      "relative": "liquid-predictability/full-relaxation-20260928",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "liquid-predictability--full-relaxation-20260928",
+          "relative": "liquid-predictability/full-relaxation-20260928",
+          "source": "/store/PERSO/vmorozov/liquid-predictability/full-relaxation-20260928",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/liquid-predictability/full-relaxation-20260928",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/liquid-predictability--full-relaxation-20260928.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/liquid-predictability--full-relaxation-20260928.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/liquid-predictability--full-relaxation-20260928.json",
+          "source_root_signature": [
+            49,
+            5854476934,
+            16877,
+            23,
+            1790620107107782000,
+            1790620107107782000,
+            3
+          ]
+        },
+        "started_at": "2026-10-24T00:17:22.113926+00:00",
+        "packed": {
+          "files": 24284,
+          "source_bytes": 2407153624,
+          "archive_bytes": 831083045,
+          "archive_sha256": "97b36fe7f4a789f1281bf97deeb668a2fa2493dd7d9c75a82a8226b1fae57609",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/liquid-predictability--full-relaxation-20260928.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:23:15.275820+00:00",
+          "files": 24284,
+          "bytes": 2407153624,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/liquid-predictability/full-relaxation-20260928"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          350506,
+          33188,
+          831083045,
+          1792801317895600271,
+          1792801317900600584,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:23:15.463133+00:00",
+        "source_redirected_at": "2026-10-24T00:23:36.007142+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/liquid-predictability/.full-relaxation-20260928.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:29:37.915858+00:00",
+          "files": 24284,
+          "bytes": 2407153624,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/liquid-predictability/full-relaxation-20260928",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/liquid-predictability/full-relaxation-20260928"
+        }
+      }
+    },
+    {
+      "id": "birth_prediction--relaxed-temporal-20261001",
+      "relative": "birth_prediction/relaxed-temporal-20261001",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "birth_prediction--relaxed-temporal-20261001",
+          "relative": "birth_prediction/relaxed-temporal-20261001",
+          "source": "/store/PERSO/vmorozov/birth_prediction/relaxed-temporal-20261001",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/relaxed-temporal-20261001",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/birth_prediction--relaxed-temporal-20261001.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/birth_prediction--relaxed-temporal-20261001.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/birth_prediction--relaxed-temporal-20261001.json",
+          "source_root_signature": [
+            49,
+            5851955193,
+            16877,
+            49,
+            1790889330446774000,
+            1790889330446774000,
+            4
+          ]
+        },
+        "started_at": "2026-10-24T00:30:03.316183+00:00",
+        "packed": {
+          "files": 14425,
+          "source_bytes": 1347512826,
+          "archive_bytes": 474744122,
+          "archive_sha256": "ae75cf7ce1372b839162dc5f687200fccf375b1eea295d11fd27dbf79cda9153",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/birth_prediction--relaxed-temporal-20261001.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:33:56.322208+00:00",
+          "files": 14425,
+          "bytes": 1347512826,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/relaxed-temporal-20261001"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          343271,
+          33188,
+          474744122,
+          1792801992997915843,
+          1792801993004916282,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:33:56.387646+00:00",
+        "source_redirected_at": "2026-10-24T00:34:13.361087+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/birth_prediction/.relaxed-temporal-20261001.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:37:46.716466+00:00",
+          "files": 14425,
+          "bytes": 1347512826,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/birth_prediction/relaxed-temporal-20261001",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/relaxed-temporal-20261001"
+        }
+      }
+    },
+    {
+      "id": "birth_prediction--appearance-transients-relaxed-20261002",
+      "relative": "birth_prediction/appearance-transients-relaxed-20261002",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "birth_prediction--appearance-transients-relaxed-20261002",
+          "relative": "birth_prediction/appearance-transients-relaxed-20261002",
+          "source": "/store/PERSO/vmorozov/birth_prediction/appearance-transients-relaxed-20261002",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/appearance-transients-relaxed-20261002",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/birth_prediction--appearance-transients-relaxed-20261002.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/birth_prediction--appearance-transients-relaxed-20261002.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/birth_prediction--appearance-transients-relaxed-20261002.json",
+          "source_root_signature": [
+            49,
+            5853645314,
+            16877,
+            49,
+            1790966871905568000,
+            1790966871905568000,
+            4
+          ]
+        },
+        "started_at": "2026-10-24T00:38:17.478228+00:00",
+        "packed": {
+          "files": 16917,
+          "source_bytes": 1583015667,
+          "archive_bytes": 560357551,
+          "archive_sha256": "4ce5c40c5c0979cb4f3b2ef3e4cf94dc1cb0dd18353dbac49636f6df6e635614",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/birth_prediction--appearance-transients-relaxed-20261002.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:42:42.124901+00:00",
+          "files": 16917,
+          "bytes": 1583015667,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/appearance-transients-relaxed-20261002"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          344146,
+          33188,
+          560357551,
+          1792802510676373539,
+          1792802510680373790,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:42:42.203142+00:00",
+        "source_redirected_at": "2026-10-24T00:42:58.085162+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/birth_prediction/.appearance-transients-relaxed-20261002.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:47:08.110629+00:00",
+          "files": 16917,
+          "bytes": 1583015667,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/birth_prediction/appearance-transients-relaxed-20261002",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/birth_prediction/appearance-transients-relaxed-20261002"
+        }
+      }
+    },
+    {
+      "id": "analysis--mace_local_motion",
+      "relative": "analysis/mace_local_motion",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "analysis--mace_local_motion",
+          "relative": "analysis/mace_local_motion",
+          "source": "/store/PERSO/vmorozov/analysis/mace_local_motion",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_local_motion",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/analysis--mace_local_motion.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/analysis--mace_local_motion.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/analysis--mace_local_motion.json",
+          "source_root_signature": [
+            49,
+            5845844995,
+            16877,
+            36,
+            1790946544911700000,
+            1790946544911700000,
+            3
+          ]
+        },
+        "started_at": "2026-10-24T00:47:31.588781+00:00",
+        "packed": {
+          "files": 294,
+          "source_bytes": 2807013390,
+          "archive_bytes": 2612641524,
+          "archive_sha256": "dc6c2737f687ba24823ce40999c54d9d7ce866a65482b70e1014028398368349",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/analysis--mace_local_motion.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:49:57.091007+00:00",
+          "files": 294,
+          "bytes": 2807013390,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_local_motion"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          343275,
+          33188,
+          2612641524,
+          1792802949909912057,
+          1792802949966915632,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:49:57.095563+00:00",
+        "source_redirected_at": "2026-10-24T00:50:07.277822+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/analysis/.mace_local_motion.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:50:12.152331+00:00",
+          "files": 294,
+          "bytes": 2807013390,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/analysis/mace_local_motion",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_local_motion"
+        }
+      }
+    },
+    {
+      "id": "analysis--mace_data_amount",
+      "relative": "analysis/mace_data_amount",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "analysis--mace_data_amount",
+          "relative": "analysis/mace_data_amount",
+          "source": "/store/PERSO/vmorozov/analysis/mace_data_amount",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_data_amount",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/analysis--mace_data_amount.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/analysis--mace_data_amount.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/analysis--mace_data_amount.json",
+          "source_root_signature": [
+            49,
+            5842334872,
+            16877,
+            46,
+            1789559421201587000,
+            1789559421201587000,
+            3
+          ]
+        },
+        "started_at": "2026-10-24T00:50:42.685054+00:00",
+        "packed": {
+          "files": 96,
+          "source_bytes": 1699836972,
+          "archive_bytes": 625091954,
+          "archive_sha256": "baab4144840ba628e881ea7d4450c6b43a3500cd863270af16e1428ece70c018",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/analysis--mace_data_amount.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:51:55.024599+00:00",
+          "files": 96,
+          "bytes": 1699836972,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_data_amount"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          350739,
+          33188,
+          625091954,
+          1792803094004948381,
+          1792803094015949071,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:51:55.026820+00:00",
+        "source_redirected_at": "2026-10-24T00:52:18.163737+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/analysis/.mace_data_amount.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:52:19.970436+00:00",
+          "files": 96,
+          "bytes": 1699836972,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/analysis/mace_data_amount",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/analysis/mace_data_amount"
+        }
+      }
+    },
+    {
+      "id": "hardware_benchmark--relaxation-cuda-20260921",
+      "relative": "hardware_benchmark/relaxation-cuda-20260921",
+      "state": "relocated_to_ids",
+      "receipt": {
+        "target": {
+          "id": "hardware_benchmark--relaxation-cuda-20260921",
+          "relative": "hardware_benchmark/relaxation-cuda-20260921",
+          "source": "/store/PERSO/vmorozov/hardware_benchmark/relaxation-cuda-20260921",
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/hardware_benchmark/relaxation-cuda-20260921",
+          "archive": "/work/PERSO/vmorozov/ids-relocation-20261024/archives/hardware_benchmark--relaxation-cuda-20260921.tar.zst",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/hardware_benchmark--relaxation-cuda-20260921.json",
+          "receipt": "/work/PERSO/vmorozov/ids-relocation-20261024/receipts/hardware_benchmark--relaxation-cuda-20260921.json",
+          "source_root_signature": [
+            49,
+            5844018831,
+            16877,
+            1077,
+            1789992278485331000,
+            1789992278485331000,
+            27
+          ]
+        },
+        "started_at": "2026-10-24T00:52:53.678845+00:00",
+        "packed": {
+          "files": 427,
+          "source_bytes": 323240113,
+          "archive_bytes": 114546835,
+          "archive_sha256": "ac6a5c0dd0cd9d05fd97cdf40676909def7de9fadd4318cf196a9a399b69af17",
+          "manifest": "/work/PERSO/vmorozov/ids-relocation-20261024/manifests/hardware_benchmark--relaxation-cuda-20260921.json"
+        },
+        "restored": {
+          "verified_at": "2026-10-24T00:53:10.680749+00:00",
+          "files": 427,
+          "bytes": 323240113,
+          "destination": "/home/ids/vmorozov/store-relocated-20261023/hardware_benchmark/relaxation-cuda-20260921"
+        },
+        "symlink_rewrites": [],
+        "archive_signature": [
+          103,
+          349815,
+          33188,
+          114546835,
+          1792803185875709600,
+          1792803185883710102,
+          1
+        ],
+        "prepared_at": "2026-10-24T00:53:10.684094+00:00",
+        "source_redirected_at": "2026-10-24T00:53:29.237528+00:00",
+        "retiring_path": "/store/PERSO/vmorozov/hardware_benchmark/.relaxation-cuda-20260921.relocating-20261024",
+        "retired": {
+          "retired_at": "2026-10-24T00:53:35.378554+00:00",
+          "files": 427,
+          "bytes": 323240113,
+          "original_tree_removed": true
+        },
+        "compatibility_link": {
+          "path": "/store/PERSO/vmorozov/hardware_benchmark/relaxation-cuda-20260921",
+          "target": "/home/ids/vmorozov/store-relocated-20261023/hardware_benchmark/relaxation-cuda-20260921"
+        }
+      }
+    }
+  ],
+  "completed": 10,
+  "files": 100828,
+  "bytes": 15134075607
+}

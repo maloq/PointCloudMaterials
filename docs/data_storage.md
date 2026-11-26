@@ -1,5 +1,16 @@
 # Data and result storage
 
+## Administrator guidance, October 23
+
+Do not run `du`, `find`, `ls -R`, or equivalent recursive scans over STORE.
+Use `myquota`; ask the administrator for per-directory breakdowns. STORE has
+a 1 TB hard quota and currently a failed disk, so avoid concurrent storage
+scans. Keep active datasets on WORK or SCRATCH and do not train from STORE.
+Pack each finished experiment/simulation set into one archive for STORE.
+This supersedes earlier recommendations to publish loose completed trees.
+The separately authorized Al 0.01 ps retirement preserves the four exact
+0.1 ps views first; see its [scope and receipts](storage/al001_removal_20261023/README.md).
+
 The user retired the original **150 native 0.75-ps Al trajectories** on October 7.
 Deleting their 1,050 production array files released **99.624 GiB** across WORK
 and STORE (94.524 GiB apparent file size). Prepared liquids, native melt checkpoints,
@@ -100,11 +111,15 @@ see [the recovery](simulations/al_main_half_stop_20261001/README.md#october-3-qu
 The user-authorized experiment cleanup on 2026-10-02 removed the 13 reviewed
 result folders, including the remaining STORE embedding-forecast collections.
 Saved 48,774 report/table/plot/provenance files under
-[the results archive](storage/experiment_removal_20261002/results/), with original
+[one results archive](storage/experiment_removal_20261002/README.md) on WORK, with original
 paths and SHA-256 checksums in [the preservation index](storage/experiment_removal_20261002/preserved.json).
 Net file allocation released after preserving results: 147.117 GB.
 Checkpoints and binary arrays in those folders were deleted; historical references
 to them no longer imply availability. See [the receipt](storage/experiment_removal_20261002/receipt.json).
+
+The Git object store was compacted without rewriting history. An orphaned
+snapshot-PNG commit is preserved as a verified bundle on WORK; see
+[the compaction record](storage/git_compaction_20261028/README.md).
 
 
 The reviewed WORK `analysis/embedding_forecast` collection was explicitly deleted
@@ -312,3 +327,15 @@ recorded 296 seconds). The diagnostic data are isolated
 from the scientific index; no scientific training or new campaign was launched.
 The initial migration briefly placed caches on WORK; the later validation record
 moved them back to IDS. The table above is the current placement.
+
+## Lossless repacking (2026-10-23)
+
+The lower-priority million-atom and native 0.30-ps Al sets and four historical
+repository sets are being packed serially. [Live receipts and restore instructions](storage/repacking_20261023/README.md)
+distinguish staged, published and retired trees. Native 0.10-ps data is protected.
+Keep active data on WORK/SCRATCH and store one verified archive per cold set on STORE.
+
+
+## Storage relocation on 24 October 2026
+
+See [the IDS relocation receipts and recovery guide](storage/ids_relocation_20261024/README.md) and [the Ni to WORK migration guide](storage/ni_relocation_20261024/README.md). These status files are updated from receipts without rescanning STORE.

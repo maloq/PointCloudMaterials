@@ -1,0 +1,22 @@
+{
+  "operation": "move orphaned local commit out of .git into one verified bundle (user request, 2026-10-28)",
+  "commit": "7b89a72437d8abd833b60c6ae30914b0aa88fc9f",
+  "commit_parent": "902f69a0131ea42c0f81dca96413b22c8c8d4455",
+  "commit_subject": "png upload",
+  "commit_date": "2026-09-18T21:33:24+00:00",
+  "removed_ref": "refs/backup/png-upload-20260918",
+  "bundle": "/work/PERSO/vmorozov/archives/git-png-upload-20260918/png-upload-20260918.bundle",
+  "bundle_sha256": "a89542c53b21d8d79bfafb6cd82e3e4c199ec6942df17a7d71cbbdf72869b529",
+  "bundle_bytes": 2178997999,
+  "bundle_ref": "refs/backup/png-upload-20260918",
+  "verification": {
+    "method": "git bundle verify; fetched into an empty bare repository; git fsck --full; compared ls-tree -r of the commit and rev-list of its ancestry with the source repository",
+    "tree_entries_matching": 4991,
+    "ancestry_commits_matching": 270,
+    "fsck_errors": 0
+  },
+  "object_bytes_on_disk_held_only_by_ref": 1817000000,
+  "object_bytes_on_disk_reachable_from_remaining_refs": 493000000,
+  "history_rewritten": false,
+  "storage_tier": "WORK; STORE was at its 1 TB hard quota"
+}

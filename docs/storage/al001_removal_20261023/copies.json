@@ -1,0 +1,38 @@
+[
+  {
+    "state": "verified",
+    "source_deleted": false,
+    "source_id": "55d35b875640b42b22db6c4397b94b892f74afa7028dee7458817174fba5ce18",
+    "frames": 3811,
+    "manifest_sha256": "a5d91789f939a92ff192c1f9f139f85b2fe62b01e1903914346231aab0a2b5eb",
+    "payload_bytes": 3216108128,
+    "path": "/work/PERSO/vmorozov/simulations/al001-preserved010-20261023/al-1133cc6a29047af1"
+  },
+  {
+    "state": "verified",
+    "source_deleted": false,
+    "source_id": "830331eb3ac15c9492a7fbfc3149a4e39b9ecd150425e9931be054498a6c10e7",
+    "frames": 3661,
+    "manifest_sha256": "08e3a843bb276d890f08abc579740a44fb1161168248e2456c556eea35aefbe1",
+    "payload_bytes": 3089556128,
+    "path": "/work/PERSO/vmorozov/simulations/al001-preserved010-20261023/al-6cb8077f7f9afe47"
+  },
+  {
+    "state": "verified",
+    "source_deleted": false,
+    "source_id": "e088b3b2cd8896b1b03b0841091e5fb6602f16cc99021e8ab89dbe215b731486",
+    "frames": 2359,
+    "manifest_sha256": "88fb513eb4a0145612bcb66d80a41632bd36d5946116cfbe9f14cee45aca6630",
+    "payload_bytes": 1991084768,
+    "path": "/work/PERSO/vmorozov/simulations/al001-preserved010-20261023/al-a19ab63840253e72"
+  },
+  {
+    "state": "verified",
+    "source_deleted": false,
+    "source_id": "69a9d3336faf2360b1eba1ae5de2f5bed26f74a61a5158fe5629fd027129407b",
+    "frames": 2445,
+    "manifest_sha256": "f0a4419c3b724711e5b5329592bb808fcc6bce0b3efcca42c5755f18f1e9c6eb",
+    "payload_bytes": 2063641248,
+    "path": "/work/PERSO/vmorozov/simulations/al001-preserved010-20261023/al-21c2a445843d51d3"
+  }
+]

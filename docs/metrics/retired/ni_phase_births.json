@@ -1,0 +1,22 @@
+{
+  "family": "ni_phase_births",
+  "retired_on": "2026-11-25",
+  "reason": "Authorized removal of supervised onset training and Ni CatBoost birth-probe code; historical calculations and results remain unchanged.",
+  "contract": {
+    "files": {
+      "docs/metrics/ni_phase_births.md": "cdd7f274147ffcb23be32021808a84ad0d2839943dcc8afae1b6caa774952602",
+      "src/data/splits.py": "e57b00dd5af1f84a06b47557a15871a9bdba3e93127028b4e4e2769f0bae4479",
+      "src/research/birth_prediction/analysis.py": "31b461d2a4b730d12ace5277e69734bc66484e1e1255e28edeaf1fe6659eff70",
+      "src/research/birth_prediction/fit.py": "c539406cd740911eb3a32fa6bb5e95347f452d072ad682bcf0d7f1bc693d3c4d",
+      "src/research/continuous_motion/data.py": "df1000e304d68fe85929442f317c010d4a93caef420f87791d4c7834211a1b1d",
+      "src/research/liquid_predictability/descriptors.py": "5a19d88c59803cd322d35daf5c71a1ada92d65a07a709e6a330d342be39cc673",
+      "src/research/measurement_sim/features.py": "9e559c3838ea08b32c101244e52a7f625be9001b13c92cc5b0d2ad3860051d10",
+      "src/research/ni_latent_sim/measurements.py": "8d04df606f8e04ed9633f6865ff636eac5385271b0645752111069d558771f1b",
+      "src/research/ni_phase_sim/birth_data.py": "7b1d5a9ada3b060abecc842a145bad341a37703628ae34e76e01d902697e3e10",
+      "src/research/ni_phase_sim/births.py": "71d67392fcd1eec384eacfb5abeba2929a29d64423527075c12c411539514ddb",
+      "src/research/ni_phase_sim/model.py": "7db76c70b35cc7a5f2c1a0a23788ccc0c24d4636cf164f0e57549a65580f95ec",
+      "src/research/ni_response/data.py": "0543103d0d5450c7f31c5285b822246bb65728aa159feb4da26e0254bc1c82e2"
+    }
+  },
+  "pre_retirement_commit": "71cbc5b8"
+}

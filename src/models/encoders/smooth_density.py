@@ -8,9 +8,12 @@ import numpy as np
 import torch
 from torch import nn
 
-# Import MACE before e3nn, as in the existing adapter (trusted weight setup).
+# Import MACE before e3nn, with safe slice global for PyTorch 2.6+.
+torch.serialization.add_safe_globals([slice])
 from mace.modules.blocks import EquivariantProductBasisBlock
 from e3nn import o3
+from .base import Encoder
+from .registry import register_encoder
 
 
 def cutoff_numpy(r):
@@ -40,7 +43,7 @@ class SmoothDensity(nn.Module):
     def forward(self, offsets):
         r = offsets.norm(dim=-1)
         radial = torch.exp(-0.5 * ((r[..., None] - self.radial_centers) / self.radial_width).square())
-        radial = radial * cutoff(r)[..., None] / self.density_scale
+        radial = radial * (cutoff(r) * (r > 1e-4).to(r.dtype))[..., None] / self.density_scale
         return radial.transpose(-1, -2) @ self.harmonics(offsets)
 
     def power(self, moments):
@@ -52,17 +55,19 @@ class SmoothDensity(nn.Module):
         return torch.cat(result, dim=-1)
 
 
-class DensityEncoder(nn.Module):
-    """Central MACE products plus density powers; no message-passing claim.
+@register_encoder("DensityEncoder")
+class DensityEncoder(Encoder):
+    """Central MACE products plus smooth density powers."""
+    input_layout = "bn3"
+    output_contract = "invariant"
 
-The cached radial basis is fixed. A learned channel mixing precedes the reference
-MACE symmetric contraction. The power branch retains angular orders 4 and 6.
-"""
-    def __init__(self, density, kind, channels=32, product_ell=4, correlation=3,
-                 latent_dim=128, hidden_dim=256):
+    def __init__(self, density=None, kind="power_mlp", channels=32, product_ell=4, correlation=3,
+                 latent_dim=128, hidden_dim=256, radial_channels=8, max_ell=6,
+                 radial_width=0.12, density_scale=12.0):
         super().__init__()
-        if kind not in ("power_mlp", "mace_product"):
-            raise ValueError(f"Unknown density encoder: {kind}")
+        if density is None:
+            density = SmoothDensity(radial_channels, max_ell, radial_width, density_scale)
+        self.invariant_dim = int(latent_dim)
         self.density = density
         self.kind = kind
         self.product_ell = product_ell

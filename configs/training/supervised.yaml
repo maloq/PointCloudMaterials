@@ -1,0 +1,33 @@
+method: supervised
+seed: 0
+epochs: 50
+amp: false
+output_dir: outputs/supervised
+
+encoder:
+  name: DensityEncoder
+  kwargs:
+    kind: power_mlp
+    latent_dim: 128
+
+head:
+  out_dim: 16
+  hidden: 128
+  correlation_weight: 0.0
+
+data:
+  npz_path: null
+  batch_size: 64
+  val_fraction: 0.1
+  test_fraction: 0.1
+  seed: 0
+
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-6
+  warmup_epochs: 5
+  grad_clip: 5.0
+
+tracking:
+  kind: jsonl
