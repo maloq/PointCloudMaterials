@@ -1,9 +1,9 @@
 method: rate_memory_wm
-protocol: rmwm_lj3d_spontaneous_birth_v1
+protocol: rmwm_lj3d_spontaneous_birth_v3
 seed: 42
-epochs: 80
+epochs: 65
 amp: false
-output_dir: output/rate_memory_wm/lj3d_spontaneous_birth_m4_vib
+output_dir: output/rate_memory_wm/lj3d_spontaneous_birth_m4_vib_v3
 phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_spontaneous_birth
 
 rmwm:
@@ -28,9 +28,11 @@ rmwm:
   prony_modes: 4
   num_shells: 2
   dt_macro: 0.40
-  rollout_steps: 8
-  model_swarm_size: 12
+  rollout_steps: 12
+  model_swarm_size: 8
   md_subsample: 16
+  ema_md_subsample: 2
+  max_ema_encode_frames: 96
   energy_alpha: 0.85
   joint_weight: 0.6
   marginal_weight: 0.4
@@ -40,7 +42,7 @@ rmwm:
 data:
   swarm_path: ${storage:datasets}/lj3d_spontaneous_birth_n2048_800x32.zarr
   save_generated_to: ${storage:datasets}/lj3d_spontaneous_birth_n2048_800x32.zarr
-  batch_size: 16
+  batch_size: 8
   test_fraction: 0.20
   seed: 42
   generator:

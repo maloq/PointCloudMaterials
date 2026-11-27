@@ -67,8 +67,8 @@ def _knn_periodic(
     k = min(int(max_neighbors), n_src - (1 if exclude_self else 0))
     k = max(k, 1)
 
-    # Chunk over destination points so N=32,000 atoms (EAM-Ni) never allocates a dense [B, 32k, 32k] matrix!
-    chunk_size = max(1, min(n_dst, 2048_000 // max(1, b * n_src)))
+    # Chunk over destination points (~400 MB cap so N=32,000 EAM-Ni stays safe while N=2,048 runs in single/few GPU kernels)
+    chunk_size = max(1, min(n_dst, 33_554_432 // max(1, b * n_src)))
     idx_chunks, disp_chunks, dist_chunks = [], [], []
     if torch.is_tensor(box_length) and box_length.ndim == 1:
         b_val: float | torch.Tensor = box_length.view(b, 1, 1, 1)
@@ -216,6 +216,7 @@ class EquivariantGridEncoder3D(nn.Module):
         max_atom_neighbors: int = 20,
         max_grid_atoms: int = 48,
         num_radial: int = 8,
+        normalize_aux: bool = False,
     ):
         super().__init__()
         self.grid_size = int(grid_size)
@@ -230,6 +231,7 @@ class EquivariantGridEncoder3D(nn.Module):
         self.r_grid = float(r_grid)
         self.max_atom_neighbors = int(max_atom_neighbors)
         self.max_grid_atoms = int(max_grid_atoms)
+        self.normalize_aux = bool(normalize_aux)
 
         # Geometry-only constant channel = 1.0 (optional M2/M3 aux enters as zero-initialized residual)
         self.atom_embed = nn.Sequential(
@@ -241,6 +243,14 @@ class EquivariantGridEncoder3D(nn.Module):
         self.aux_proj = nn.Linear(self.aux_dim, self.hidden_s, bias=False) if self.aux_dim > 0 else None
         if self.aux_proj is not None:
             nn.init.zeros_(self.aux_proj.weight)
+        if self.normalize_aux and self.aux_dim > 0:
+            self.register_buffer("aux_mean", torch.zeros(self.aux_dim))
+            self.register_buffer("aux_std", torch.ones(self.aux_dim))
+            self.register_buffer("aux_fitted", torch.tensor(False))
+        else:
+            self.aux_mean = None
+            self.aux_std = None
+            self.aux_fitted = None
         self.layers = nn.ModuleList(
             [
                 EquivariantAtomLayer(
@@ -267,6 +277,18 @@ class EquivariantGridEncoder3D(nn.Module):
         else:
             self.grid_eq_gate = None
 
+    @staticmethod
+    def transform_atom_aux(atom_aux: torch.Tensor) -> torch.Tensor:
+        """Log-compress atomic cage variance (ch 0: log sigma_cage^2 ~ log T - log kappa) and JVP magnitudes (ch 1:)."""
+        x = atom_aux.float()
+        if x.shape[-1] == 0:
+            return x
+        ch0 = torch.log(x[..., :1].clamp_min(1e-6))
+        if x.shape[-1] == 1:
+            return ch0
+        rest = torch.log1p(x[..., 1:].clamp_min(0.0))
+        return torch.cat([ch0, rest], dim=-1)
+
     def forward(
         self,
         positions: torch.Tensor,
@@ -288,7 +310,11 @@ class EquivariantGridEncoder3D(nn.Module):
         ones = pos.new_ones((b, n_atoms, 1))
         h_s = self.atom_embed(ones)
         if atom_aux is not None and self.aux_proj is not None:
-            h_s = h_s + self.aux_proj(atom_aux.float()[..., : self.aux_dim])
+            aux_in = atom_aux.float()[..., : self.aux_dim]
+            if self.normalize_aux and self.aux_fitted is not None and bool(self.aux_fitted.item()):
+                aux_t = self.transform_atom_aux(aux_in)
+                aux_in = (aux_t - self.aux_mean) / self.aux_std.clamp_min(1e-5)
+            h_s = h_s + self.aux_proj(aux_in)
         h_eq = pos.new_zeros((b, n_atoms, self.d_v, sum(self.degree_dims))) if self.d_v > 0 else pos.new_zeros((b, n_atoms, 0, 0))
 
         nbr_idx, disp, dist = _knn_periodic(

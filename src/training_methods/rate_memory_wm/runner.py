@@ -64,6 +64,8 @@ def write_prediction_context(cfg: dict[str, Any], out_dir: Path, data_info: dict
             "temperature_fed_to_probes": False,
             "simulation_age_fed_to_any_model": False,
             "external_inputs": [],
+            "state_dependent_t_eff": bool(rcfg.get("state_dependent_t_eff", False)),
+            "bath_context_source": "condition_free_z_s0_pooled" if bool(rcfg.get("state_dependent_t_eff", False)) else "global_scalar_t_eff",
         },
         "training_only_teachers": {
             "ema_target_encoder": True,
@@ -102,6 +104,27 @@ def _write_metrics_doc(tables_dir: Path) -> None:
     (tables_dir / "METRICS.md").write_text(doc, encoding="utf-8")
 
 
+class _DeferredCloseTracker:
+    """Forwards training logs and keeps tracker open so final evaluation summary updates the same run ID."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def log(self, metrics: dict, step: int | None = None) -> None:
+        self.inner.log(metrics, step=step)
+        if step is not None and (step == 0 or (step + 1) % 5 == 0):
+            loss_v = metrics.get("train/loss", float("nan"))
+            rate_v = metrics.get("train/rate_bits", float("nan"))
+            mem_v = metrics.get("train/mem_norm", float("nan"))
+            print(f"[RMWM Epoch {step + 1:03d}] loss={loss_v:.4f} | rate_bits={rate_v:.3f} | mem_norm={mem_v:.4f}", flush=True)
+
+    def summary(self, data: dict) -> None:
+        self.inner.summary(data)
+
+    def close(self) -> None:
+        pass
+
+
 def run_rmwm_experiment(
     cfg: dict[str, Any] | str | Path,
     *,
@@ -117,6 +140,9 @@ def run_rmwm_experiment(
     tables_dir = out / "tables"
     tech_dir.mkdir(parents=True, exist_ok=True)
     tables_dir.mkdir(parents=True, exist_ok=True)
+
+    stable_run_id = str(c.get("run_id") or f"rmwm-{out.name}-{_config_sha256(c)[:8]}")
+    c["run_id"] = stable_run_id
     save_json(tech_dir / "resolved_config.json", c)
 
     train_loader, test_loader, data_info = build_swarm_dataloaders(c.get("data", {}), arrays=arrays)
@@ -124,7 +150,8 @@ def run_rmwm_experiment(
 
     method = build_method(c)
     assert isinstance(method, RateMemoryWorldModelMethod)
-    tracker = make_tracker(c, output_dir=tech_dir)
+    raw_tracker = make_tracker(c, output_dir=tech_dir, name=out.name, run_id=stable_run_id)
+    tracker = _DeferredCloseTracker(raw_tracker)
     opt = c.get("optim", {})
     trainer = Trainer(
         method,
@@ -139,6 +166,11 @@ def run_rmwm_experiment(
         output_dir=tech_dir,
         tracker=tracker,
     )
+
+    # Fit train-only atomic auxiliary input normalizers (cage_var, JVP) BEFORE training!
+    aux_norm_stats = method.fit_train_normalizers(train_loader, trainer.device)
+    if aux_norm_stats:
+        save_json(tech_dir / "train_aux_normalizer.json", aux_norm_stats)
 
     # Strict train/test protocol: fit on train_loader with val_loader=None (frozen checkpoint rule = final epoch `last.pt`)
     train_summary = trainer.fit(train_loader, val_loader=None, resume=c.get("resume"))
@@ -237,6 +269,8 @@ def run_rmwm_experiment(
         "rollouts": rollout_metrics,
         "summary_row": row,
     }
+    raw_tracker.summary({f"eval/{k}": v for k, v in row.items() if v is not None})
+    raw_tracker.close()
     save_json(tech_dir / "complete.json", final)
     return final
 
@@ -259,21 +293,49 @@ def run_rmwm_sweep(cfg_or_path: dict[str, Any] | str | Path) -> list[dict[str, A
         arrays, _ = generate_from_config(data_cfg)
 
     runs = expand_grid(base_cfg)
+    skip_completed = bool(base_cfg.get("skip_completed", True))
     rows = []
     results = []
+    failures = []
     for idx, run_cfg in enumerate(runs):
         tag = run_cfg.get("run_tag", f"arm-{idx:02d}")
-        run_cfg["output_dir"] = str(out_root / "analyses" / tag)
-        res = run_rmwm_experiment(run_cfg, arrays=arrays)
-        row = dict(res["summary_row"])
-        row["run_tag"] = tag
-        rows.append(row)
-        results.append(res)
+        arm_dir = out_root / "analyses" / tag
+        run_cfg["output_dir"] = str(arm_dir)
+        complete_file = arm_dir / "technical" / "complete.json"
+        if skip_completed and complete_file.is_file():
+            res = json.loads(complete_file.read_text(encoding="utf-8"))
+            row = dict(res["summary_row"])
+            row["run_tag"] = tag
+            rows.append(row)
+            results.append(res)
+            print(f"[RMWM Sweep] Reusing completed arm {tag}", flush=True)
+            continue
+        try:
+            res = run_rmwm_experiment(run_cfg, arrays=arrays)
+            row = dict(res["summary_row"])
+            row["run_tag"] = tag
+            rows.append(row)
+            results.append(res)
+        except Exception as exc:
+            import traceback
+
+            fail_payload = {"run_tag": tag, "error": repr(exc), "traceback": traceback.format_exc()}
+            save_json(arm_dir / "technical" / "failure.json", fail_payload)
+            failures.append({"run_tag": tag, "error": repr(exc)})
+            print(f"[RMWM Sweep] Arm {tag} FAILED ({exc!r}); wrote failure receipt and continuing.", flush=True)
+
+        # Persist incremental sweep summary after every arm for autonomous queue visibility
+        if rows:
+            save_csv(out_root / "tables" / "sweep_summary.csv", rows)
 
     tables_dir = out_root / "tables"
-    save_csv(tables_dir / "sweep_summary.csv", rows)
+    if rows:
+        save_csv(tables_dir / "sweep_summary.csv", rows)
     _write_metrics_doc(tables_dir)
-    save_json(out_root / "technical" / "sweep-complete.json", {"n_runs": len(rows), "rows": rows})
+    save_json(
+        out_root / "technical" / "sweep-complete.json",
+        {"n_runs": len(rows), "n_failed": len(failures), "failures": failures, "rows": rows},
+    )
     return results
 
 

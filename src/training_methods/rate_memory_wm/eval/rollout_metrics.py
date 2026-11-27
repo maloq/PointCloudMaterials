@@ -44,7 +44,12 @@ def evaluate_autonomous_rollouts(
     ncp_probe: GridAttentionPoolProbe | None = None
     y_mean = y_std = None
     if ncp_probe_state is not None:
-        ncp_probe = GridAttentionPoolProbe(int(ncp_probe_state["d_inv"]), out_dim=2, hidden=64).to(device)
+        ncp_probe = GridAttentionPoolProbe(
+            int(ncp_probe_state["d_inv"]),
+            out_dim=2,
+            hidden=64,
+            rms_norm_input=bool(ncp_probe_state.get("rms_norm_input", False)),
+        ).to(device)
         ncp_probe.load_state_dict(ncp_probe_state["state_dict"])
         ncp_probe.eval()
         y_mean = ncp_probe_state["y_mean"].to(device)
@@ -97,7 +102,7 @@ def evaluate_autonomous_rollouts(
     if ncp_probe is not None and md_ncp_fut_list:
         md_ncp = torch.cat(md_ncp_fut_list, dim=0)[: len(zs0)]  # [B, M_sw, K_md, 2]
         k_md = md_ncp.shape[2]
-        _, _, zs_short = method.rollout(
+        pred_lat_short, _, zs_short = method.rollout(
             zs0,
             zeq0,
             past_zs=past_merged,
@@ -106,8 +111,10 @@ def evaluate_autonomous_rollouts(
             stochastic=True,
         )
         b_sz, s_sz, k_sz, m_nodes, d_s = zs_short.shape
-        if zeq0.numel() > 0:
-            zeq_rep = zeq0[:, None, None].expand(b_sz, s_sz, k_sz, *zeq0.shape[1:]).reshape(b_sz * s_sz * k_sz, *zeq0.shape[1:])
+        s_dim_flat = m_nodes * d_s
+        m_harm = sum(degree_dims)
+        if zeq0.numel() > 0 and m_harm > 0:
+            zeq_rep = pred_lat_short[..., s_dim_flat:].reshape(b_sz * s_sz * k_sz, m_nodes, method.d_v, m_harm)
         else:
             zeq_rep = zs_short.new_zeros((b_sz * s_sz * k_sz, m_nodes, 0, 0))
         z_inv_flat = _node_invariant_features(zs_short.reshape(b_sz * s_sz * k_sz, m_nodes, d_s), zeq_rep, degree_dims)
@@ -115,7 +122,6 @@ def evaluate_autonomous_rollouts(
 
         wm_pts = pred_ncp.reshape(-1, 2).cpu().numpy()
         md_pts = md_ncp.reshape(-1, 2).cpu().numpy()
-        # Standardize axes by MD spread so n_core and n_pre contribute equally to 2D path geometry
         md_scale = np.maximum(md_pts.std(axis=0, keepdims=True), 1e-4)
         path_w2 = exact_empirical_wasserstein2_2d(wm_pts / md_scale, md_pts / md_scale)
 
@@ -133,12 +139,20 @@ def evaluate_autonomous_rollouts(
     end_chained = zs_half2[:, 0, -1].view(len(zs0), rollout_swarm, method.num_nodes, method.d_s).mean(dim=(1, 2))
     ck_error = float(torch.sqrt((end_direct - end_chained).pow(2).mean() + 1e-12).item())
 
-    return {
+    bath_ctx = method.dynamics.infer_bath_context(zs0)
+    t_eff_vals = method.dynamics.effective_temperature(bath_ctx)
+    out = {
         "long_rollout_steps": long_horizon_steps,
         "rollout_finite_fraction": finite_fraction,
         "rollout_rms_ratio_end_vs_start": rms_ratio,
         "transition_path_w2": path_w2,
         "chapman_kolmogorov_error": ck_error,
         "memory_kernel_norm": float(method.dynamics.memory_kernel_norm().item()),
+        "effective_temperature": float(t_eff_vals.mean().item()),
         "prony_timescales": method.dynamics.prony_timescales(),
     }
+    if t_eff_vals.ndim > 0 and t_eff_vals.numel() > 1:
+        out["effective_temperature_std"] = float(t_eff_vals.std(unbiased=False).item())
+        out["effective_temperature_min"] = float(t_eff_vals.min().item())
+        out["effective_temperature_max"] = float(t_eff_vals.max().item())
+    return out

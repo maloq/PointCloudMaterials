@@ -80,6 +80,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 aux_dim=aux_dim,
             )
         else:
+            normalize_aux = bool(rcfg.get("normalize_aux", bool(rcfg.get("state_dependent_t_eff", False))))
             self.encoder = EquivariantGridEncoder3D(
                 grid_size=self.grid_size,
                 box_length=float(rcfg.get("box_length", 8.12)),
@@ -93,6 +94,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 max_atom_neighbors=int(rcfg.get("max_atom_neighbors", 20)),
                 max_grid_atoms=int(rcfg.get("max_grid_atoms", 48)),
                 num_radial=int(rcfg.get("num_radial", 8)),
+                normalize_aux=normalize_aux,
             )
 
         self.bottleneck = build_bottleneck(
@@ -106,11 +108,14 @@ class RateMemoryWorldModelMethod(TrainMethod):
             nested_dropout=bool(rcfg.get("nested_dropout", True)),
         )
 
-        # Memory length defaults to 0 for M1/M2/M3 unless explicitly overridden (e.g. Phase 0 memory scan)
-        default_mem_len = 4 if self.modality == "M4" else 0
+        # Memory length defaults to 0 for M1/M2/M3 (and Markovian baselines spib/beta_vae/vamp_tae)
+        is_markov_baseline = self.variant in ("spib", "beta_vae", "vamp_tae")
+        default_mem_len = 0 if is_markov_baseline else (4 if self.modality == "M4" else 0)
         self.memory_len = int(rcfg.get("memory_len", default_mem_len))
-        mem_mode = str(rcfg.get("memory_mode", "prony_s4d" if self.memory_len > 0 else "none"))
+        mem_mode = "none" if is_markov_baseline else str(rcfg.get("memory_mode", "prony_s4d" if self.memory_len > 0 else "none"))
         noise_scale = 0.0 if self.variant == "det_jepa" else float(rcfg.get("noise_scale", 1.0))
+        self.state_dependent_t_eff = bool(rcfg.get("state_dependent_t_eff", False))
+        self.bath_dim = int(rcfg.get("bath_dim", 16))
 
         self.dynamics = NeuralGLE(
             d_s=self.d_s,
@@ -123,6 +128,8 @@ class RateMemoryWorldModelMethod(TrainMethod):
             memory_len=self.memory_len,
             prony_modes=int(rcfg.get("prony_modes", max(1, self.memory_len))),
             noise_scale=noise_scale,
+            state_dependent_t_eff=self.state_dependent_t_eff,
+            bath_dim=self.bath_dim,
         )
 
         self.field_decoder = FieldDecoder(
@@ -133,7 +140,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
             hidden_dim=int(rcfg.get("decoder_hidden", 64)),
         )
 
-        # Optional heads for non-conservative baselines (beta_vae coordinate reconstruction / branch_jepa MLP)
+        # Optional heads for non-conservative baselines (beta_vae, vamp_tae, spib, branch_jepa/led)
         self.coord_decoder: nn.Module | None = None
         if self.variant in ("beta_vae", "vamp_tae") and self.encoder_kind == "toy":
             self.coord_decoder = nn.Sequential(
@@ -141,13 +148,30 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 nn.SiLU(),
                 nn.Linear(128, obs_dim),
             )
-        self.branch_mlp: nn.Module | None = None
-        if self.variant == "branch_jepa":
-            self.branch_mlp = nn.Sequential(
-                nn.Linear(self.d_s + 8, 128),
-                nn.SiLU(),
-                nn.Linear(128, self.d_s),
+        self.spib_lag_decoder: nn.Module | None = None
+        if self.variant == "spib":
+            self.spib_lag_decoder = FieldDecoder(
+                d_s=self.d_s,
+                out_fields=self.out_fields,
+                d_v=self.d_v,
+                l_degrees=self.l_degrees,
+                hidden_dim=int(rcfg.get("decoder_hidden", 64)),
             )
+        self.branch_mlp: nn.Module | None = None
+        self.branch_conv: nn.Module | None = None
+        if self.variant in ("branch_jepa", "led"):
+            if self.encoder_kind == "grid3d":
+                self.branch_conv = nn.Sequential(
+                    nn.Conv3d(self.d_s + 8, 64, kernel_size=3, padding=1, padding_mode="circular"),
+                    nn.SiLU(),
+                    nn.Conv3d(64, self.d_s, kernel_size=3, padding=1, padding_mode="circular"),
+                )
+            else:
+                self.branch_mlp = nn.Sequential(
+                    nn.Linear(self.d_s + 8, 128),
+                    nn.SiLU(),
+                    nn.Linear(128, self.d_s),
+                )
 
         # EMA target encoder + bottleneck (frozen, updated smoothly each training step)
         self.ema_tau = float(rcfg.get("ema_tau", 0.995))
@@ -161,15 +185,17 @@ class RateMemoryWorldModelMethod(TrainMethod):
         # Training rollout & loss schedule settings
         self.dt_macro = float(rcfg.get("dt_macro", 0.20))
         self.rollout_steps = int(rcfg.get("rollout_steps", 8))
-        self.model_swarm_size = 1 if self.variant in ("det_jepa", "beta_vae", "vamp_tae") else int(rcfg.get("model_swarm_size", 12))
+        self.model_swarm_size = 1 if self.variant in ("det_jepa", "beta_vae", "vamp_tae", "spib") else int(rcfg.get("model_swarm_size", 12))
         self.md_subsample = int(rcfg.get("md_subsample", 16))
+        self.ema_md_subsample = int(rcfg.get("ema_md_subsample", 4 if self.encoder_kind == "grid3d" else self.md_subsample))
         self.energy_alpha = float(rcfg.get("energy_alpha", 1.0))
         self.joint_weight = float(rcfg.get("joint_weight", 0.5))
         self.marginal_weight = float(rcfg.get("marginal_weight", 0.5))
         self.latent_es_weight = float(rcfg.get("latent_es_weight", 1.0))
         self.field_es_weight = float(rcfg.get("field_es_weight", 1.0))
         self.curr_field_weight = float(rcfg.get("curr_field_weight", 0.5))
-        self.jvp_weight = float(rcfg.get("jvp_weight", 0.25 if self.modality in ("M3", "M4") else 0.0))
+        raw_jvp_w = float(rcfg.get("jvp_weight", 0.25 if self.modality in ("M3", "M4") else 0.0))
+        self.jvp_weight = raw_jvp_w if self.modality in ("M3", "M4") else 0.0
         self.max_ema_encode_frames = int(rcfg.get("max_ema_encode_frames", 256))
 
         # Beta schedule (bits rate penalty)
@@ -179,18 +205,44 @@ class RateMemoryWorldModelMethod(TrainMethod):
         self.register_buffer("_step_count", torch.zeros((), dtype=torch.long))
 
     @torch.no_grad()
+    def fit_train_normalizers(self, train_loader, device: torch.device) -> dict[str, Any]:
+        """Fit atomic auxiliary input standardization strictly on `train` split (zero test leakage!)."""
+        if not isinstance(self.encoder, EquivariantGridEncoder3D) or not self.encoder.normalize_aux or self.encoder.aux_dim <= 0:
+            return {}
+        d_aux = self.encoder.aux_dim
+        sum_x = torch.zeros(d_aux, dtype=torch.float64, device=device)
+        sum_x2 = torch.zeros(d_aux, dtype=torch.float64, device=device)
+        count = 0
+        for batch in train_loader:
+            b_dev = {k: v.to(device) for k, v in batch.items()}
+            _, aux, _ = self._select_frame_inputs(b_dev, frame_idx=-1)
+            if aux is None:
+                continue
+            aux_t = self.encoder.transform_atom_aux(aux[..., :d_aux]).reshape(-1, d_aux).double()
+            sum_x += aux_t.sum(dim=0)
+            sum_x2 += aux_t.pow(2).sum(dim=0)
+            count += int(aux_t.shape[0])
+        if count == 0:
+            return {}
+        mean = (sum_x / float(count)).float()
+        var = (sum_x2 / float(count) - mean.double().pow(2)).clamp_min(1e-8).float()
+        std = torch.sqrt(var).clamp_min(1e-4)
+        self.encoder.aux_mean.copy_(mean)
+        self.encoder.aux_std.copy_(std)
+        self.encoder.aux_fitted.fill_(True)
+        if isinstance(self.ema_encoder, EquivariantGridEncoder3D):
+            self.ema_encoder.aux_mean.copy_(mean)
+            self.ema_encoder.aux_std.copy_(std)
+            self.ema_encoder.aux_fitted.fill_(True)
+        return {"aux_mean": mean.cpu().tolist(), "aux_std": std.cpu().tolist(), "n_atoms_fitted": count}
+
+    @torch.no_grad()
     def _update_ema(self) -> None:
         tau = self.ema_tau
         for p_ema, p_on in zip(self.ema_encoder.parameters(), self.encoder.parameters()):
             p_ema.data.mul_(tau).add_(p_on.data, alpha=1.0 - tau)
-        for b_ema, b_on in zip(self.ema_encoder.buffers(), self.encoder.buffers()):
-            if b_ema.dtype.is_floating_point:
-                b_ema.data.mul_(tau).add_(b_on.data, alpha=1.0 - tau)
         for p_ema, p_on in zip(self.ema_bottleneck.parameters(), self.bottleneck.parameters()):
             p_ema.data.mul_(tau).add_(p_on.data, alpha=1.0 - tau)
-        for b_ema, b_on in zip(self.ema_bottleneck.buffers(), self.bottleneck.buffers()):
-            if b_ema.dtype.is_floating_point:
-                b_ema.data.mul_(tau).add_(b_on.data, alpha=1.0 - tau)
 
     def current_beta(self) -> float:
         step = int(self._step_count.item())
@@ -243,10 +295,16 @@ class RateMemoryWorldModelMethod(TrainMethod):
         self,
         fut_coords: torch.Tensor,
         box_length: torch.Tensor | None = None,
+        *,
+        curr_raw_coords: torch.Tensor | None = None,
+        curr_det_lat: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Encode [B, M_sub, K, ...] future MD swarm frames with EMA target encoder -> [B, M_sub, K, D_lat]."""
+        """Encode [B, M_sub, K, ...] future MD swarm frames into 5D grid latent `[B, M_sub, K, M_nodes, D_node]`
+        (telescopically anchored at t=0 when `curr_raw_coords` and `curr_det_lat` are supplied so k->0 has zero domain shift!).
+        """
         self.ema_encoder.eval()
-        self.ema_bottleneck.eval()
+        # Update EMA bottleneck's own affine-free standardization stats on instantaneous coordinate stream during training
+        self.ema_bottleneck.train(self.training)
         b, m_sub, k_steps = fut_coords.shape[:3]
         rest = fut_coords.shape[3:]
         total = b * m_sub * k_steps
@@ -264,9 +322,17 @@ class RateMemoryWorldModelMethod(TrainMethod):
             bx = box_rep[st:ed] if box_rep is not None else None
             hs, heq = self.ema_encoder(flat_coords[st:ed], atom_aux=None, box_length=bx)
             bn = self.ema_bottleneck(hs, heq, deterministic=True)
-            chunks.append(_flatten_latent(bn.mu_s, bn.mu_eq))
+            node_lat = torch.cat([bn.mu_s, bn.mu_eq.reshape(ed - st, self.num_nodes, -1)], dim=-1)
+            chunks.append(node_lat)
 
-        return torch.cat(chunks, dim=0).view(b, m_sub, k_steps, -1)
+        fut_lat = torch.cat(chunks, dim=0).view(b, m_sub, k_steps, self.num_nodes, -1)
+        if curr_raw_coords is not None and curr_det_lat is not None:
+            self.ema_bottleneck.eval()
+            hs0, heq0 = self.ema_encoder(curr_raw_coords.float(), atom_aux=None, box_length=box_length)
+            bn0_ema = self.ema_bottleneck(hs0, heq0, deterministic=True)
+            z0_ema = torch.cat([bn0_ema.mu_s, bn0_ema.mu_eq.reshape(b, self.num_nodes, -1)], dim=-1)
+            fut_lat = curr_det_lat[:, None, None] + (fut_lat - z0_ema[:, None, None])
+        return fut_lat
 
     def rollout(
         self,
@@ -297,26 +363,42 @@ class RateMemoryWorldModelMethod(TrainMethod):
             else z_s0.new_zeros((total_bs, self.num_nodes, 0, 0))
         )
 
+        # Infer condition-free NVT bath context ONCE from z_s0 (strictly held fixed across the rollout for exact FDT!)
+        bath_ctx_b = self.dynamics.infer_bath_context(z_s0)
+        bath_ctx = (
+            bath_ctx_b.unsqueeze(1).expand(b, s_sw, -1).reshape(total_bs, -1).contiguous()
+            if bath_ctx_b is not None
+            else None
+        )
+
         hist_expanded: list[torch.Tensor] = []
         if past_zs:
             for zp in past_zs:
                 hist_expanded.append(
                     zp.unsqueeze(1).expand(b, s_sw, *zp.shape[1:]).reshape(total_bs, *zp.shape[1:]).contiguous()
                 )
-        mem_state = self.dynamics.init_memory_state(cur_s, hist_expanded, dt=self.dt_macro)
+        mem_state = self.dynamics.init_memory_state(cur_s, hist_expanded, bath_ctx=bath_ctx, dt=self.dt_macro)
         rolling_hist = list(hist_expanded) + [cur_s]
 
         lat_list, field_list, zs_list = [], [], []
         for _ in range(k_steps):
-            if self.variant == "branch_jepa" and self.branch_mlp is not None:
-                noise = torch.randn((*cur_s.shape[:-1], 8), device=cur_s.device, dtype=cur_s.dtype)
-                cur_s = cur_s + self.dt_macro * self.branch_mlp(torch.cat([cur_s, noise], dim=-1)).clamp(-15.0, 15.0)
+            if self.variant in ("branch_jepa", "led") and (self.branch_conv is not None or self.branch_mlp is not None):
+                noise = torch.randn((*cur_s.shape[:-1], 8), device=cur_s.device, dtype=cur_s.dtype) if stochastic else cur_s.new_zeros((*cur_s.shape[:-1], 8))
+                if self.branch_conv is not None:
+                    g = self.grid_size
+                    inp_g = torch.cat([cur_s, noise], dim=-1).view(total_bs, g, g, g, self.d_s + 8).movedim(-1, 1)
+                    ds = self.branch_conv(inp_g).movedim(1, -1).reshape(total_bs, self.num_nodes, self.d_s)
+                    cur_s = cur_s + self.dt_macro * 3.0 * torch.tanh(ds / 3.0)
+                else:
+                    assert self.branch_mlp is not None
+                    cur_s = cur_s + self.dt_macro * self.branch_mlp(torch.cat([cur_s, noise], dim=-1)).clamp(-15.0, 15.0)
             else:
                 out_step = self.dynamics.step(
                     cur_s,
                     cur_eq,
                     hist_zs=rolling_hist[:-1] if rolling_hist else None,
                     mem_state=mem_state,
+                    bath_ctx=bath_ctx,
                     dt=self.dt_macro,
                     stochastic=stochastic,
                 )
@@ -347,24 +429,33 @@ class RateMemoryWorldModelMethod(TrainMethod):
         bn_curr = self.encode(coords_curr, atom_aux=aux_curr, box_length=box_len)
         beta_now = self.current_beta() if self.variant != "det_jepa" else 0.0
 
-        # Encode causal history frames z_{t-L : t-1} when memory_len > 0 and history is available
+        # Encode causal history frames z_{t-L : t-1} under no_grad (memory kernels still receive full gradients!)
         past_zs: list[torch.Tensor] = []
         h_avail = batch["obs_hist"].shape[1]
         if self.memory_len > 0 and h_avail > 1:
             n_past = min(self.memory_len, h_avail - 1)
-            for idx in range(h_avail - 1 - n_past, h_avail - 1):
-                c_p, a_p, _ = self._select_frame_inputs(batch, frame_idx=idx)
-                bn_p = self.encode(c_p, atom_aux=a_p, box_length=box_len, deterministic=True)
-                past_zs.append(bn_p.mu_s)
+            with torch.no_grad():
+                for idx in range(h_avail - 1 - n_past, h_avail - 1):
+                    c_p, a_p, _ = self._select_frame_inputs(batch, frame_idx=idx)
+                    bn_p = self.encode(c_p, atom_aux=a_p, box_length=box_len, deterministic=True)
+                    past_zs.append(bn_p.mu_s.detach())
 
-        # Baseline 1: Reconstructive beta-VAE + 1-step coordinate MSE (demonstrates Variance-Causality Inversion!)
-        if self.variant == "beta_vae" and self.coord_decoder is not None:
-            raw_curr = batch["obs_hist"][:, -1].float()
-            recon = self.coord_decoder(bn_curr.z_s.squeeze(1))
-            recon_loss = (recon - raw_curr).pow(2).mean()
-            step1_out = self.dynamics.step(bn_curr.z_s, bn_curr.z_eq, dt=self.dt_macro, stochastic=False)
-            pred_next = self.coord_decoder(step1_out.z_s.squeeze(1))
-            tgt_next = batch["obs_swarm_fut"][:, 0, 0].float()
+        # Baseline 1: Reconstructive beta-VAE + 1-step deterministic MSE (0D coords or 3D grid fields)
+        if self.variant == "beta_vae":
+            bath_curr = self.dynamics.infer_bath_context(bn_curr.z_s)
+            if self.coord_decoder is not None:
+                raw_curr = batch["obs_hist"][:, -1].float()
+                recon = self.coord_decoder(bn_curr.z_s.squeeze(1))
+                recon_loss = (recon - raw_curr).pow(2).mean()
+                step1_out = self.dynamics.step(bn_curr.z_s, bn_curr.z_eq, bath_ctx=bath_curr, dt=self.dt_macro, stochastic=False)
+                pred_next = self.coord_decoder(step1_out.z_s.squeeze(1))
+                tgt_next = batch["obs_swarm_fut"][:, 0, 0].float()
+            else:
+                recon = self.field_decoder(bn_curr.z_s, bn_curr.z_eq)
+                recon_loss = (recon - batch["fields_curr"].float()).pow(2).mean()
+                step1_out = self.dynamics.step(bn_curr.z_s, bn_curr.z_eq, bath_ctx=bath_curr, dt=self.dt_macro, stochastic=False)
+                pred_next = self.field_decoder(step1_out.z_s, step1_out.z_eq)
+                tgt_next = batch["fields_swarm_fut"][:, :, 0].float().mean(dim=1)
             dyn_mse = (pred_next - tgt_next).pow(2).mean()
             total_loss = recon_loss + 0.5 * dyn_mse + beta_now * bn_curr.rate_bits_per_node
             return total_loss, {
@@ -376,15 +467,38 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 "mem_norm": float(self.dynamics.memory_kernel_norm().detach()),
             }
 
-        # Baseline 2: Time-lagged Autoencoder (TAE / VAMP-like lag reconstruction on raw coordinates)
-        if self.variant == "vamp_tae" and self.coord_decoder is not None:
-            lag_idx = min(3, batch["obs_swarm_fut"].shape[2] - 1)
-            tgt_lag = batch["obs_swarm_fut"][:, :, lag_idx].float().mean(dim=1)
-            pred_lag = self.coord_decoder(bn_curr.z_s.squeeze(1))
-            tae_loss = (pred_lag - tgt_lag).pow(2).mean() + beta_now * bn_curr.rate_bits_per_node
+        # Baseline 2: Time-lagged Autoencoder (TAE / VAMP-like lag reconstruction on 0D coords or 3D fields)
+        if self.variant == "vamp_tae":
+            if self.coord_decoder is not None:
+                lag_idx = min(3, batch["obs_swarm_fut"].shape[2] - 1)
+                tgt_lag = batch["obs_swarm_fut"][:, :, lag_idx].float().mean(dim=1)
+                pred_lag = self.coord_decoder(bn_curr.z_s.squeeze(1))
+            else:
+                lag_idx = min(3, batch["fields_swarm_fut"].shape[2] - 1)
+                tgt_lag = batch["fields_swarm_fut"][:, :, lag_idx].float().mean(dim=1)
+                pred_lag = self.field_decoder(bn_curr.z_s, bn_curr.z_eq)
+            tae_mse = (pred_lag - tgt_lag).pow(2).mean()
+            tae_loss = tae_mse + beta_now * bn_curr.rate_bits_per_node
             return tae_loss, {
                 "loss": float(tae_loss.detach()),
-                "tae_mse": float((pred_lag - tgt_lag).pow(2).mean().detach()),
+                "tae_mse": float(tae_mse.detach()),
+                "rate_bits": float(bn_curr.rate_bits_per_node.detach()),
+                "beta": beta_now,
+                "mem_norm": 0.0,
+            }
+
+        # Baseline 3: SPIB (Markovian State Predictive Information Bottleneck: z_t -> future fields at lag Delta_t)
+        if self.variant == "spib" and self.spib_lag_decoder is not None:
+            lag_idx = min(int(self.rcfg.get("spib_lag", 3)), batch["fields_swarm_fut"].shape[2] - 1)
+            curr_f_loss = (self.field_decoder(bn_curr.z_s, bn_curr.z_eq) - batch["fields_curr"].float()).pow(2).mean()
+            pred_lag = self.spib_lag_decoder(bn_curr.z_s, bn_curr.z_eq)
+            tgt_lag = batch["fields_swarm_fut"][:, :, lag_idx].float().mean(dim=1)
+            lag_mse = (pred_lag - tgt_lag).pow(2).mean()
+            total_loss = 0.25 * curr_f_loss + lag_mse + beta_now * bn_curr.rate_bits_per_node
+            return total_loss, {
+                "loss": float(total_loss.detach()),
+                "curr_field_mse": float(curr_f_loss.detach()),
+                "lag_mse": float(lag_mse.detach()),
                 "rate_bits": float(bn_curr.rate_bits_per_node.detach()),
                 "beta": beta_now,
                 "mem_norm": 0.0,
@@ -425,13 +539,29 @@ class RateMemoryWorldModelMethod(TrainMethod):
             marginal_weight=self.marginal_weight,
         )
 
-        # 3. Future Swarm Energy Score in affine-free EMA latent space
+        # 3. Future Swarm Energy Score in affine-free EMA latent space (5D grid tensor for multiscale patch+hotspot ES!)
         lat_es_loss = pred_lat_traj.new_zeros(())
         if self.latent_es_weight > 0.0 and "obs_swarm_fut" in batch:
-            fut_coords = batch["obs_swarm_fut"][:, perm_m, :k_use]
-            tgt_lat_traj = self.encode_ema_targets(fut_coords, box_length=box_len)
+            m_ema = min(self.ema_md_subsample, len(perm_m))
+            fut_coords = batch["obs_swarm_fut"][:, perm_m[:m_ema], :k_use]
+            bsz = fut_coords.shape[0]
+            curr_det_node = torch.cat(
+                [bn_curr.mu_s.detach(), bn_curr.mu_eq.detach().reshape(bsz, self.num_nodes, -1)],
+                dim=-1,
+            )
+            tgt_lat_traj = self.encode_ema_targets(
+                fut_coords,
+                box_length=box_len,
+                curr_raw_coords=batch["obs_hist"][:, -1],
+                curr_det_lat=curr_det_node,
+            )
+            # Reshape pred_lat_traj `[B, S, K, D_lat]` into 5D `[B, S, K, M_nodes, D_node]` matching `tgt_lat_traj`!
+            s_dim_tot = self.num_nodes * self.d_s
+            p_zs = pred_lat_traj[..., :s_dim_tot].view(bsz, self.model_swarm_size, k_use, self.num_nodes, self.d_s)
+            p_zeq = pred_lat_traj[..., s_dim_tot:].view(bsz, self.model_swarm_size, k_use, self.num_nodes, -1)
+            pred_lat_5d = torch.cat([p_zs, p_zeq], dim=-1)
             lat_es_loss, _ = trajectory_swarm_energy_loss(
-                pred_lat_traj,
+                pred_lat_5d,
                 tgt_lat_traj,
                 alpha=self.energy_alpha,
                 joint_weight=self.joint_weight,
@@ -444,7 +574,8 @@ class RateMemoryWorldModelMethod(TrainMethod):
         if self.jvp_weight > 0.0 and "jvp_tangent_dirs" in batch and "jvp_compliance" in batch:
             def _drift_of_coords(x_in: torch.Tensor) -> torch.Tensor:
                 bn_x = self.encode(x_in, atom_aux=aux_curr, box_length=box_len, deterministic=True)
-                d_s, d_eq, _ = self.dynamics.conservative_drift(bn_x.mu_s, bn_x.mu_eq, create_graph=True)
+                b_ctx = self.dynamics.infer_bath_context(bn_x.mu_s)
+                d_s, d_eq, _ = self.dynamics.conservative_drift(bn_x.mu_s, bn_x.mu_eq, bath_ctx=b_ctx, create_graph=True)
                 return _flatten_latent(d_s, d_eq)
 
             jvp_loss_val, jvp_stats = sobolev_jvp_loss(
@@ -468,6 +599,8 @@ class RateMemoryWorldModelMethod(TrainMethod):
         )
 
         mem_norm = self.dynamics.memory_kernel_norm()
+        bath_curr = self.dynamics.infer_bath_context(bn_curr.mu_s.detach())
+        t_eff_curr = self.dynamics.effective_temperature(bath_curr).detach()
         metrics = {
             "loss": float(total_loss.detach()),
             "field_es": float(field_es_loss.detach()),
@@ -480,5 +613,8 @@ class RateMemoryWorldModelMethod(TrainMethod):
             "attract": float(field_es_stats.get("attract", 0.0)),
             "repel": float(field_es_stats.get("repel", 0.0)),
             "mem_norm": float(mem_norm.detach()),
+            "t_eff": float(t_eff_curr.mean()),
         }
+        if t_eff_curr.ndim > 0 and t_eff_curr.numel() > 1:
+            metrics["t_eff_std"] = float(t_eff_curr.std(unbiased=False))
         return total_loss, metrics

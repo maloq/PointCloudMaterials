@@ -1,4 +1,4 @@
-"""Sobolev / tangent response regularization aligning latent drift sensitivity with simulator JVPs."""
+"""Scale-invariant Sobolev / tangent response regularization aligning latent drift sensitivity with simulator JVPs."""
 from __future__ import annotations
 
 from typing import Callable
@@ -13,15 +13,10 @@ def sobolev_jvp_loss(
     target_compliance: torch.Tensor,
     compliance_head: torch.nn.Module | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Regularize tangent response of conservative drift along simulator perturbation directions.
+    """Regularize relative tangent response of conservative drift along simulator perturbation directions.
 
-    Args:
-        encode_drift_fn: maps primary coordinates `obs` [B, ...] -> drift vector [B, D_z].
-        obs: [B, ...] primary coordinates X_t.
-        tangent_dirs: [B, P, ...] orthogonal perturbation directions V_p in observation space,
-            OR None when using compliance summary supervision only.
-        target_compliance: [B, P] or [B, ..., P] ground-truth simulator JVP response magnitudes / projections.
-        compliance_head: optional linear/MLP head mapping directional JVP norms or latent state to target shape.
+    Strictly invariant to global rescaling `drift -> c * drift` (by using log-space standardization),
+    guaranteeing zero artificial inflation of the conservative drift magnitude `|-M grad F_theta|`.
     """
     b = obs.shape[0]
     p_dirs = tangent_dirs.shape[1]
@@ -34,23 +29,23 @@ def sobolev_jvp_loss(
         v_dir.float(),
         create_graph=True,
     )
-    # Directional response energy per sample: log-stabilized RMS tangent norm ||J_drift(X_t) v_p||_2
     jvp_flat = jvp_drift.reshape(b, -1)
-    pred_mag = torch.sqrt(jvp_flat.pow(2).mean(dim=-1) + 1e-8)
+    pred_mag = torch.sqrt(jvp_flat.pow(2).mean(dim=-1) + 1e-10)
 
     tgt = target_compliance.float()
     if tgt.ndim == 2 and tgt.shape[1] == p_dirs:
-        tgt_mag = tgt[:, dir_idx]
+        tgt_mag = tgt[:, dir_idx].abs()
     else:
-        # Atom-wise compliance [B, N, P] -> global RMS compliance along direction dir_idx
-        tgt_mag = torch.sqrt(tgt[..., dir_idx].reshape(b, -1).pow(2).mean(dim=-1) + 1e-8)
+        tgt_mag = torch.sqrt(tgt[..., dir_idx].reshape(b, -1).pow(2).mean(dim=-1) + 1e-10)
 
     if compliance_head is not None:
-        pred_mag = compliance_head(pred_mag.unsqueeze(-1)).squeeze(-1)
+        pred_mag = compliance_head(pred_mag.unsqueeze(-1)).squeeze(-1).abs()
 
-    # Scale-normalized cosine + amplitude MSE so latent compliance tracks true Hessian/barrier softness
-    pred_std = (pred_mag - pred_mag.mean()) / (pred_mag.std() + 1e-6)
-    tgt_std = (tgt_mag - tgt_mag.mean()) / (tgt_mag.std() + 1e-6)
-    loss = (pred_std - tgt_std).pow(2).mean() + 0.1 * (pred_mag - tgt_mag).pow(2).mean()
-    corr = (pred_std * tgt_std).mean().detach()
-    return loss, {"jvp_loss": loss.detach(), "jvp_corr": corr}
+    # Log-domain z-score alignment: 100% invariant to multiplicative scale factor between atomic & latent units!
+    pred_log = torch.log(pred_mag + 1e-6)
+    tgt_log = torch.log(tgt_mag + 1e-6)
+    pred_std = (pred_log - pred_log.mean()) / (pred_log.std(unbiased=False) + 1e-5)
+    tgt_std = (tgt_log - tgt_log.mean()) / (tgt_log.std(unbiased=False) + 1e-5)
+    corr = (pred_std * tgt_std).mean()
+    loss = 1.0 - corr
+    return loss, {"jvp_loss": loss.detach(), "jvp_corr": corr.detach()}

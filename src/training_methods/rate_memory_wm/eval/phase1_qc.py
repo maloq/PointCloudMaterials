@@ -80,7 +80,7 @@ def run_phase1_lj3d_qc(zarr_path: str | Path, output_dir: str | Path) -> dict[st
         color="#e76f51",
         edgecolor="white",
         alpha=0.82,
-        label=f"Crystal-free liquid $n_{{\\mathrm{{core}}}}(0) \\le 5$ (N={n_prebirth})",
+        label=f"Crystal-free liquid $n_{{\\mathrm{{core}}}}(0) \\leq 5$ (N={n_prebirth})",
     )
     ax.axvspan(0.15, 0.85, color="#f4a261", alpha=0.18, label=f"0.15<=p_B<=0.85: {n_trans} ({n_prebirth_trans} pre-birth!)")
     ax.set_xlabel("Spontaneous Birth Committor $\\hat{p}_{\\mathrm{birth}} = N_{\\mathrm{born}} / 32$")
@@ -106,7 +106,7 @@ def run_phase1_lj3d_qc(zarr_path: str | Path, output_dir: str | Path) -> dict[st
     fig.colorbar(sc, ax=ax, label="Birth Committor $\\hat{p}_{\\mathrm{birth}}$")
     ax.set_xlabel("Initial Crystalline Core $n_{\\mathrm{core}}(0)$")
     ax.set_ylabel("Initial Prestructured Shell $n_{\\mathrm{pre}}(0)$")
-    ax.set_title(f"(c) Pre-Birth Predetermination ($r(n_{{\\mathrm{{pre}}}}, \\hat p_B \\mid n_{{\\mathrm{{core}}}}\\le 5) = {prebirth_npre_pcomm_corr:.2f}$)")
+    ax.set_title(f"(c) Pre-Birth Predetermination ($r(n_{{\\mathrm{{pre}}}}, \\hat p_B \\mid n_{{\\mathrm{{core}}}}\\leq 5) = {prebirth_npre_pcomm_corr:.2f}$)")
     ax.legend(loc="lower right", frameon=True)
 
     # Panel D: Pre-Birth Committor vs Prestructured Shell strictly inside Crystal-Free Liquid (n_core <= 5)!
@@ -119,7 +119,7 @@ def run_phase1_lj3d_qc(zarr_path: str | Path, output_dir: str | Path) -> dict[st
         s=24,
         alpha=0.85,
     )
-    ax.set_xlabel("Pre-Birth Prestructured Liquid Mass $n_{\\mathrm{pre}}(0)$  [$n_{\\mathrm{core}}(0) \\le 5$]")
+    ax.set_xlabel("Pre-Birth Prestructured Liquid Mass $n_{\\mathrm{pre}}(0)$  [$n_{\\mathrm{core}}(0) \\leq 5$]")
     ax.set_ylabel("Birth Committor $\\hat{p}_{\\mathrm{birth}}$")
     ax.set_title("(d) Crystal-Free Liquid Destiny vs Precursor Mass (color = min cell $DP$)")
 

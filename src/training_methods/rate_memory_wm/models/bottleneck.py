@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 LN2 = math.log(2.0)
 
@@ -44,21 +45,31 @@ class ChannelStandardizer(nn.Module):
 
 
 class EquivariantRMSNorm(nn.Module):
-    """SO(3)-equivariant RMS normalization scaling multiplet vectors by a scalar factor."""
+    """SO(3)-equivariant RMS normalization with running statistics so eval preserves crystal-vs-liquid amplitude."""
 
-    def __init__(self, eps: float = 1e-6):
+    def __init__(self, num_blocks: int = 2, eps: float = 1e-6, momentum: float = 0.05):
         super().__init__()
+        self.num_blocks = int(num_blocks)
         self.eps = float(eps)
+        self.momentum = float(momentum)
+        self.register_buffer("running_msq", torch.ones(max(1, self.num_blocks)))
 
     def forward(self, h_eq: torch.Tensor, degree_dims: tuple[int, ...]) -> torch.Tensor:
         if h_eq.numel() == 0 or not degree_dims:
             return h_eq
         blocks = torch.split(h_eq, degree_dims, dim=-1)
         normed = []
-        for blk in blocks:
-            # Mean squared multiplet norm across batch & grid nodes: strictly SO(3)-invariant
-            msq = blk.pow(2).sum(dim=-1, keepdim=True).mean(dim=tuple(range(blk.ndim - 2)), keepdim=True)
-            normed.append(blk / torch.sqrt(msq + self.eps))
+        for b_idx, blk in enumerate(blocks):
+            if self.training and blk.shape[0] * (blk.shape[1] if blk.ndim >= 4 else 1) > 1:
+                msq = blk.pow(2).mean()
+                with torch.no_grad():
+                    if b_idx < self.running_msq.numel():
+                        self.running_msq[b_idx].mul_(1.0 - self.momentum).add_(msq.detach(), alpha=self.momentum)
+                scale = torch.rsqrt(msq + self.eps)
+            else:
+                r_msq = self.running_msq[b_idx] if b_idx < self.running_msq.numel() else blk.pow(2).mean()
+                scale = torch.rsqrt(r_msq + self.eps)
+            normed.append(blk * scale)
         return torch.cat(normed, dim=-1)
 
 
@@ -87,11 +98,13 @@ class EquivariantVIB(nn.Module):
         if self.d_v > 0 and self.num_blocks > 0:
             self.proj_gate_eq = nn.Linear(hidden_s, self.d_v * self.num_blocks)
             self.proj_logvar_eq = nn.Linear(hidden_s, self.d_v * self.num_blocks)
-            self.norm_eq = EquivariantRMSNorm()
+            self.norm_eq = EquivariantRMSNorm(num_blocks=self.num_blocks)
+            self.out_norm_eq = EquivariantRMSNorm(num_blocks=self.num_blocks)
         else:
             self.proj_gate_eq = None
             self.proj_logvar_eq = None
             self.norm_eq = None
+            self.out_norm_eq = None
 
     def forward(self, h_s: torch.Tensor, h_eq: torch.Tensor, *, deterministic: bool = False) -> BottleneckOutput:
         mu_s = self.norm_s(self.proj_mu_s(h_s))
@@ -106,29 +119,29 @@ class EquivariantVIB(nn.Module):
         kl_s = 0.5 * (mu_s.pow(2) + logvar_s.exp() - 1.0 - logvar_s).sum(dim=-1)
 
         if self.d_v > 0 and self.num_blocks > 0:
-            gates = torch.tanh(self.proj_gate_eq(h_s)).view(*h_s.shape[:-1], self.d_v, self.num_blocks)
-            logvar_eq = self.proj_logvar_eq(h_s).clamp(-8.0, 4.0).view(*h_s.shape[:-1], self.d_v, self.num_blocks)
+            gates = F.softplus(self.proj_gate_eq(h_s)).view(*h_s.shape[:-1], self.d_v, self.num_blocks)
+            logvar_eq = self.proj_logvar_eq(h_s).clamp(-8.0, 2.0).view(*h_s.shape[:-1], self.d_v, self.num_blocks)
             h_eq_norm = self.norm_eq(h_eq, self.degree_dims)
-            blocks = torch.split(h_eq_norm, self.degree_dims, dim=-1)
+            raw_blocks = torch.split(h_eq_norm, self.degree_dims, dim=-1)
+            gated_raw = torch.cat([gates[..., i : i + 1] * blk for i, blk in enumerate(raw_blocks)], dim=-1)
+            # Affine-free SO(3)-equivariant standardization AFTER gating prevents l=4,6 collapse under any beta!
+            mu_eq = self.out_norm_eq(gated_raw, self.degree_dims)
+            blocks = torch.split(mu_eq, self.degree_dims, dim=-1)
 
             z_eq_blocks = []
-            mu_eq_blocks = []
             kl_eq = torch.zeros_like(kl_s)
-            for b_idx, (blk, m_dim) in enumerate(zip(blocks, self.degree_dims)):
-                g_b = gates[..., b_idx : b_idx + 1]
+            for b_idx, (mu_b, m_dim) in enumerate(zip(blocks, self.degree_dims)):
+                del m_dim
                 lv_b = logvar_eq[..., b_idx : b_idx + 1]
-                mu_b = g_b * blk
-                mu_eq_blocks.append(mu_b)
                 if sample_noise:
                     z_eq_blocks.append(mu_b + torch.exp(0.5 * lv_b) * torch.randn_like(mu_b))
                 else:
                     z_eq_blocks.append(mu_b)
-                norm_sq = mu_b.pow(2).sum(dim=-1)  # [B, M, d_v], strictly SO(3)-invariant
-                kl_blk = 0.5 * (norm_sq + float(m_dim) * (lv_b.squeeze(-1).exp() - 1.0 - lv_b.squeeze(-1)))
+                norm_sq = mu_b.pow(2).mean(dim=-1)
+                kl_blk = 0.5 * (norm_sq + (lv_b.squeeze(-1).exp() - 1.0 - lv_b.squeeze(-1)))
                 kl_eq = kl_eq + kl_blk.sum(dim=-1)
 
             z_eq = torch.cat(z_eq_blocks, dim=-1)
-            mu_eq = torch.cat(mu_eq_blocks, dim=-1)
         else:
             empty = h_s.new_zeros((*h_s.shape[:-1], 0, 0))
             z_eq = empty
