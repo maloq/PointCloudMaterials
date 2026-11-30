@@ -1,0 +1,134 @@
+method: rate_memory_wm
+protocol: rmwm_lj3d_spontaneous_birth_multitemp_ttt_v5_19
+seed: 42
+epochs: 35
+amp: false
+output_dir: output/rate_memory_wm/lj3d_multitemp_ttt_m4_vib_v5_19
+phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_multitemp_ttt_v5
+rmwm:
+  variant: rmwm
+  modality: M4
+  encoder_kind: grid3d
+  grid_size: 8
+  box_length: 12.74
+  hidden_s: 32
+  d_s: 16
+  d_v: 2
+  l_degrees:
+  - 4
+  - 6
+  num_gnn_layers: 2
+  r_atom: 1.8
+  r_grid: 3.2
+  normalize_aux: true
+  velocity_flow_features: true
+  state_dependent_t_eff: true
+  bistable_free_energy: true
+  double_well_base: true
+  matched_shell_base: true
+  anisotropic_confine: false
+  bounded_free_energy_inputs: true
+  bath_quantile_pool: true
+  separable_fdt_stencil: true
+  compile: true
+  bath_coupling_max_norm: 0.65
+  bath_dim: 16
+  bottleneck: vib
+  beta: 0.015
+  beta_warmup_start_steps: 40
+  beta_warmup_end_steps: 260
+  memory_mode: prony_bath_stable
+  memory_len: 4
+  prony_modes: 4
+  num_shells: 2
+  dt_macro: 0.4
+  rollout_steps: 16
+  model_swarm_size: 6
+  md_subsample: 16
+  ema_md_subsample: 2
+  max_ema_encode_frames: 48
+  energy_alpha: 0.85
+  joint_weight: 0.6
+  marginal_weight: 0.4
+  jvp_weight: 0.25
+  out_fields: 8
+  gle_hidden: 96
+data:
+  swarm_path: ${storage:datasets}/lj3d_spontaneous_birth_multitemp_ttt_n2048_1440x24.zarr
+  save_generated_to: ${storage:datasets}/lj3d_spontaneous_birth_multitemp_ttt_n2048_1440x24.zarr
+  batch_size: 6
+  test_fraction: 0.2
+  seed: 42
+  generator:
+    kind: lj3d
+    n_atoms: 2048
+    rho_star: 0.99
+    t_star: 0.46
+    t_star_schedule:
+    - 0.08
+    - 0.16
+    - 0.26
+    - 0.36
+    - 0.46
+    - 0.54
+    - 0.62
+    - 0.72
+    - 0.84
+    thermal_jump_fraction: 0.22
+    thermal_jump_temps:
+    - 0.08
+    - 0.18
+    - 0.46
+    - 0.58
+    - 0.68
+    - 0.76
+    - 0.84
+    r_cut: 2.5
+    dt_md: 0.004
+    gamma_langevin: 0.35
+    n_anchors: 1440
+    n_parent_melts: 432
+    parent_macros: 155
+    swarm_size: 24
+    history_len: 5
+    future_steps: 20
+    steps_per_macro: 100
+    vib_window_steps: 50
+    committor_extra_macros: 12
+    birth_core_threshold: 30.0
+    onset_core_cutoff: 5.0
+    jvp_steps: 25
+    jvp_directions: 4
+    grid_size: 8
+    melt_t_star: 3.0
+    melt_equil_steps: 500
+    quench_steps: 800
+    quench_gamma: 6.0
+    pre_equil_macros: 2
+    thermal_jump_equil_steps: 100
+    thermal_jump_equil_gamma: 4.0
+    postbirth_max_core: 260.0
+    bulk_quota_fraction: 0.25
+    prebirth_quota_fraction: 0.35
+    onset_quota_fraction: 0.22
+    parallel_trajs: 240
+    future_coords_float16: true
+    seed: 42
+optim:
+  lr: 0.00025
+  weight_decay: 0.0001
+  min_lr: 1.0e-05
+  warmup_epochs: 3
+  grad_clip: 1.0
+eval:
+  run_probes: true
+  run_rollouts: true
+  probe_epochs: 200
+  pre_core_cutoff: 5.0
+  long_horizon_steps: 300
+tracking:
+- kind: jsonl
+- kind: wandb
+  project: PointCloudMaterials
+  entity: teshbek
+  mode: online

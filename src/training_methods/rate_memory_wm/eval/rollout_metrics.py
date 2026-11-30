@@ -83,19 +83,24 @@ def evaluate_autonomous_rollouts(
         for t_i in range(len(past_lists[0])):
             past_merged.append(torch.cat([pl[t_i] for pl in past_lists], dim=0)[:64])
 
-    # 1. Long-horizon autonomous rollout stability (up to 300 macrosteps without touching atoms!)
+    # 1. Long-horizon autonomous rollout stability (up to 300 macrosteps without touching atoms; chunked to 16 anchors for safe VRAM!)
+    n_long = min(16, len(zs0))
+    past_long = [p[:n_long] for p in past_merged] if past_merged else None
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     pred_lat_long, _, pred_zs_long = method.rollout(
-        zs0,
-        zeq0,
-        past_zs=past_merged,
+        zs0[:n_long],
+        zeq0[:n_long],
+        past_zs=past_long,
         steps=long_horizon_steps,
         swarm_size=min(4, rollout_swarm),
         stochastic=True,
     )
     finite_fraction = float(torch.isfinite(pred_lat_long).float().mean().item())
-    init_rms = float(torch.sqrt(zs0.pow(2).mean() + 1e-8).item())
+    init_rms = float(torch.sqrt(zs0[:n_long].pow(2).mean() + 1e-8).item())
     end_rms = float(torch.sqrt(pred_zs_long[:, :, -1].pow(2).mean() + 1e-8).item())
     rms_ratio = end_rms / max(init_rms, 1e-6)
+    del pred_lat_long, pred_zs_long
 
     # 2. 2D Transition-Path Wasserstein-2 distance W_2 in (n_core, n_pre) plane
     path_w2 = None

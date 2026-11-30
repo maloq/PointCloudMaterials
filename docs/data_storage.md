@@ -1,5 +1,19 @@
 # Data and result storage
 
+## IDS retired training caches, November 27
+
+Four retired directories were removed from IDS `~/training-cache` after their
+remaining provenance and the JEPA `reservoir.pt` checkpoint were packed and
+verified under `~/retired-cache-provenance-20261127/`. The two IDS symlinks
+for the retired full-forecast and crystallization-transfer caches were also
+removed. The [cleanup receipt](storage/ids_retired_cache_20261127/receipt.json)
+lists the archive paths, SHA-256 hashes and original STORE link targets.
+
+Both dated `training-cache-archive-*` directories on STORE were subsequently
+deleted on November 27. The [STORE removal receipt](storage/ids_retired_cache_20261127/store-removal.json)
+identifies the verified IDS bundle of provenance records, including the
+forecast atom IDs and timelines.
+
 ## Administrator guidance, October 23
 
 Do not run `du`, `find`, `ls -R`, or equivalent recursive scans over STORE.

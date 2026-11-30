@@ -1,5 +1,7 @@
 # Simulations and datasets
 
+[Cluster MD inventory, November 27, 2026](inventory_20261127/README.md) covers retained metal and Lennard-Jones trajectories, branch ancestry, archive locations, and retired datasets. The [path list](inventory_20261127/paths.md) includes individual source publications.
+
 - [Dense deterministic Ni response observations](ni_phase_nve_20261013.md):630 full-cell100fs continuations for atomic Q,V and latent tangent prediction.
 
 [Thirty additional Ni crystallization runs](ni_births_lowT_010_20261012.md):

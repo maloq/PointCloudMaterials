@@ -45,6 +45,15 @@ def swarm_energy_score(
     }
 
 
+def _alpha_from_sq(diff_sq: torch.Tensor, alpha: float, eps: float = 1e-8) -> torch.Tensor:
+    if abs(alpha - 2.0) < 1e-6:
+        return diff_sq
+    dist = torch.sqrt(diff_sq + eps)
+    if abs(alpha - 1.0) < 1e-6:
+        return dist
+    return dist.pow(float(alpha))
+
+
 def _flat_traj_es(
     p_t: torch.Tensor,
     t_t: torch.Tensor,
@@ -53,47 +62,116 @@ def _flat_traj_es(
     joint_weight: float,
     marginal_weight: float,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Evaluate Joint + Marginal Swarm Energy Score on [B, S, K, D_feat] vs [B, M_sw, K, D_feat]."""
+    """Evaluate Joint + Marginal Swarm Energy Score on [B, S, K, D_feat] vs [B, M_sw, K, D_feat].
+
+    Computes per-timestep squared feature distances ONCE and reuses them for both marginal and joint scores
+    (exact mathematical identity, 2x less memory and compute!).
+    """
     b, s, k = p_t.shape[:3]
     m_sw = t_t.shape[1]
+    p_k = p_t.reshape(b, s, k, -1).float().movedim(2, 1)  # [B, K, S, D]
+    t_k = t_t.reshape(b, m_sw, k, -1).float().movedim(2, 1)  # [B, K, M_sw, D]
+    d_feat = max(float(p_k.shape[-1]), 1.0)
+
+    cross_sq_k = (p_k.unsqueeze(3) - t_k.unsqueeze(2)).pow(2).sum(dim=-1)  # [B, K, S, M_sw]
+    if s > 1:
+        self_sq_k = (p_k.unsqueeze(3) - p_k.unsqueeze(2)).pow(2).sum(dim=-1)  # [B, K, S, S]
+        off_mask = ~torch.eye(s, dtype=torch.bool, device=p_t.device)
+    else:
+        self_sq_k = None
+        off_mask = None
+
     total = p_t.new_zeros((), dtype=torch.float32)
     stats: dict[str, torch.Tensor] = {}
 
     if joint_weight > 0.0:
-        j_loss, j_info = swarm_energy_score(p_t.reshape(b, s, -1), t_t.reshape(b, m_sw, -1), alpha=alpha)
+        scale_j_sq = float(k) * d_feat
+        cross_j = _alpha_from_sq(cross_sq_k.sum(dim=1) / scale_j_sq, alpha).mean(dim=(1, 2))
+        if self_sq_k is not None and off_mask is not None:
+            repel_j = _alpha_from_sq(self_sq_k.sum(dim=1) / scale_j_sq, alpha)[:, off_mask].mean(dim=-1)
+        else:
+            repel_j = torch.zeros_like(cross_j)
+        j_loss = (cross_j - 0.5 * repel_j).mean()
         total = total + float(joint_weight) * j_loss
         stats["joint_es"] = j_loss.detach()
-        stats["attract"] = j_info["attract"]
-        stats["repel"] = j_info["repel"]
+        stats["attract"] = cross_j.mean().detach()
+        stats["repel"] = repel_j.mean().detach()
 
     if marginal_weight > 0.0:
-        m_loss, m_info = swarm_energy_score(
-            p_t.movedim(2, 0).reshape(k * b, s, -1),
-            t_t.movedim(2, 0).reshape(k * b, m_sw, -1),
-            alpha=alpha,
-        )
+        cross_m = _alpha_from_sq(cross_sq_k / d_feat, alpha).mean(dim=(2, 3))  # [B, K]
+        if self_sq_k is not None and off_mask is not None:
+            repel_m = _alpha_from_sq(self_sq_k / d_feat, alpha)[:, :, off_mask].mean(dim=-1)  # [B, K]
+        else:
+            repel_m = torch.zeros_like(cross_m)
+        m_loss = (cross_m - 0.5 * repel_m).mean()
         total = total + float(marginal_weight) * m_loss
         stats["marginal_es"] = m_loss.detach()
-        stats.setdefault("attract", m_info["attract"])
-        stats.setdefault("repel", m_info["repel"])
+        stats.setdefault("attract", cross_m.mean().detach())
+        stats.setdefault("repel", repel_m.mean().detach())
 
     return total, stats
 
 
-def _spatial_hotspot_profile(traj_grid: torch.Tensor) -> torch.Tensor:
-    """Extract permutation-invariant droplet-vs-bulk contrast profile [B, S, K, 5 * C] across M grid cells.
+def _spatial_hotspot_profile(
+    traj_grid: torch.Tensor,
+    *,
+    include_spatial_coherence: bool = False,
+    uniform_quantiles: bool = False,
+) -> torch.Tensor:
+    """Extract spatial distribution & coherence profile `[B, S, K, n_stats * C]` across M grid cells.
 
-    Statistics per channel: [mean, std, top-6% hotspot mean, bottom-6% coldspot mean, bulk median].
-    Prevents uniform whole-box brightening and enforces sharp solid-droplet vs liquid-bulk contrast!
+    - `uniform_quantiles=True` (n_stats=9, completely domain-agnostic):
+        [mean, std, q10, q25, q50, q75, q90, locally-smoothed q90, 6-neighbor Moran's I].
+    - `include_spatial_coherence=True` (n_stats=7):
+        [mean, std, top-6% mean, bottom-6% mean, median, locally-smoothed top-6%, Moran's I].
+    - Default (n_stats=5):
+        [mean, std, top-6% mean, bottom-6% mean, median].
     """
     m_nodes = traj_grid.shape[3]
-    k_hot = max(1, m_nodes // 16)  # 32 cells on 8^3=512 (~critical nucleus + prestructured shell volume)
     mean_m = traj_grid.mean(dim=3)
-    std_m = torch.sqrt(traj_grid.var(dim=3, unbiased=False) + 1e-6)
-    top_hot = torch.topk(traj_grid, k=k_hot, dim=3, largest=True).values.mean(dim=3)
-    bot_cold = -torch.topk(-traj_grid, k=k_hot, dim=3, largest=True).values.mean(dim=3)
-    med_bulk = traj_grid.median(dim=3).values
-    return torch.cat([mean_m, std_m, top_hot, bot_cold, med_bulk], dim=-1)
+    var_m = traj_grid.var(dim=3, unbiased=False)
+    std_m = torch.sqrt(var_m + 1e-6)
+    s_vals = torch.sort(traj_grid, dim=3).values
+
+    if not include_spatial_coherence and not uniform_quantiles:
+        k_hot = max(1, m_nodes // 16)
+        bot_cold = s_vals[:, :, :, :k_hot, :].mean(dim=3)
+        top_hot = s_vals[:, :, :, -k_hot:, :].mean(dim=3)
+        med_bulk = s_vals[:, :, :, (m_nodes - 1) // 2, :]
+        return torch.cat([mean_m, std_m, top_hot, bot_cold, med_bulk], dim=-1)
+
+    b, s, k, _, c = traj_grid.shape
+    g = round(m_nodes ** (1.0 / 3.0))
+    if g * g * g != m_nodes or g < 3:
+        raise ValueError(f"Spatial coherence / quantile profile requires a cubic G^3 grid (G>=3), got M={m_nodes}")
+    xg = traj_grid.view(b, s, k, g, g, g, c)
+    px = torch.cat([xg[:, :, :, -1:], xg, xg[:, :, :, :1]], dim=3)
+    py = torch.cat([xg[:, :, :, :, -1:], xg, xg[:, :, :, :, :1]], dim=4)
+    pz = torch.cat([xg[:, :, :, :, :, -1:], xg, xg[:, :, :, :, :, :1]], dim=5)
+    nb_mean = (
+        px[:, :, :, :-2] + px[:, :, :, 2:]
+        + py[:, :, :, :, :-2] + py[:, :, :, :, 2:]
+        + pz[:, :, :, :, :, :-2] + pz[:, :, :, :, :, 2:]
+    ) * (1.0 / 6.0)
+    nb_flat = nb_mean.reshape(b, s, k, m_nodes, c)
+    smooth_flat = (traj_grid + 6.0 * nb_flat) * (1.0 / 7.0)
+    smooth_sorted = torch.sort(smooth_flat, dim=3).values
+    x0 = traj_grid - mean_m.unsqueeze(3)
+    nb0 = nb_flat - mean_m.unsqueeze(3)
+    face_corr = (x0 * nb0).mean(dim=3) / (var_m + 1e-3)
+
+    if uniform_quantiles:
+        idx_q = [int(round(q * (m_nodes - 1))) for q in (0.10, 0.25, 0.50, 0.75, 0.90)]
+        qs = [s_vals[:, :, :, iq, :] for iq in idx_q]
+        smooth_q90 = smooth_sorted[:, :, :, idx_q[-1], :]
+        return torch.cat([mean_m, std_m, *qs, smooth_q90, face_corr], dim=-1)
+
+    k_hot = max(1, m_nodes // 16)
+    bot_cold = s_vals[:, :, :, :k_hot, :].mean(dim=3)
+    top_hot = s_vals[:, :, :, -k_hot:, :].mean(dim=3)
+    med_bulk = s_vals[:, :, :, (m_nodes - 1) // 2, :]
+    smooth_top = smooth_sorted[:, :, :, -k_hot:, :].mean(dim=3)
+    return torch.cat([mean_m, std_m, top_hot, bot_cold, med_bulk, smooth_top, face_corr], dim=-1)
 
 
 def trajectory_swarm_energy_loss(

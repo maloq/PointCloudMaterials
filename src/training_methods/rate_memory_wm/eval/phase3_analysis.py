@@ -105,7 +105,7 @@ def build_phase3_report(
             return np.array([]), np.array([])
         return np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
 
-    # Panel A: Rate-Distortion / Committor Information Gain vs R
+    # Panel A: Rate-Distortion / Committor Information Gain vs R (log x-axis to resolve R_crit ~ 3.5 bits/node!)
     ax = axes[0, 0]
     for mod in ("M1", "M2", "M3", "M4"):
         xs, ys = _series(mod, "delta_i_comm_all_bits")
@@ -115,61 +115,84 @@ def build_phase3_report(
         mx = [_to_float(r.get("rate_bits_per_node")) for r in mat_rows]
         my = [_to_float(r.get("delta_i_comm_all_bits")) for r in mat_rows]
         ax.plot(mx, my, "*--", color="#7c3aed", lw=2.0, ms=9, label="M4 Matryoshka RFSQ")
-    ax.set_xlabel("Bottleneck Rate R [bits / grid node]")
+    ax.set_xscale("log")
+    ax.set_xlabel("Bottleneck Rate R [bits / grid node, log scale]")
     ax.set_ylabel("Committor Info Gain ΔI_comm [bits]")
     ax.set_title("(a) Rate-Information Curves Across Modalities M1–M4")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=8.5)
+    ax.grid(alpha=0.25, which="both")
+    ax.legend(fontsize=8.3, loc="lower right")
 
-    # Panel B: Dynamic Propensity R^2 & Pre-Birth Order R^2 vs R
+    # Panel B: Committor R^2 Survival Under Compression (highlighting critical cliff R_crit!)
     ax = axes[0, 1]
     for mod in ("M1", "M2", "M3", "M4"):
-        xs, ys = _series(mod, "n_pre_r2")
+        xs, ys = _series(mod, "committor_r2")
         if len(xs):
-            ax.plot(xs, ys, f"{mod_markers[mod]}-", color=mod_colors[mod], lw=2.2, label=f"{mod} n_pre R²")
-    ax.set_xlabel("Bottleneck Rate R [bits / grid node]")
-    ax.set_ylabel("Prestructured Liquid Shell n_pre R²")
-    ax.set_title("(b) Prestructured Precursor Survival Under Compression")
-    ax.grid(alpha=0.25)
-    ax.legend(fontsize=8.5)
+            ax.plot(xs, ys, f"{mod_markers[mod]}-", color=mod_colors[mod], lw=2.2, label=f"{mod} Committor R²")
+    ax.set_xscale("log")
+    ax.set_xlabel("Bottleneck Rate R [bits / grid node, log scale]")
+    ax.set_ylabel("Out-of-Sample Committor R²")
+    ax.set_title("(b) Committor Survival & Critical Rate Knee R_crit")
+    ax.grid(alpha=0.25, which="both")
+    ax.legend(fontsize=8.3, loc="lower right")
 
-    # Panel C: Mori-Zwanzig Memory Scaling ||K_theta||_L2 vs R (M4) + Path W2
+    # Panel C: Mori-Zwanzig Memory Scaling ||K_theta||_L2 vs R (M4) + Path W2 (M4 vs Markovian M2)
     ax = axes[1, 0]
     xs_m, ys_m = _series("M4", "memory_kernel_norm")
-    xs_w, ys_w = _series("M4", "transition_path_w2")
+    xs_w4, ys_w4 = _series("M4", "transition_path_w2")
+    xs_w2, ys_w2 = _series("M2", "transition_path_w2")
+    lines_c = []
     if len(xs_m):
-        ax.plot(xs_m, ys_m, "o-", color="#dc2626", lw=2.3, label="||K_θ||_L2 (Prony-S4D memory norm)")
-    ax.set_xlabel("Bottleneck Rate R [bits / grid node]")
+        lines_c += ax.plot(xs_m, ys_m, "o-", color="#dc2626", lw=2.3, label="M4 ||K_θ||_L2 (Prony-S4D memory)")
+    ax.set_xscale("log")
+    ax.set_xlabel("Bottleneck Rate R [bits / grid node, log scale]")
     ax.set_ylabel("Mori-Zwanzig Memory Norm ||K_θ||_L2", color="#dc2626")
-    if len(xs_w):
-        ax2 = ax.twinx()
-        ax2.plot(xs_w, ys_w, "s--", color="#2563eb", lw=2.0, label="2D Path W2 (lower is better)")
-        ax2.set_ylabel("2D Transition-Path W2", color="#2563eb")
+    ax2 = ax.twinx()
+    if len(xs_w4):
+        lines_c += ax2.plot(xs_w4, np.minimum(ys_w4, 9.0), "s--", color="#2563eb", lw=2.0, label="M4 2D Path W2 (with memory)")
+    if len(xs_w2):
+        lines_c += ax2.plot(xs_w2, np.minimum(ys_w2, 9.0), "^:", color="#0284c7", lw=1.7, alpha=0.85, label="M2 2D Path W2 (Markovian)")
+    ax2.set_ylabel("2D Transition-Path W2 (lower is better)", color="#2563eb")
     ax.set_title("(c) Mori-Zwanzig Memory Compensation & Path W2 vs Rate")
-    ax.grid(alpha=0.25)
+    ax.grid(alpha=0.25, which="both")
+    if lines_c:
+        ax.legend(lines_c, [l.get_label() for l in lines_c], fontsize=8.0, loc="upper right")
 
-    # Panel D: Matched ICML Baselines Bar Comparison
+    # Panel D: Matched ICML Baselines Bar Comparison (including RMWM M4 & Latent Shooting R^2!)
     ax = axes[1, 1]
-    comp_rows = list(base_rows)
+    comp_rows = []
     m4_ref = [r for r in matrix_rows if r.get("modality") == "M4" and abs(_to_float(r.get("beta")) - 0.03) < 1e-6]
     if m4_ref:
-        comp_rows.insert(0, dict(m4_ref[0], run_tag="RMWM (M4, β=0.03)"))
-    labels = [r.get("run_tag", r.get("variant", "?")).replace("variant=", "") for r in comp_rows]
+        comp_rows.append(dict(m4_ref[0], run_tag="RMWM M4 (β=0.03)"))
+    flag_ref = [r for r in rows if r.get("group") == "flagship_50ep"]
+    if flag_ref:
+        comp_rows.append(dict(flag_ref[0], run_tag="RMWM M4 (v4 50ep)"))
+    order_b = ["variant=branch_jepa", "variant=det_jepa", "variant=beta_vae", "variant=spib", "variant=vamp_tae", "bottleneck=rfsq_matryoshka"]
+    base_by_tag = {r.get("run_tag"): r for r in base_rows}
+    for k_b in order_b:
+        if k_b in base_by_tag:
+            comp_rows.append(base_by_tag[k_b])
+    labels = [
+        r.get("run_tag", r.get("variant", "?"))
+        .replace("variant=", "")
+        .replace("bottleneck=rfsq_matryoshka", "rfsq_matryoshka")
+        for r in comp_rows
+    ]
     c_r2 = [_to_float(r.get("committor_r2")) for r in comp_rows]
     np_r2 = [_to_float(r.get("n_pre_r2")) for r in comp_rows]
-    dp_r2 = [_to_float(r.get("dp_r2")) for r in comp_rows]
+    sh_r2 = [_to_float(r.get("latent_shooting_r2")) for r in comp_rows]
     x_pos = np.arange(len(labels))
-    w = 0.25
+    w = 0.26
     if len(labels):
         ax.bar(x_pos - w, np.nan_to_num(c_r2), width=w, label="Committor R²", color="#2563eb")
         ax.bar(x_pos, np.nan_to_num(np_r2), width=w, label="n_pre R²", color="#059669")
-        ax.bar(x_pos + w, np.nan_to_num(dp_r2), width=w, label="DP R²", color="#d97706")
+        ax.bar(x_pos + w, np.nan_to_num(sh_r2), width=w, label="Latent Shooting R²", color="#dc2626")
         ax.set_xticks(x_pos)
-        ax.set_xticklabels(labels, rotation=22, ha="right", fontsize=8.5)
+        ax.set_xticklabels(labels, rotation=24, ha="right", fontsize=8.3)
     ax.set_ylabel("Out-of-Sample Test R²")
+    ax.set_ylim(0.0, 1.02)
     ax.set_title("(d) Matched Multi-T 3D LJ Baseline Comparison")
     ax.grid(axis="y", alpha=0.25)
-    ax.legend(fontsize=8.2)
+    ax.legend(fontsize=8.2, loc="lower left")
 
     fig.tight_layout()
     plot_path = plots_dir / "rate_memory_closure_phase3.png"

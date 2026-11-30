@@ -137,7 +137,7 @@ def evaluate_multitemp_checkpoint(
     temp_orig = np.asarray(store["temperature_audit"][:], dtype=np.float32)
 
     print(f"[Multi-T Eval] Fitting frozen readouts strictly on TRAIN ({len(tr_idx)} anchors)...", flush=True)
-    z_tr_list, x_box_tr, y_box_tr = [], [], []
+    z_tr_list = []
     with torch.no_grad():
         for s in range(0, len(tr_idx), 32):
             sl = tr_idx[s : s + 32]
@@ -152,38 +152,6 @@ def evaluate_multitemp_checkpoint(
             bn = model.encode(cc, atom_aux=ac, box_length=bc, deterministic=True)
             z_inv = _node_invariant_features(bn.mu_s, bn.mu_eq, degree_dims)
             z_tr_list.append(z_inv)
-
-            b_ctx = model.dynamics.infer_bath_context(bn.mu_s)
-            t_eff_b = model.dynamics.effective_temperature(b_ctx)
-            t3 = t_eff_b.view(-1, 1, 1) if t_eff_b.ndim == 1 else t_eff_b
-            t4 = t_eff_b.view(-1, 1, 1, 1) if t_eff_b.ndim == 1 else t_eff_b
-            ms = model.dynamics._eval_mob_s(bn.mu_s, b_ctx)
-            meq = model.dynamics._eval_mob_eq(bn.mu_s, b_ctx).view(*bn.mu_s.shape[:-1], model.d_v, len(degree_dims))
-            for noisy in (False, True):
-                if not noisy:
-                    zs_u, zeq_u = bn.mu_s, bn.mu_eq
-                else:
-                    zs_u = bn.mu_s + torch.sqrt(2.0 * t3 * dt_macro) * model.dynamics._smooth_stencil(
-                        torch.sqrt(ms) * torch.randn_like(bn.mu_s)
-                    )
-                    if model.dynamics.state_dependent_t_eff and model.dynamics.is_grid:
-                        meq_full = model.dynamics._expand_eq_mobility(meq)
-                        zeq_u = bn.mu_eq + torch.sqrt(2.0 * t4 * dt_macro) * model.dynamics._smooth_stencil_eq(
-                            torch.sqrt(meq_full) * torch.randn_like(bn.mu_eq)
-                        )
-                    else:
-                        blks = torch.split(bn.mu_eq, degree_dims, dim=-1)
-                        zeq_u = torch.cat(
-                            [zb + torch.sqrt(2.0 * meq[..., i : i + 1] * t4 * dt_macro) * torch.randn_like(zb) for i, zb in enumerate(blks)],
-                            dim=-1,
-                        )
-                fd_u = model.field_decoder(zs_u, zeq_u)
-                zi_u = torch.cat([_node_invariant_features(zs_u, zeq_u, degree_dims), fd_u], dim=-1).cpu().numpy()
-                k_hot = max(1, m_nodes // 16)
-                top_k = np.partition(zi_u, m_nodes - k_hot, axis=1)[:, -k_hot:, :].mean(axis=1)
-                xb = np.concatenate([zi_u.mean(axis=1), zi_u.std(axis=1), top_k], axis=-1)
-                x_box_tr.append(xb)
-                y_box_tr.append(ncp_orig[sl])
 
     z_tr = torch.cat(z_tr_list, dim=0)
     p_tr = torch.from_numpy(pcomm_orig[tr_idx]).to(dev)
@@ -217,24 +185,17 @@ def evaluate_multitemp_checkpoint(
         opt_d.step()
     dp_probe.eval()
 
-    xb_mat = np.concatenate(x_box_tr, axis=0)
-    yb_mat = np.concatenate(y_box_tr, axis=0)
-    b_mu = xb_mat.mean(0, keepdims=True)
-    b_sd = np.maximum(xb_mat.std(0, keepdims=True), 0.15)
-    xb_n = (xb_mat - b_mu) / b_sd
-    phi_b = np.concatenate([xb_n, np.ones((len(xb_n), 1))], axis=-1)
-    w_box = np.linalg.solve(phi_b.T @ phi_b + 50.0 * np.eye(phi_b.shape[1]), phi_b.T @ yb_mat)
-    d_zf = d_inv + model.out_fields
-
-    def read_box_ncp(zinv_f: np.ndarray) -> np.ndarray:
-        lead = zinv_f.shape[:-2]
-        fl = zinv_f.reshape(-1, m_nodes, d_zf)
-        k_hot = max(1, m_nodes // 16)
-        top_k = np.partition(fl, m_nodes - k_hot, axis=1)[:, -k_hot:, :].mean(axis=1)
-        xb = np.concatenate([fl.mean(axis=1), fl.std(axis=1), top_k], axis=-1)
-        xn = (xb - b_mu) / b_sd
-        phi = np.concatenate([xn, np.ones((len(xn), 1))], axis=-1)
-        return np.clip((phi @ w_box).reshape(*lead, 2), 0.0, None)
+    @torch.no_grad()
+    def read_ncp_probe(z_inv_tensor: torch.Tensor) -> np.ndarray:
+        """Apply train-fitted RMS-normalized SO(3)-invariant GridAttentionPoolProbe across any leading shape [..., M, D_inv]."""
+        lead = z_inv_tensor.shape[:-2]
+        flat = z_inv_tensor.reshape(-1, m_nodes, d_inv)
+        chunks = []
+        for st_p in range(0, len(flat), 256):
+            ed_p = min(st_p + 256, len(flat))
+            out_p = ncp_probe(flat[st_p:ed_p]) * y_std + y_mean
+            chunks.append(out_p.clamp_min(0.0).cpu().numpy())
+        return np.concatenate(chunks, axis=0).reshape(*lead, 2)
 
     # Calibrate 1D logistic rollout max-n_core -> p_birth strictly on TRAIN rollouts
     tr_sub = tr_idx[np.linspace(0, len(tr_idx) - 1, min(192, len(tr_idx))).round().astype(int)]
@@ -255,11 +216,10 @@ def evaluate_multitemp_checkpoint(
             for fi in range(4):
                 cfi, afi, _ = model._select_frame_inputs(b_r, frame_idx=fi)
                 p_zs_r.append(model.encode(cfi, atom_aux=afi, box_length=bc_r, deterministic=True).mu_s)
-            plat_r, pf_r, pzs_r = model.rollout(bn_r.mu_s, bn_r.mu_eq, past_zs=p_zs_r, steps=12, swarm_size=8, stochastic=True)
+            plat_r, _, pzs_r = model.rollout(bn_r.mu_s, bn_r.mu_eq, past_zs=p_zs_r, steps=12, swarm_size=8, stochastic=True)
             pzeq_r = plat_r[..., s_dim_flat:].reshape(len(sl) * 8 * 12, m_nodes, model.d_v, m_harm)
             zi_r = _node_invariant_features(pzs_r.reshape(-1, m_nodes, model.d_s), pzeq_r, degree_dims).view(len(sl), 8, 12, m_nodes, d_inv)
-            z_f_r = np.concatenate([zi_r.cpu().numpy(), pf_r.cpu().numpy()], axis=-1)
-            nc_tr_chunks.append(read_box_ncp(z_f_r)[..., 0].max(axis=-1).mean(axis=-1))
+            nc_tr_chunks.append(read_ncp_probe(zi_r)[..., 0].max(axis=-1).mean(axis=-1))
     nc_tr_roll = np.concatenate(nc_tr_chunks, axis=0)
     cal_a = torch.tensor([0.25], device=dev, requires_grad=True)
     cal_b = torch.tensor([-5.0], device=dev, requires_grad=True)
@@ -508,14 +468,12 @@ def evaluate_multitemp_checkpoint(
                 p_zs.append(model.encode(cfi, atom_aux=afi, box_length=bc, deterministic=True).mu_s)
 
             torch.manual_seed(100 + st)
-            plat, pf, pzs = model.rollout(bn.mu_s, bn.mu_eq, past_zs=p_zs, steps=12, swarm_size=12, stochastic=True)
+            plat, _, pzs = model.rollout(bn.mu_s, bn.mu_eq, past_zs=p_zs, steps=12, swarm_size=12, stochastic=True)
             bsz = ed - st
             pzeq = plat[..., s_dim_flat:].reshape(bsz * 12 * 12, m_nodes, model.d_v, m_harm)
             zi_fut = _node_invariant_features(pzs.reshape(-1, m_nodes, model.d_s), pzeq, degree_dims).view(bsz, 12, 12, m_nodes, d_inv)
-            z0_zf = np.concatenate([zi.cpu().numpy(), f0.cpu().numpy()], axis=-1)
-            zfut_zf = np.concatenate([zi_fut.cpu().numpy(), pf.cpu().numpy()], axis=-1)
-            ncp0 = read_box_ncp(z0_zf)[:, None, None, :].repeat(12, axis=1)
-            ncpf = read_box_ncp(zfut_zf)
+            ncp0 = read_ncp_probe(zi)[:, None, None, :].repeat(12, axis=1)
+            ncpf = read_ncp_probe(zi_fut)
             ncp_roll_all[st:ed] = np.concatenate([ncp0, ncpf], axis=2)
 
     hs_mat = np.concatenate(hs_all, axis=0)
@@ -583,10 +541,10 @@ def evaluate_multitemp_checkpoint(
         iso_split = canonicalize_train_test_split(len(iso_store["split"][:]), split_array=np.asarray(iso_store["split"][:]))["test"]
         iso_ncp = np.asarray(iso_store["n_core_pre_curr"][:], dtype=np.float32)
         iso_pcomm = np.asarray(iso_store["p_committor"][:], dtype=np.float32)
-        iso_bar = np.asarray(iso_store["obs_bar_hist"][:], dtype=np.float32)
+        iso_raw = np.asarray(iso_store["obs_hist"][:], dtype=np.float32)
         iso_jvp = np.asarray(iso_store["jvp_compliance"][:], dtype=np.float32)
     else:
-        iso_split, iso_ncp, iso_pcomm, iso_bar, iso_jvp = te_idx, ncp_orig, pcomm_orig, obs_bar_orig, jvp_orig
+        iso_split, iso_ncp, iso_pcomm, iso_raw, iso_jvp = te_idx, ncp_orig, pcomm_orig, obs_raw_orig, jvp_orig
 
     iso_cand = np.array([i for i in iso_split if 8.0 <= iso_ncp[i, 0] <= 22.0 and 0.20 <= iso_pcomm[i] <= 0.85], dtype=np.int64)
     if len(iso_cand) < 20:
@@ -595,16 +553,21 @@ def evaluate_multitemp_checkpoint(
     iso_temps = [0.46, 0.52, 0.58, 0.68, 0.85]
     iso_results: dict[str, Any] = {}
 
-    pos_iso0 = torch.from_numpy(iso_bar[iso_sel, -1]).to(dev)
+    pos_iso0 = torch.from_numpy(iso_raw[iso_sel, -1]).to(dev)
     jvp_iso0 = iso_jvp[iso_sel]
 
     with torch.no_grad():
         for t_iso in iso_temps:
             b_iso = len(iso_sel)
+            # Proper 1-macrostep thermalization (gamma=2.0 -> T_kin = t_iso) + 1-macrostep vib measurement
             v_probe = torch.randn_like(pos_iso0) * math.sqrt(t_iso)
             v_probe = v_probe - v_probe.mean(dim=1, keepdim=True)
-            _, _, _, rbar_iso, cage_iso, _ = _integrate_verlet_segment(
-                pos_iso0.clone(), v_probe, box_len=box_len, steps=50, dt=0.004, t_star=t_iso, gamma=0.5,
+            p_th, v_th, _, _, _, _ = _integrate_verlet_segment(
+                pos_iso0.clone(), v_probe, box_len=box_len, steps=100, dt=0.004, t_star=t_iso, gamma=2.0,
+                r_cut=2.50, verlet_k=128, rebuild_every=10, vib_window=0,
+            )
+            p_meas, _, _, rbar_iso, cage_iso, _ = _integrate_verlet_segment(
+                p_th, v_th, box_len=box_len, steps=100, dt=0.004, t_star=t_iso, gamma=0.35,
                 r_cut=2.50, verlet_k=128, rebuild_every=10, vib_window=50,
             )
             p_sw_i = pos_iso0.unsqueeze(1).expand(-1, 16, -1, -1).reshape(b_iso * 16, n_atoms, 3).clone()
@@ -652,14 +615,11 @@ def evaluate_multitemp_checkpoint(
             teff_iso_val = float(teff_iso.mean().item())
 
             torch.manual_seed(77)
-            plati, pfi, pzsi = model.rollout(bni.mu_s, bni.mu_eq, past_zs=[bni.mu_s] * 4, steps=12, swarm_size=12, stochastic=True)
+            plati, _, pzsi = model.rollout(bni.mu_s, bni.mu_eq, past_zs=[bni.mu_s] * 4, steps=12, swarm_size=12, stochastic=True)
             pzeqi = plati[..., s_dim_flat:].reshape(b_iso * 12 * 12, m_nodes, model.d_v, m_harm)
             zi_fi = _node_invariant_features(pzsi.reshape(-1, m_nodes, model.d_s), pzeqi, degree_dims).view(b_iso, 12, 12, m_nodes, d_inv)
-            f0i = model.field_decoder(bni.mu_s, bni.mu_eq)
-            z0i_zf = np.concatenate([zii.cpu().numpy(), f0i.cpu().numpy()], axis=-1)
-            zfi_zf = np.concatenate([zi_fi.cpu().numpy(), pfi.cpu().numpy()], axis=-1)
             wm_curve_iso = np.concatenate(
-                [read_box_ncp(z0i_zf)[:, None, None, 0].repeat(12, axis=1), read_box_ncp(zfi_zf)[..., 0]],
+                [read_ncp_probe(zii)[:, None, None, 0].repeat(12, axis=1), read_ncp_probe(zi_fi)[..., 0]],
                 axis=2,
             )
             max_wm_iso = wm_curve_iso[:, :, 1:].max(axis=-1).mean(axis=-1)

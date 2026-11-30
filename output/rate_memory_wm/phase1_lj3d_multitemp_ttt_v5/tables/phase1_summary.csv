@@ -1,0 +1,2 @@
+n_anchors,n_train,n_test,seeded,n_spontaneous_born_parents,n_prebirth_ncore_le_5,n_transition_015_085,n_prebirth_transition_015_085,n_prebirth_p_ge_015,prebirth_npre_pcomm_corr,p_committor_min,p_committor_median,p_committor_max,dod_transition_ge_150_passed
+1440,1165,275,False,352,788,363,127,127,0.41833047220606373,0.0,0.0416666679084301,1.0,True

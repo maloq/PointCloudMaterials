@@ -39,19 +39,51 @@ def canonicalize_train_test_split(
     }
 
 
+def zarr_open_write(path: str | Path):
+    """Open a writable Zarr v2-compatible group across both zarr 2.x and zarr 3.x."""
+    import zarr
+
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if int(zarr.__version__.split(".")[0]) >= 3:
+        return zarr.open_group(str(out), mode="w", zarr_format=2)
+    return zarr.open_group(str(out), mode="w")
+
+
+def zarr_create_array(
+    store,
+    name: str,
+    *,
+    data: np.ndarray | None = None,
+    shape: tuple[int, ...] | None = None,
+    chunks: tuple[int, ...] | None = None,
+    dtype: Any = None,
+):
+    """Create a Zarr array cleanly under both zarr 2.x (`create_dataset`) and zarr 3.x (`create_array`)."""
+    kwargs: dict[str, Any] = {"overwrite": True}
+    if chunks is not None:
+        kwargs["chunks"] = chunks
+    if data is not None:
+        kwargs["data"] = data
+    else:
+        kwargs["shape"] = shape
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+    if hasattr(store, "create_array"):
+        return store.create_array(name, **kwargs)
+    return store.create_dataset(name, **kwargs)
+
+
 def save_swarm_dataset(path: str | Path, arrays: dict[str, np.ndarray], metadata: dict[str, Any] | None = None) -> Path:
     """Save unified swarm dataset to Zarr directory (`.zarr`), HDF5 (`.h5`), or compressed `.npz`."""
     out = Path(path)
     meta = dict(metadata or {})
     if out.suffix == ".zarr":
-        import zarr
-
-        out.parent.mkdir(parents=True, exist_ok=True)
-        store = zarr.open_group(str(out), mode="w")
+        store = zarr_open_write(out)
         for k, v in arrays.items():
             arr = np.asarray(v)
             chunks = (min(16, max(1, len(arr))),) + arr.shape[1:]
-            store.create_dataset(k, data=arr, chunks=chunks, overwrite=True)
+            zarr_create_array(store, k, data=arr, chunks=chunks)
         store.attrs["metadata"] = meta
         return out
 
@@ -142,12 +174,14 @@ def build_swarm_dataloaders(
     """Construct strictly disjoint train and test DataLoaders with train-only field standardization."""
     meta: dict[str, Any] = {}
     if arrays is None:
-        if data_cfg.get("swarm_path"):
+        if data_cfg.get("swarm_path") and resolve_path(data_cfg["swarm_path"]).exists():
             arrays, meta = load_swarm_dataset(data_cfg["swarm_path"])
         elif data_cfg.get("generator"):
             from .adapters import generate_from_config
 
-            arrays, meta = generate_from_config(data_cfg)
+            arrays, meta = generate_from_config({**data_cfg, "reload_after_stream": True})
+        elif data_cfg.get("swarm_path"):
+            arrays, meta = load_swarm_dataset(data_cfg["swarm_path"])
         else:
             raise ValueError("Swarm data config requires either `swarm_path` or `generator`.")
 
@@ -173,8 +207,13 @@ def build_swarm_dataloaders(
 
     bs = int(data_cfg.get("batch_size", 64))
     workers = int(data_cfg.get("num_workers", 0))
-    train_loader = DataLoader(train_ds, batch_size=min(bs, max(1, len(train_ds))), shuffle=True, num_workers=workers)
-    test_loader = DataLoader(test_ds, batch_size=min(bs, max(1, len(test_ds))), shuffle=False, num_workers=workers)
+    pin_mem = bool(data_cfg.get("pin_memory", torch.cuda.is_available()))
+    train_loader = DataLoader(
+        train_ds, batch_size=min(bs, max(1, len(train_ds))), shuffle=True, num_workers=workers, pin_memory=pin_mem
+    )
+    test_loader = DataLoader(
+        test_ds, batch_size=min(bs, max(1, len(test_ds))), shuffle=False, num_workers=workers, pin_memory=pin_mem
+    )
 
     info = {
         "n_total": n_total,

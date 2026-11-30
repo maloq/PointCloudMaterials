@@ -1,0 +1,65 @@
+{
+  "scope": "/store/PERSO/vmorozov",
+  "started_utc": "2026-11-27T15:40:04.276547+00:00",
+  "state": "complete",
+  "directories": {
+    "training-cache-archive-20260925": {
+      "path": "/store/PERSO/vmorozov/training-cache-archive-20260925",
+      "device": 51,
+      "inode": 5853998367,
+      "retirement_markers": {
+        "embedding-forecast-spatial-context-20260913": {
+          "state": "payload_deleted",
+          "date": "2026-09-27",
+          "authorized_scope": "User approved the 683 GB cache cleanup.",
+          "receipt": "docs/storage/cache_cleanup_20260927/receipt.json",
+          "preserved": "Manifests, configurations, checksum/completion records, atom IDs and timelines remain. Original complete statuses are historical; this cache cannot be consumed until rebuilt."
+        },
+        "equivariant-context": {
+          "state": "payload_deleted",
+          "date": "2026-10-02",
+          "reason": "User-authorized retirement of the six listed cache collections",
+          "receipt": "/home/infres/vmorozov/PointCloudMaterials/docs/storage/cache_cleanup_20261002/receipt.json",
+          "preserved": "JSON provenance, lock files and reservoir.pt checkpoint; historical completion metadata is not evidence of current cache availability."
+        }
+      },
+      "removed": true
+    },
+    "training-cache-archive-20260926": {
+      "path": "/store/PERSO/vmorozov/training-cache-archive-20260926",
+      "device": 51,
+      "inode": 5854025786,
+      "retirement_markers": {
+        "crystallization-transfer-mace-20260919": {
+          "state": "payload_deleted",
+          "date": "2026-10-02",
+          "reason": "User-authorized retirement of the six listed cache collections",
+          "receipt": "/home/infres/vmorozov/PointCloudMaterials/docs/storage/cache_cleanup_20261002/receipt.json",
+          "preserved": "JSON provenance, lock files and reservoir.pt checkpoint; historical completion metadata is not evidence of current cache availability."
+        },
+        "embedding-forecast-full-20260911": {
+          "state": "payload_deleted",
+          "date": "2026-09-27",
+          "authorized_scope": "User approved the 683 GB cache cleanup.",
+          "receipt": "docs/storage/cache_cleanup_20260927/receipt.json",
+          "preserved": "Manifests, configurations, checksum/completion records, atom IDs and timelines remain. Original complete statuses are historical; this cache cannot be consumed until rebuilt."
+        }
+      },
+      "removed": true
+    }
+  },
+  "provenance_sources": [
+    "docs/storage/cache_cleanup_20260927/preserved_files.json",
+    "docs/storage/cache_cleanup_20261002/inventory.csv"
+  ],
+  "preserved_records": {
+    "archive": "/home/ids/vmorozov/retired-cache-provenance-20261127/store-removal-records.tar.gz",
+    "bytes": 1069031,
+    "sha256": "c311ffde1e9cad64e759ddfaf183e3dd4a7734476365babe4dd9cf28e020f1bd",
+    "verified_files": 1568,
+    "method": "Named provenance files from existing inventories, retirement markers and transfer receipts. Compared archived content with SHA-256 of every source file."
+  },
+  "completed_utc": "2026-11-27T15:40:25.935605+00:00",
+  "remaining_matching_names": [],
+  "other_top_level_names_unchanged": true
+}

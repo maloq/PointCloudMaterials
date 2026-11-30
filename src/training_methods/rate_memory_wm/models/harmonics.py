@@ -70,11 +70,11 @@ class RadialBesselBasis(nn.Module):
         freqs = torch.arange(1, self.num_radial + 1, dtype=torch.float32) * (math.pi / self.r_cut)
         self.register_buffer("freqs", freqs)
 
-    def forward(self, dist: torch.Tensor) -> torch.Tensor:
+    def forward(self, dist: torch.Tensor, *, env: torch.Tensor | None = None) -> torch.Tensor:
         d = dist.unsqueeze(-1).clamp_min(1e-6)
-        env = cosine_cutoff(dist, self.r_cut).unsqueeze(-1)
+        env_u = (env if env is not None else cosine_cutoff(dist, self.r_cut)).unsqueeze(-1)
         norm = math.sqrt(2.0 / self.r_cut)
-        return norm * (torch.sin(d * self.freqs) / d) * env
+        return norm * (torch.sin(d * self.freqs) / d) * env_u
 
 
 def periodic_displacement(pos_dst: torch.Tensor, pos_src: torch.Tensor, box_length: float | torch.Tensor) -> torch.Tensor:

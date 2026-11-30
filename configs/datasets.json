@@ -17650,6 +17650,63 @@
           "seed": 42
         }
       }
+    },
+    "lj3d-spontaneous-birth-multitemp-ttt-040-v5": {
+      "root": "datasets",
+      "path": "lj3d_spontaneous_birth_multitemp_ttt_n2048_1440x24.zarr",
+      "kind": "dataset",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "3D Shifted Lennard-Jones Multi-Temperature Pure-Melt Swarm Dataset (N=2048, 1440x24, T*=0.08..0.84)",
+        "materials": [
+          "LJ"
+        ],
+        "role": "spontaneous_nuclei_birth_and_remelt_swarms",
+        "classification": "research",
+        "description": "1,440 H=5 windows across 9 isothermal temperatures T* in [0.08..0.84] from 432 independent pure melts (rho*=0.990, zero seeds) with 24-branch BAOAB Langevin shooting (K=20 saved macrosteps + 12 extra committor macrosteps) and disjoint parent-melt train/test ancestry.",
+        "evidence": [
+          "configs/training/rmwm_lj3d_multitemp_ttt_v5_15.yaml"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "ancestry": {
+          "split_policy": "disjoint_parent_melts_train_test_80_20",
+          "n_parent_melts": 432,
+          "seeded": false,
+          "seed": 42
+        }
+      }
+    },
+    "lj3d-unbiased-uniform-multitemp-040-v6": {
+      "root": "datasets",
+      "path": "lj3d_unbiased_uniform_multitemp_n2048_1440x24.zarr",
+      "kind": "dataset",
+      "dependencies": [],
+      "aliases": [],
+      "metadata": {
+        "title": "3D Shifted Lennard-Jones Unbiased Uniform-Random Multi-Temperature Swarm Dataset (N=2048, 1440x24, zero n_core selection)",
+        "materials": [
+          "LJ"
+        ],
+        "role": "unbiased_multitemp_swarms",
+        "classification": "research",
+        "description": "1,440 H=5 windows drawn uniformly at random over (parent_melt, timestamp) BEFORE running MD across 9 temperatures T* in [0.08..0.84] from 432 independent pure melts (rho*=0.990, zero seeds, zero n_core/n_pre filtering, zero thermal jumps) with 24-branch BAOAB Langevin shooting and disjoint parent-melt train/test ancestry.",
+        "evidence": [
+          "configs/training/rmwm_lj3d_multitemp_ttt_v6_2.yaml"
+        ],
+        "potential_ids": [
+          "lennard-jones-shifted-rcut2.5"
+        ],
+        "ancestry": {
+          "split_policy": "disjoint_parent_melts_train_test_80_20",
+          "n_parent_melts": 432,
+          "uniform_random_windows": true,
+          "seeded": false,
+          "seed": 42
+        }
+      }
     }
   },
   "registry_discovery_roots": [

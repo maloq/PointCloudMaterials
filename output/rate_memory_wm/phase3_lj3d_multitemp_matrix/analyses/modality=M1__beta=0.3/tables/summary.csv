@@ -1,0 +1,2 @@
+variant,modality,bottleneck,beta,memory_len,memory_mode,train_loss,test_loss,rate_bits_per_node,delta_i_comm_all_bits,delta_i_comm_pre_bits,memory_recovered_info_bits,committor_r2,n_core_r2,n_pre_r2,dp_r2,latent_shooting_r2,transition_path_w2,chapman_kolmogorov_error,rollout_finite_fraction,memory_kernel_norm
+rmwm,M1,vib,0.3,0,none,2.1780499274717933,2.39666376563738,3.3849496841430664,0.33795820570495566,0.05328770648261065,0.0,0.8290018956160471,0.8284728423781156,0.8474759259037793,0.7588726127680345,0.8128312734266105,2.230820009507924,0.03782914951443672,1.0,0.0

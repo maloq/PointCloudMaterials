@@ -18,6 +18,8 @@ from .models import (
     ToyMultiscaleEncoder,
     build_bottleneck,
 )
+from .models.grid_encoder import _knn_periodic, compute_velocity_flow_features
+from .models.harmonics import periodic_displacement
 
 
 def _flatten_latent(z_s: torch.Tensor, z_eq: torch.Tensor) -> torch.Tensor:
@@ -73,6 +75,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
             aux_dim = (obs_dim + jvp_dirs) if self.encoder_kind == "toy" else (1 + jvp_dirs)
 
         if self.encoder_kind == "toy":
+            self.velocity_flow_features = False
             self.encoder: nn.Module = ToyMultiscaleEncoder(
                 in_dim=obs_dim,
                 hidden_dim=int(rcfg.get("encoder_hidden", 128)),
@@ -81,6 +84,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
             )
         else:
             normalize_aux = bool(rcfg.get("normalize_aux", bool(rcfg.get("state_dependent_t_eff", False))))
+            self.velocity_flow_features = bool(rcfg.get("velocity_flow_features", False))
             self.encoder = EquivariantGridEncoder3D(
                 grid_size=self.grid_size,
                 box_length=float(rcfg.get("box_length", 8.12)),
@@ -95,6 +99,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 max_grid_atoms=int(rcfg.get("max_grid_atoms", 48)),
                 num_radial=int(rcfg.get("num_radial", 8)),
                 normalize_aux=normalize_aux,
+                velocity_flow_features=self.velocity_flow_features,
             )
 
         self.bottleneck = build_bottleneck(
@@ -116,6 +121,14 @@ class RateMemoryWorldModelMethod(TrainMethod):
         noise_scale = 0.0 if self.variant == "det_jepa" else float(rcfg.get("noise_scale", 1.0))
         self.state_dependent_t_eff = bool(rcfg.get("state_dependent_t_eff", False))
         self.bath_dim = int(rcfg.get("bath_dim", 16))
+        self.general_free_energy = bool(rcfg.get("general_free_energy", False))
+        self.bistable_free_energy = bool(rcfg.get("bistable_free_energy", False) or self.general_free_energy)
+        self.double_well_base = False if self.general_free_energy else bool(rcfg.get("double_well_base", False))
+        self.matched_shell_base = False if self.general_free_energy else bool(rcfg.get("matched_shell_base", False))
+        self.anisotropic_confine = bool(rcfg.get("anisotropic_confine", False))
+        self.bounded_free_energy_inputs = bool(rcfg.get("bounded_free_energy_inputs", False) or self.general_free_energy)
+        self.bath_quantile_pool = bool(rcfg.get("bath_quantile_pool", self.bistable_free_energy))
+        self.separable_fdt_stencil = bool(rcfg.get("separable_fdt_stencil", False))
 
         self.dynamics = NeuralGLE(
             d_s=self.d_s,
@@ -130,6 +143,17 @@ class RateMemoryWorldModelMethod(TrainMethod):
             noise_scale=noise_scale,
             state_dependent_t_eff=self.state_dependent_t_eff,
             bath_dim=self.bath_dim,
+            bistable_free_energy=self.bistable_free_energy,
+            double_well_base=self.double_well_base,
+            matched_shell_base=self.matched_shell_base,
+            anisotropic_confine=self.anisotropic_confine,
+            bounded_free_energy_inputs=self.bounded_free_energy_inputs,
+            bath_quantile_pool=self.bath_quantile_pool,
+            separable_fdt_stencil=self.separable_fdt_stencil,
+            general_free_energy=self.general_free_energy,
+            wall_radius_s=float(rcfg.get("wall_radius_s", 3.0)),
+            wall_radius_eq=float(rcfg.get("wall_radius_eq", 2.6)),
+            bath_coupling_max_norm=float(rcfg.get("bath_coupling_max_norm", 0.65)),
         )
 
         self.field_decoder = FieldDecoder(
@@ -196,6 +220,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
         self.curr_field_weight = float(rcfg.get("curr_field_weight", 0.5))
         raw_jvp_w = float(rcfg.get("jvp_weight", 0.25 if self.modality in ("M3", "M4") else 0.0))
         self.jvp_weight = raw_jvp_w if self.modality in ("M3", "M4") else 0.0
+        self.virial_weight = float(rcfg.get("virial_weight", 0.0))
         self.max_ema_encode_frames = int(rcfg.get("max_ema_encode_frames", 256))
 
         # Beta schedule (bits rate penalty)
@@ -203,38 +228,91 @@ class RateMemoryWorldModelMethod(TrainMethod):
         self.beta_warmup_start = int(rcfg.get("beta_warmup_start_steps", 20))
         self.beta_warmup_end = int(rcfg.get("beta_warmup_end_steps", 120))
         self.register_buffer("_step_count", torch.zeros((), dtype=torch.long))
+        self._step_count_py: int = 0
+        self._compiled_ema_enc: Any = None
+        self._compiled_enc: Any = None
+        if bool(rcfg.get("compile", False)):
+            self.enable_compile(mode=str(rcfg.get("compile_mode", "default")))
+
+    def enable_compile(self, *, mode: str = "default") -> None:
+        """Enable torch.compile(Inductor) on NeuralGLE.step, online encoder, and EMA encoder without altering state_dict keys."""
+        self.dynamics.enable_compile(mode=mode)
+        if isinstance(self.encoder, EquivariantGridEncoder3D):
+            self._compiled_enc = torch.compile(self.encoder.forward, backend="inductor", mode=mode)
+        if isinstance(self.ema_encoder, EquivariantGridEncoder3D):
+            self._compiled_ema_enc = torch.compile(self.ema_encoder.forward, backend="inductor", mode=mode)
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        self._step_count_py = int(self._step_count.item())
 
     @torch.no_grad()
     def fit_train_normalizers(self, train_loader, device: torch.device) -> dict[str, Any]:
-        """Fit atomic auxiliary input standardization strictly on `train` split (zero test leakage!)."""
-        if not isinstance(self.encoder, EquivariantGridEncoder3D) or not self.encoder.normalize_aux or self.encoder.aux_dim <= 0:
+        """Fit atomic auxiliary & velocity-flow input standardization strictly on `train` split (zero test leakage!)."""
+        if not isinstance(self.encoder, EquivariantGridEncoder3D):
             return {}
+        stats_out: dict[str, Any] = {}
+        fit_aux = bool(self.encoder.normalize_aux and self.encoder.aux_dim > 0)
+        fit_flow = bool(self.encoder.velocity_flow_features and self.encoder.flow_dim > 0)
+        if not fit_aux and not fit_flow:
+            return stats_out
         d_aux = self.encoder.aux_dim
-        sum_x = torch.zeros(d_aux, dtype=torch.float64, device=device)
-        sum_x2 = torch.zeros(d_aux, dtype=torch.float64, device=device)
-        count = 0
+        d_flow = self.encoder.flow_dim
+        sum_x = torch.zeros(d_aux, dtype=torch.float64, device=device) if fit_aux else None
+        sum_x2 = torch.zeros(d_aux, dtype=torch.float64, device=device) if fit_aux else None
+        count_aux = 0
+        sum_f = torch.zeros(d_flow, dtype=torch.float64, device=device) if fit_flow else None
+        sum_f2 = torch.zeros(d_flow, dtype=torch.float64, device=device) if fit_flow else None
+        count_flow = 0
         for batch in train_loader:
             b_dev = {k: v.to(device) for k, v in batch.items()}
-            _, aux, _ = self._select_frame_inputs(b_dev, frame_idx=-1)
+            coords, aux, box = self._select_frame_inputs(b_dev, frame_idx=-1)
             if aux is None:
                 continue
-            aux_t = self.encoder.transform_atom_aux(aux[..., :d_aux]).reshape(-1, d_aux).double()
-            sum_x += aux_t.sum(dim=0)
-            sum_x2 += aux_t.pow(2).sum(dim=0)
-            count += int(aux_t.shape[0])
-        if count == 0:
-            return {}
-        mean = (sum_x / float(count)).float()
-        var = (sum_x2 / float(count) - mean.double().pow(2)).clamp_min(1e-8).float()
-        std = torch.sqrt(var).clamp_min(1e-4)
-        self.encoder.aux_mean.copy_(mean)
-        self.encoder.aux_std.copy_(std)
-        self.encoder.aux_fitted.fill_(True)
-        if isinstance(self.ema_encoder, EquivariantGridEncoder3D):
-            self.ema_encoder.aux_mean.copy_(mean)
-            self.ema_encoder.aux_std.copy_(std)
-            self.ema_encoder.aux_fitted.fill_(True)
-        return {"aux_mean": mean.cpu().tolist(), "aux_std": std.cpu().tolist(), "n_atoms_fitted": count}
+            if fit_aux and sum_x is not None and sum_x2 is not None:
+                aux_t = self.encoder.transform_atom_aux(aux[..., :d_aux]).reshape(-1, d_aux).double()
+                sum_x += aux_t.sum(dim=0)
+                sum_x2 += aux_t.pow(2).sum(dim=0)
+                count_aux += int(aux_t.shape[0])
+            if fit_flow and sum_f is not None and sum_f2 is not None and aux.shape[-1] >= d_aux + 6:
+                b_len = box.float() if box is not None else self.encoder.default_box_length
+                nbr_idx, disp, dist = _knn_periodic(
+                    coords, coords, b_len, self.encoder.max_atom_neighbors, self.encoder.r_atom, exclude_self=True
+                )
+                vb = aux.float()[..., d_aux : d_aux + 6]
+                af, _ = compute_velocity_flow_features(vb[..., :3], vb[..., 3:6], nbr_idx, disp, dist, self.encoder.r_atom)
+                af_d = af.reshape(-1, d_flow).double()
+                sum_f += af_d.sum(dim=0)
+                sum_f2 += af_d.pow(2).sum(dim=0)
+                count_flow += int(af_d.shape[0])
+        if fit_aux and count_aux > 0 and sum_x is not None and sum_x2 is not None:
+            mean = (sum_x / float(count_aux)).float()
+            var = (sum_x2 / float(count_aux) - mean.double().pow(2)).clamp_min(1e-8).float()
+            std = torch.sqrt(var).clamp_min(1e-4)
+            self.encoder.set_aux_stats(mean, std)
+            if isinstance(self.ema_encoder, EquivariantGridEncoder3D):
+                self.ema_encoder.set_aux_stats(mean, std)
+            stats_out.update({"aux_mean": mean.cpu().tolist(), "aux_std": std.cpu().tolist(), "n_atoms_fitted": count_aux})
+        if fit_flow and count_flow > 0 and sum_f is not None and sum_f2 is not None:
+            f_mean = (sum_f / float(count_flow)).float()
+            f_var = (sum_f2 / float(count_flow) - f_mean.double().pow(2)).clamp_min(1e-8).float()
+            f_std = torch.sqrt(f_var).clamp_min(1e-4)
+            self.encoder.set_flow_stats(f_mean, f_std)
+            if isinstance(self.ema_encoder, EquivariantGridEncoder3D) and self.ema_encoder.flow_mean is not None:
+                self.ema_encoder.set_flow_stats(f_mean, f_std)
+            stats_out.update({"flow_mean": f_mean.cpu().tolist(), "flow_std": f_std.cpu().tolist()})
+        return stats_out
 
     @torch.no_grad()
     def _update_ema(self) -> None:
@@ -245,7 +323,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
             p_ema.data.mul_(tau).add_(p_on.data, alpha=1.0 - tau)
 
     def current_beta(self) -> float:
-        step = int(self._step_count.item())
+        step = self._step_count_py
         if step <= self.beta_warmup_start:
             return 0.0
         if step >= self.beta_warmup_end:
@@ -273,6 +351,21 @@ class RateMemoryWorldModelMethod(TrainMethod):
         if self.modality in ("M3", "M4") and "jvp_compliance" in batch:
             jvp_c = batch["jvp_compliance"].float()
             aux_parts.append(jvp_c)
+        if self.velocity_flow_features and obs_seq.ndim == 4:
+            # Strictly causal coarse-grained atomic displacement velocities from past-to-present history (ZERO future leakage!)
+            h_len = obs_seq.shape[1]
+            t_pos = frame_idx if frame_idx >= 0 else (h_len + frame_idx)
+            b_val = box.float().view(-1, 1, 1) if (box is not None and torch.is_tensor(box) and box.ndim == 1) else (box if box is not None else self.encoder.default_box_length)
+            inv_dt = 1.0 / max(float(self.dt_macro), 1e-6)
+            if t_pos >= 1:
+                v_curr = periodic_displacement(obs_seq[:, t_pos - 1].float(), coords, b_val) * inv_dt
+            else:
+                v_curr = torch.zeros_like(coords)
+            if t_pos >= 2:
+                v_prev = periodic_displacement(obs_seq[:, t_pos - 2].float(), obs_seq[:, t_pos - 1].float(), b_val) * inv_dt
+            else:
+                v_prev = v_curr
+            aux_parts.extend([v_curr, v_prev])
         atom_aux = torch.cat(aux_parts, dim=-1) if aux_parts else None
         return coords, atom_aux, box
 
@@ -284,11 +377,32 @@ class RateMemoryWorldModelMethod(TrainMethod):
         box_length: torch.Tensor | float | None = None,
         deterministic: bool = False,
         active_stages: int | None = None,
-    ) -> BottleneckOutput:
-        h_s, h_eq = self.encoder(coords, atom_aux=atom_aux, box_length=box_length)
+        precomputed_idx: tuple[torch.Tensor, torch.Tensor] | None = None,
+        return_idx: bool = False,
+    ) -> BottleneckOutput | tuple[BottleneckOutput, tuple[torch.Tensor, torch.Tensor] | None]:
+        idx_out: tuple[torch.Tensor, torch.Tensor] | None = None
+        if isinstance(self.encoder, EquivariantGridEncoder3D):
+            enc_fn = self._compiled_enc if (self._compiled_enc is not None and precomputed_idx is None) else self.encoder
+            enc_res = enc_fn(
+                coords,
+                atom_aux=atom_aux,
+                box_length=box_length,
+                precomputed_idx=precomputed_idx,
+                return_idx=return_idx,
+            )
+            if return_idx:
+                h_s, h_eq, idx_out = enc_res  # type: ignore[misc]
+            else:
+                h_s, h_eq = enc_res  # type: ignore[misc]
+        else:
+            h_s, h_eq = self.encoder(coords, atom_aux=atom_aux, box_length=box_length)
         if active_stages is not None and hasattr(self.bottleneck, "num_stages"):
-            return self.bottleneck(h_s, h_eq, deterministic=deterministic, active_stages=active_stages)
-        return self.bottleneck(h_s, h_eq, deterministic=deterministic)
+            bn_out = self.bottleneck(h_s, h_eq, deterministic=deterministic, active_stages=active_stages)
+        else:
+            bn_out = self.bottleneck(h_s, h_eq, deterministic=deterministic)
+        if return_idx:
+            return bn_out, idx_out
+        return bn_out
 
     @torch.no_grad()
     def encode_ema_targets(
@@ -315,12 +429,13 @@ class RateMemoryWorldModelMethod(TrainMethod):
         else:
             box_rep = None
 
+        ema_fn = self._compiled_ema_enc if self._compiled_ema_enc is not None else self.ema_encoder
         chunks = []
         chunk_sz = max(1, self.max_ema_encode_frames)
         for st in range(0, total, chunk_sz):
             ed = min(st + chunk_sz, total)
             bx = box_rep[st:ed] if box_rep is not None else None
-            hs, heq = self.ema_encoder(flat_coords[st:ed], atom_aux=None, box_length=bx)
+            hs, heq = ema_fn(flat_coords[st:ed], atom_aux=None, box_length=bx)
             bn = self.ema_bottleneck(hs, heq, deterministic=True)
             node_lat = torch.cat([bn.mu_s, bn.mu_eq.reshape(ed - st, self.num_nodes, -1)], dim=-1)
             chunks.append(node_lat)
@@ -328,7 +443,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
         fut_lat = torch.cat(chunks, dim=0).view(b, m_sub, k_steps, self.num_nodes, -1)
         if curr_raw_coords is not None and curr_det_lat is not None:
             self.ema_bottleneck.eval()
-            hs0, heq0 = self.ema_encoder(curr_raw_coords.float(), atom_aux=None, box_length=box_length)
+            hs0, heq0 = ema_fn(curr_raw_coords.float(), atom_aux=None, box_length=box_length)
             bn0_ema = self.ema_bottleneck(hs0, heq0, deterministic=True)
             z0_ema = torch.cat([bn0_ema.mu_s, bn0_ema.mu_eq.reshape(b, self.num_nodes, -1)], dim=-1)
             fut_lat = curr_det_lat[:, None, None] + (fut_lat - z0_ema[:, None, None])
@@ -378,6 +493,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
                     zp.unsqueeze(1).expand(b, s_sw, *zp.shape[1:]).reshape(total_bs, *zp.shape[1:]).contiguous()
                 )
         mem_state = self.dynamics.init_memory_state(cur_s, hist_expanded, bath_ctx=bath_ctx, dt=self.dt_macro)
+        bath_cache = self.dynamics.prepare_bath_cache(bath_ctx, dt=self.dt_macro)
         rolling_hist = list(hist_expanded) + [cur_s]
 
         lat_list, field_list, zs_list = [], [], []
@@ -399,6 +515,7 @@ class RateMemoryWorldModelMethod(TrainMethod):
                     hist_zs=rolling_hist[:-1] if rolling_hist else None,
                     mem_state=mem_state,
                     bath_ctx=bath_ctx,
+                    bath_cache=bath_cache,
                     dt=self.dt_macro,
                     stochastic=stochastic,
                 )
@@ -421,24 +538,46 @@ class RateMemoryWorldModelMethod(TrainMethod):
 
     def step(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict[str, float]]:
         if self.training:
-            if int(self._step_count.item()) > 0:
+            if self._step_count_py > 0:
                 self._update_ema()
             self._step_count.add_(1)
+            self._step_count_py += 1
 
         coords_curr, aux_curr, box_len = self._select_frame_inputs(batch, frame_idx=-1)
-        bn_curr = self.encode(coords_curr, atom_aux=aux_curr, box_length=box_len)
+        need_curr_idx = self.jvp_weight > 0.0 and "jvp_tangent_dirs" in batch and "jvp_compliance" in batch
+        if need_curr_idx:
+            bn_curr, curr_idx = self.encode(coords_curr, atom_aux=aux_curr, box_length=box_len, return_idx=True)  # type: ignore[misc]
+        else:
+            bn_curr = self.encode(coords_curr, atom_aux=aux_curr, box_length=box_len)  # type: ignore[assignment]
+            curr_idx = None
         beta_now = self.current_beta() if self.variant != "det_jepa" else 0.0
 
-        # Encode causal history frames z_{t-L : t-1} under no_grad (memory kernels still receive full gradients!)
+        # Batch-encode causal history frames z_{t-L : t-1} in ONE GPU call under no_grad + bottleneck.eval()
+        # Save/restore EVERY submodule's training flag so frozen Stage-2 norm buffers are never re-enabled!
         past_zs: list[torch.Tensor] = []
         h_avail = batch["obs_hist"].shape[1]
         if self.memory_len > 0 and h_avail > 1:
             n_past = min(self.memory_len, h_avail - 1)
+            bn_modes = [(mod, mod.training) for mod in self.bottleneck.modules()]
+            self.bottleneck.eval()
             with torch.no_grad():
+                c_list, a_list = [], []
                 for idx in range(h_avail - 1 - n_past, h_avail - 1):
                     c_p, a_p, _ = self._select_frame_inputs(batch, frame_idx=idx)
-                    bn_p = self.encode(c_p, atom_aux=a_p, box_length=box_len, deterministic=True)
-                    past_zs.append(bn_p.mu_s.detach())
+                    c_list.append(c_p)
+                    if a_p is not None:
+                        a_list.append(a_p)
+                c_cat = torch.cat(c_list, dim=0)
+                a_cat = torch.cat(a_list, dim=0) if a_list else None
+                if box_len is not None and torch.is_tensor(box_len):
+                    b_cat: torch.Tensor | float | None = box_len.repeat(n_past, *([1] * (box_len.ndim - 1)))
+                else:
+                    b_cat = box_len
+                bn_p = self.encode(c_cat, atom_aux=a_cat, box_length=b_cat, deterministic=True)  # type: ignore[assignment]
+                bsz_p = coords_curr.shape[0]
+                past_zs = list(bn_p.mu_s.detach().split(bsz_p, dim=0))
+            for mod, tr in bn_modes:
+                mod.train(tr)
 
         # Baseline 1: Reconstructive beta-VAE + 1-step deterministic MSE (0D coords or 3D grid fields)
         if self.variant == "beta_vae":
@@ -517,6 +656,23 @@ class RateMemoryWorldModelMethod(TrainMethod):
             perm_m = torch.arange(m_use, device=fut_fields_all.device)
             tgt_fields = fut_fields_all[:, :m_use, :k_use]
 
+        # Pre-compute detached EMA targets BEFORE rollout so EMA workspace does not overlap live rollout graph in VRAM!
+        tgt_lat_traj: torch.Tensor | None = None
+        if self.latent_es_weight > 0.0 and "obs_swarm_fut" in batch:
+            m_ema = min(self.ema_md_subsample, len(perm_m))
+            fut_coords = batch["obs_swarm_fut"][:, perm_m[:m_ema], :k_use]
+            bsz = fut_coords.shape[0]
+            curr_det_node = torch.cat(
+                [bn_curr.mu_s.detach(), bn_curr.mu_eq.detach().reshape(bsz, self.num_nodes, -1)],
+                dim=-1,
+            )
+            tgt_lat_traj = self.encode_ema_targets(
+                fut_coords,
+                box_length=box_len,
+                curr_raw_coords=batch["obs_hist"][:, -1],
+                curr_det_lat=curr_det_node,
+            )
+
         pred_lat_traj, pred_field_traj, _ = self.rollout(
             bn_curr.z_s,
             bn_curr.z_eq,
@@ -541,20 +697,8 @@ class RateMemoryWorldModelMethod(TrainMethod):
 
         # 3. Future Swarm Energy Score in affine-free EMA latent space (5D grid tensor for multiscale patch+hotspot ES!)
         lat_es_loss = pred_lat_traj.new_zeros(())
-        if self.latent_es_weight > 0.0 and "obs_swarm_fut" in batch:
-            m_ema = min(self.ema_md_subsample, len(perm_m))
-            fut_coords = batch["obs_swarm_fut"][:, perm_m[:m_ema], :k_use]
-            bsz = fut_coords.shape[0]
-            curr_det_node = torch.cat(
-                [bn_curr.mu_s.detach(), bn_curr.mu_eq.detach().reshape(bsz, self.num_nodes, -1)],
-                dim=-1,
-            )
-            tgt_lat_traj = self.encode_ema_targets(
-                fut_coords,
-                box_length=box_len,
-                curr_raw_coords=batch["obs_hist"][:, -1],
-                curr_det_lat=curr_det_node,
-            )
+        if tgt_lat_traj is not None:
+            bsz = pred_lat_traj.shape[0]
             # Reshape pred_lat_traj `[B, S, K, D_lat]` into 5D `[B, S, K, M_nodes, D_node]` matching `tgt_lat_traj`!
             s_dim_tot = self.num_nodes * self.d_s
             p_zs = pred_lat_traj[..., :s_dim_tot].view(bsz, self.model_swarm_size, k_use, self.num_nodes, self.d_s)
@@ -568,12 +712,18 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 marginal_weight=self.marginal_weight,
             )
 
-        # 4. Sobolev JVP directional tangent compliance regularization (M3 / M4)
+        # 4. Sobolev JVP directional tangent compliance regularization (M3 / M4, reusing exact kNN topology!)
         jvp_loss_val = pred_lat_traj.new_zeros(())
-        jvp_corr_val = 0.0
-        if self.jvp_weight > 0.0 and "jvp_tangent_dirs" in batch and "jvp_compliance" in batch:
+        jvp_corr_t = pred_lat_traj.new_zeros(())
+        if need_curr_idx:
             def _drift_of_coords(x_in: torch.Tensor) -> torch.Tensor:
-                bn_x = self.encode(x_in, atom_aux=aux_curr, box_length=box_len, deterministic=True)
+                bn_x = self.encode(
+                    x_in,
+                    atom_aux=aux_curr,
+                    box_length=box_len,
+                    deterministic=True,
+                    precomputed_idx=curr_idx,
+                )
                 b_ctx = self.dynamics.infer_bath_context(bn_x.mu_s)
                 d_s, d_eq, _ = self.dynamics.conservative_drift(bn_x.mu_s, bn_x.mu_eq, bath_ctx=b_ctx, create_graph=True)
                 return _flatten_latent(d_s, d_eq)
@@ -584,9 +734,15 @@ class RateMemoryWorldModelMethod(TrainMethod):
                 batch["jvp_tangent_dirs"],
                 batch["jvp_compliance"],
             )
-            jvp_corr_val = float(jvp_stats["jvp_corr"])
+            jvp_corr_t = jvp_stats["jvp_corr"]
 
-        # 5. Information Bottleneck Rate penalty (in bits per node)
+        # 5. Exact Clausius Virial equipartition regularizer (breaks short-horizon F vs M gauge degeneracy!)
+        virial_loss_val = pred_lat_traj.new_zeros(())
+        vir_stats: dict[str, float] = {}
+        if self.virial_weight > 0.0 and self.variant == "rmwm":
+            virial_loss_val, vir_stats = self.dynamics.virial_equipartition_loss(bn_curr.mu_s, bn_curr.mu_eq)
+
+        # 6. Information Bottleneck Rate penalty (in bits per node)
         rate_bits = bn_curr.rate_bits_per_node
         rate_term = beta_now * rate_bits if isinstance(self.bottleneck, nn.Module) and hasattr(self.bottleneck, "proj_mu_s") else pred_lat_traj.new_zeros(())
 
@@ -595,26 +751,32 @@ class RateMemoryWorldModelMethod(TrainMethod):
             + self.field_es_weight * field_es_loss
             + self.latent_es_weight * lat_es_loss
             + self.jvp_weight * jvp_loss_val
+            + self.virial_weight * virial_loss_val
             + rate_term
         )
 
-        mem_norm = self.dynamics.memory_kernel_norm()
+        # Return detached GPU scalar tensors so Trainer converts to float AFTER backward()+opt.step() (zero pre-backward sync!)
+        mem_norm = self.dynamics.memory_kernel_norm().detach()
         bath_curr = self.dynamics.infer_bath_context(bn_curr.mu_s.detach())
         t_eff_curr = self.dynamics.effective_temperature(bath_curr).detach()
-        metrics = {
-            "loss": float(total_loss.detach()),
-            "field_es": float(field_es_loss.detach()),
-            "latent_es": float(lat_es_loss.detach()),
-            "curr_field_mse": float(curr_f_loss.detach()),
-            "jvp_loss": float(jvp_loss_val.detach()),
-            "jvp_corr": jvp_corr_val,
-            "rate_bits": float(rate_bits.detach()),
+        metrics: dict[str, Any] = {
+            "loss": total_loss.detach(),
+            "field_es": field_es_loss.detach(),
+            "latent_es": lat_es_loss.detach(),
+            "curr_field_mse": curr_f_loss.detach(),
+            "jvp_loss": jvp_loss_val.detach(),
+            "jvp_corr": jvp_corr_t,
+            "rate_bits": rate_bits.detach(),
             "beta": float(beta_now),
-            "attract": float(field_es_stats.get("attract", 0.0)),
-            "repel": float(field_es_stats.get("repel", 0.0)),
-            "mem_norm": float(mem_norm.detach()),
-            "t_eff": float(t_eff_curr.mean()),
+            "attract": field_es_stats.get("attract", total_loss.new_zeros(())),
+            "repel": field_es_stats.get("repel", total_loss.new_zeros(())),
+            "mem_norm": mem_norm,
+            "t_eff": t_eff_curr.mean(),
         }
+        if vir_stats:
+            metrics["virial_loss"] = virial_loss_val.detach()
+            metrics["vir_s_ratio"] = vir_stats["vir_s_ratio"]
+            metrics["vir_eq_ratio"] = vir_stats["vir_eq_ratio"]
         if t_eff_curr.ndim > 0 and t_eff_curr.numel() > 1:
-            metrics["t_eff_std"] = float(t_eff_curr.std(unbiased=False))
+            metrics["t_eff_std"] = t_eff_curr.std(unbiased=False)
         return total_loss, metrics

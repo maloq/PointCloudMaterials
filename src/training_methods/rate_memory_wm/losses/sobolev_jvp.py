@@ -20,15 +20,17 @@ def sobolev_jvp_loss(
     """
     b = obs.shape[0]
     p_dirs = tangent_dirs.shape[1]
-    dir_idx = int(torch.randint(0, p_dirs, (), device=obs.device).item())
+    # Sample on CPU to avoid GPU-CPU synchronization stall inside the training step
+    dir_idx = int(torch.randint(0, p_dirs, ()).item())
     v_dir = tangent_dirs[:, dir_idx]
 
-    _, jvp_drift = torch.autograd.functional.jvp(
-        encode_drift_fn,
-        obs.float(),
-        v_dir.float(),
-        create_graph=True,
-    )
+    # Exact forward-mode AD JVP (avoids double-backward trick in autograd.functional.jvp and unlocks torch.compile!)
+    with torch.autograd.forward_ad.dual_level():
+        dual_in = torch.autograd.forward_ad.make_dual(obs.float(), v_dir.float())
+        dual_out = encode_drift_fn(dual_in)
+        jvp_drift = torch.autograd.forward_ad.unpack_dual(dual_out).tangent
+        if jvp_drift is None:
+            jvp_drift = torch.zeros_like(torch.autograd.forward_ad.unpack_dual(dual_out).primal)
     jvp_flat = jvp_drift.reshape(b, -1)
     pred_mag = torch.sqrt(jvp_flat.pow(2).mean(dim=-1) + 1e-10)
 

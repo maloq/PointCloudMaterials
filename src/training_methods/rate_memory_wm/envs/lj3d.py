@@ -44,7 +44,18 @@ class LJ3DSwarmConfig:
     jvp_steps: int = 25                # 0.10 tau_LJ short tangent compliance window
     jvp_directions: int = 4
     grid_size: int = 8                 # 8 x 8 x 8 periodic Eulerian grid (M = 512 nodes)
-    melt_equil_steps: int = 500        # high-T (T*=6.0) disordering melt steps guaranteeing zero residual crystal
+    melt_t_star: float = 6.0           # high-T disordering melt temperature guaranteeing zero residual crystal
+    melt_equil_steps: int = 500        # high-T disordering melt steps guaranteeing zero residual crystal
+    quench_steps: int = 200            # thermalization quench MD steps from melt_t_star -> target t_star
+    quench_gamma: float = 1.0          # Langevin friction during initial quench (use >=5.0 for fast isothermal quench)
+    pre_equil_macros: int = 0          # extra gentle gamma_langevin macrosteps before recording trajectory
+    thermal_jump_equil_steps: int = 50 # thermalization steps after re-thermostatting natural embryo donor
+    thermal_jump_equil_gamma: float = 1.5
+    postbirth_max_core: float = 120.0  # upper n_core cap for post-birth established/grown crystal sampling
+    bulk_quota_fraction: float = 0.18
+    prebirth_quota_fraction: float = 0.45
+    onset_quota_fraction: float = 0.25
+    uniform_random_windows: bool = False  # 100% uniform random (parent, time) sampling (zero n_core/n_pre selection)
     verlet_skin_k: int = 128
     verlet_rebuild_every: int = 10
     parallel_trajs: int = 256          # 8 anchors x 32 swarm branches per GPU batch
@@ -285,6 +296,23 @@ def _harvest_spontaneous_pure_melt_windows(
         for p_local in perm_t[:n_test_t].tolist():
             test_parent_set.add(lo + p_local)
 
+    min_f = h_len - 1
+    n_valid_f = max(1, t_macros - min_f)
+    uniform_frames_by_pid: dict[int, list[int]] = {}
+    uniform_selected: list[dict[str, Any]] = []
+    if cfg.uniform_random_windows:
+        base_u = cfg.n_anchors // n_temps
+        rem_u = cfg.n_anchors - base_u * n_temps
+        for t_idx in range(n_temps):
+            quota_t = base_u + (1 if t_idx < rem_u else 0)
+            lo = t_idx * parents_per_t
+            total_pairs = parents_per_t * n_valid_f
+            chosen = rng.choice(total_pairs, size=quota_t, replace=quota_t > total_pairs)
+            for flat_id in chosen.tolist():
+                pid_u = lo + (int(flat_id) // n_valid_f)
+                f_u = min_f + (int(flat_id) % n_valid_f)
+                uniform_frames_by_pid.setdefault(pid_u, []).append(f_u)
+
     candidates_by_t: list[dict[str, list[dict[str, Any]]]] = [
         {
             "bulk_liquid": [],
@@ -305,12 +333,12 @@ def _harvest_spontaneous_pure_melt_windows(
         b_cur = p_end - p_start
         t_vec = torch.as_tensor(parent_temps[p_start:p_end], device=dev, dtype=torch.float32)
 
-        # Step A: High-temperature disordering melt at T* = 6.0 (ZERO crystal seeds anywhere!)
+        # Step A: High-temperature disordering melt (ZERO crystal seeds anywhere!)
         pos = (ref_pos.unsqueeze(0).expand(b_cur, -1, -1) + 0.45 * torch.randn((b_cur, n_atoms, 3), device=dev)) % box_len
-        vel = torch.randn_like(pos) * math.sqrt(6.0)
+        vel = torch.randn_like(pos) * math.sqrt(float(cfg.melt_t_star))
         pos, vel, _, rb_init, _, _ = _integrate_verlet_segment(
             pos, vel,
-            box_len=box_len, steps=cfg.melt_equil_steps, dt=cfg.dt_md, t_star=6.0,
+            box_len=box_len, steps=cfg.melt_equil_steps, dt=cfg.dt_md, t_star=float(cfg.melt_t_star),
             gamma=3.0, r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k,
             rebuild_every=cfg.verlet_rebuild_every, vib_window=min(50, cfg.melt_equil_steps),
         )
@@ -319,18 +347,24 @@ def _harvest_spontaneous_pure_melt_windows(
         max_melt_core = float(ncp_m[:, 0].max().item())
         if p_start == 0:
             print(
-                f"[LJ3D Pure Melt] Verified high-T melt state: max n_core = {max_melt_core:.3f} (0.0 = crystal-free liquid).",
+                f"[LJ3D Pure Melt] Verified high-T (T*={cfg.melt_t_star:.1f}) melt state: max n_core = {max_melt_core:.3f} (0.0 = crystal-free liquid).",
                 flush=True,
             )
 
-        # Step B: Quench each parent to its assigned target T* and run `t_macros` unbiased macrosteps
+        # Step B: Quench each parent isothermally to its assigned target T* and run `t_macros` unbiased macrosteps
         vel = torch.randn_like(pos) * torch.sqrt(t_vec.view(-1, 1, 1))
         vel = vel - vel.mean(dim=1, keepdim=True)
         pos, vel, _, _, _, _ = _integrate_verlet_segment(
             pos, vel,
-            box_len=box_len, steps=2 * cfg.steps_per_macro, dt=cfg.dt_md, t_star=t_vec,
-            gamma=1.0, r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
+            box_len=box_len, steps=int(cfg.quench_steps), dt=cfg.dt_md, t_star=t_vec,
+            gamma=float(cfg.quench_gamma), r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
         )
+        if int(cfg.pre_equil_macros) > 0:
+            pos, vel, _, _, _, _ = _integrate_verlet_segment(
+                pos, vel,
+                box_len=box_len, steps=int(cfg.pre_equil_macros) * cfg.steps_per_macro, dt=cfg.dt_md, t_star=t_vec,
+                gamma=cfg.gamma_langevin, r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
+            )
 
         traj_pos = np.empty((t_macros, b_cur, n_atoms, 3), dtype=np.float32)
         traj_bar = np.empty((t_macros, b_cur, n_atoms, 3), dtype=np.float32)
@@ -353,8 +387,7 @@ def _harvest_spontaneous_pure_melt_windows(
             traj_e[m_i] = atom_e.cpu().numpy()
             traj_ncp[m_i] = ncp_i.cpu().numpy()
 
-        # Step C: Backtrack spontaneous liquid-origin births and control liquid windows
-        min_f = h_len - 1
+        # Step C: Extract windows (either pre-drawn 100% uniform random windows or birth-backtracked regimes)
         for bi in range(b_cur):
             pid = p_start + bi
             role = 1 if pid in test_parent_set else 0
@@ -378,6 +411,14 @@ def _harvest_spontaneous_pure_melt_windows(
                 }
 
             established = np.where(nc_line >= birth_thresh)[0]
+            if cfg.uniform_random_windows:
+                if len(established) > 0:
+                    born_parent_count += 1
+                    born_by_t[t_idx] += 1
+                for f0 in uniform_frames_by_pid.get(pid, ()):
+                    uniform_selected.append(pack_window(f0, "uniform_random"))
+                continue
+
             if len(established) > 0:
                 born_parent_count += 1
                 born_by_t[t_idx] += 1
@@ -416,20 +457,31 @@ def _harvest_spontaneous_pure_melt_windows(
                         elif nc_line[f0] <= onset_cut:
                             cands["prebirth_precursor"].append(pack_window(f0, "prebirth_precursor"))
 
-                # 4) Early post-birth established nucleus (28 < n_core <= 120)
-                for f0 in range(t_birth + 1, min(t_macros, t_est + 6)):
-                    if min_f <= f0 and 28.0 < nc_line[f0] <= 120.0:
+                # 4) Early post-birth established nucleus (28 < n_core <= 110) and optional grown crystal (110 < n_core <= postbirth_max_core)
+                got_early = False
+                got_grown = float(cfg.postbirth_max_core) <= 120.0
+                post_end = min(t_macros, t_est + (14 if not got_grown else 6))
+                for f0 in range(t_birth + 1, post_end):
+                    if min_f > f0:
+                        continue
+                    nc_val = float(nc_line[f0])
+                    if not got_early and 28.0 < nc_val <= min(110.0, float(cfg.postbirth_max_core)):
                         cands["early_postbirth"].append(pack_window(f0, "early_postbirth"))
-                        if nc_line[f0] <= 95.0:
+                        got_early = True
+                        if nc_val <= 95.0:
                             embryo_donors.append(
                                 {
                                     "pos": traj_pos[f0, bi].copy(),
-                                    "n_core": float(nc_line[f0]),
+                                    "n_core": nc_val,
                                     "source_id": pid,
                                     "split": role,
                                     "origin_t_star": t_cur,
                                 }
                             )
+                    elif not got_grown and 110.0 < nc_val <= float(cfg.postbirth_max_core):
+                        cands["early_postbirth"].append(pack_window(f0, "grown_crystal"))
+                        got_grown = True
+                    if got_early and got_grown:
                         break
             else:
                 # Non-nucleating melt: sample bulk liquid control + any flickering subcritical embryo + high-n_pre liquid
@@ -456,56 +508,66 @@ def _harvest_spontaneous_pure_melt_windows(
             flush=True,
         )
 
-    # Step D: Quota-stratified selection per temperature
+    # Step D: Selection per temperature (either 100% uniform random or quota-stratified)
     n_jump_target = (
         int(round(cfg.n_anchors * float(cfg.thermal_jump_fraction)))
-        if (float(cfg.thermal_jump_fraction) > 0.0 and n_temps > 1 and len(embryo_donors) > 0)
+        if (not cfg.uniform_random_windows and float(cfg.thermal_jump_fraction) > 0.0 and n_temps > 1 and len(embryo_donors) > 0)
         else 0
     )
-    n_nat_total = cfg.n_anchors - n_jump_target
-    base_per_t = n_nat_total // n_temps
-    rem_per_t = n_nat_total - base_per_t * n_temps
+    if cfg.uniform_random_windows:
+        selected = list(uniform_selected)
+        for t_idx, t_val in enumerate(temps):
+            n_sel_t = sum(1 for item in selected if abs(item["t_star"] - t_val) < 1e-6)
+            print(
+                f"[LJ3D Uniform Unbiased] T*={t_val:.2f}: born_parents_audit={born_by_t[t_idx]}/{parents_per_t}, "
+                f"selected_uniform={n_sel_t}",
+                flush=True,
+            )
+    else:
+        n_nat_total = cfg.n_anchors - n_jump_target
+        base_per_t = n_nat_total // n_temps
+        rem_per_t = n_nat_total - base_per_t * n_temps
 
-    selected: list[dict[str, Any]] = []
-    for t_idx, t_val in enumerate(temps):
-        quota_t = base_per_t + (1 if t_idx < rem_per_t else 0)
-        cands = candidates_by_t[t_idx]
-        q_pre = int(round(0.45 * quota_t))
-        q_bulk = int(round(0.18 * quota_t))
-        q_onset = int(round(0.25 * quota_t))
-        q_post = max(0, quota_t - q_pre - q_bulk - q_onset)
-        target_quotas = {
-            "prebirth_precursor": q_pre,
-            "bulk_liquid": q_bulk,
-            "birth_onset": q_onset,
-            "early_postbirth": q_post,
-        }
-        picked_t: list[dict[str, Any]] = []
-        leftover_t: list[dict[str, Any]] = []
-        for bucket, quota in target_quotas.items():
-            pool = cands[bucket]
-            if len(pool) <= quota:
-                picked_t.extend(pool)
-            else:
-                order = np.argsort([item["ncp_curr"][1] for item in pool])
-                pick_pos = np.linspace(0, len(pool) - 1, quota).round().astype(int)
-                picked_set = set(order[pick_pos].tolist())
-                for idx_item, item in enumerate(pool):
-                    if idx_item in picked_set and len(picked_t) < quota_t:
-                        picked_t.append(item)
-                    else:
-                        leftover_t.append(item)
-        if len(picked_t) < quota_t and leftover_t:
-            need = quota_t - len(picked_t)
-            extra_idx = rng.choice(len(leftover_t), size=min(need, len(leftover_t)), replace=False)
-            for ei in extra_idx:
-                picked_t.append(leftover_t[int(ei)])
-        selected.extend(picked_t[:quota_t])
-        print(
-            f"[LJ3D Pure Melt] T*={t_val:.2f}: born_parents={born_by_t[t_idx]}/{parents_per_t}, "
-            f"selected_natural={len(picked_t[:quota_t])}",
-            flush=True,
-        )
+        selected = []
+        for t_idx, t_val in enumerate(temps):
+            quota_t = base_per_t + (1 if t_idx < rem_per_t else 0)
+            cands = candidates_by_t[t_idx]
+            q_pre = int(round(float(cfg.prebirth_quota_fraction) * quota_t))
+            q_bulk = int(round(float(cfg.bulk_quota_fraction) * quota_t))
+            q_onset = int(round(float(cfg.onset_quota_fraction) * quota_t))
+            q_post = max(0, quota_t - q_pre - q_bulk - q_onset)
+            target_quotas = {
+                "prebirth_precursor": q_pre,
+                "bulk_liquid": q_bulk,
+                "birth_onset": q_onset,
+                "early_postbirth": q_post,
+            }
+            picked_t: list[dict[str, Any]] = []
+            leftover_t: list[dict[str, Any]] = []
+            for bucket, quota in target_quotas.items():
+                pool = cands[bucket]
+                if len(pool) <= quota:
+                    picked_t.extend(pool)
+                else:
+                    order = np.argsort([item["ncp_curr"][1] for item in pool])
+                    pick_pos = np.linspace(0, len(pool) - 1, quota).round().astype(int)
+                    picked_set = set(order[pick_pos].tolist())
+                    for idx_item, item in enumerate(pool):
+                        if idx_item in picked_set and len(picked_t) < quota_t:
+                            picked_t.append(item)
+                        else:
+                            leftover_t.append(item)
+            if len(picked_t) < quota_t and leftover_t:
+                need = quota_t - len(picked_t)
+                extra_idx = rng.choice(len(leftover_t), size=min(need, len(leftover_t)), replace=False)
+                for ei in extra_idx:
+                    picked_t.append(leftover_t[int(ei)])
+            selected.extend(picked_t[:quota_t])
+            print(
+                f"[LJ3D Pure Melt] T*={t_val:.2f}: born_parents={born_by_t[t_idx]}/{parents_per_t}, "
+                f"selected_natural={len(picked_t[:quota_t])}",
+                flush=True,
+            )
 
     # Step E: Natural Spontaneous Embryo Thermal-Jump Cohort (exposes BOTH cold-quench growth & hot-bath remelting!)
     if n_jump_target > 0 and embryo_donors:
@@ -545,11 +607,11 @@ def _harvest_spontaneous_pure_melt_windows(
             vel_j = torch.randn_like(pos_j) * torch.sqrt(t_j_vec.view(-1, 1, 1))
             vel_j = vel_j - vel_j.mean(dim=1, keepdim=True)
 
-            # Brief 50-step velocity/phonon thermalization at t_jump before recording authentic H-frame causal history
+            # Brief velocity/phonon thermalization at t_jump before recording authentic H-frame causal history
             pos_j, vel_j, _, _, _, _ = _integrate_verlet_segment(
                 pos_j, vel_j,
-                box_len=box_len, steps=min(50, cfg.steps_per_macro), dt=cfg.dt_md, t_star=t_j_vec,
-                gamma=1.5, r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
+                box_len=box_len, steps=int(cfg.thermal_jump_equil_steps), dt=cfg.dt_md, t_star=t_j_vec,
+                gamma=float(cfg.thermal_jump_equil_gamma), r_cut=cfg.r_cut, verlet_k=cfg.verlet_skin_k, rebuild_every=cfg.verlet_rebuild_every,
             )
 
             h_pos = np.empty((b_j, h_len, n_atoms, 3), dtype=np.float32)
@@ -576,7 +638,12 @@ def _harvest_spontaneous_pure_melt_windows(
 
             assert last_e is not None and last_ncp is not None
             for bi, (donor, t_j) in enumerate(sub_specs):
-                reg_tag = "thermal_jump_remelt" if t_j >= 0.68 else "thermal_jump_quench"
+                if t_j >= 0.68:
+                    reg_tag = "thermal_jump_remelt"
+                elif t_j <= 0.25:
+                    reg_tag = "thermal_jump_glassy"
+                else:
+                    reg_tag = "thermal_jump_quench"
                 jump_selected.append(
                     {
                         "obs_hist": h_pos[bi].copy(),
@@ -691,27 +758,28 @@ def generate_lj3d_swarm_dataset(
     if c.stream_zarr_path:
         import zarr
 
+        from .schema import zarr_create_array, zarr_open_write
+
         zpath = Path(c.stream_zarr_path)
-        zpath.parent.mkdir(parents=True, exist_ok=True)
-        zarr_store = zarr.open_group(str(zpath), mode="w")
+        zarr_store = zarr_open_write(zpath)
         a_chunk = min(8, n_anc)
-        zarr_store.create_dataset("obs_hist", data=obs_hist_np, chunks=(a_chunk, c.history_len, n_atoms, 3), overwrite=True)
-        zarr_store.create_dataset("obs_bar_hist", data=obs_bar_np, chunks=(a_chunk, c.history_len, n_atoms, 3), overwrite=True)
-        zarr_store.create_dataset("cage_var_hist", data=cage_np, chunks=(a_chunk, c.history_len, n_atoms, 1), overwrite=True)
-        zarr_store.create_dataset("jvp_compliance", data=jvp_comp_np, chunks=(a_chunk, n_atoms, c.jvp_directions), overwrite=True)
-        zarr_store.create_dataset("jvp_tangent_dirs", data=jvp_dirs_np, chunks=(a_chunk, c.jvp_directions, n_atoms, 3), overwrite=True)
-        zarr_store.create_dataset("fields_curr", data=fields_curr_np, chunks=(a_chunk, m_nodes, 8), overwrite=True)
-        zarr_store.create_dataset("n_core_pre_curr", data=ncp_curr_np, chunks=(n_anc, 2), overwrite=True)
-        zarr_store.create_dataset("fields_swarm_fut", shape=(n_anc, c.swarm_size, c.future_steps, m_nodes, 8), chunks=(a_chunk, c.swarm_size, c.future_steps, m_nodes, 8), dtype="f4", overwrite=True)
-        zarr_store.create_dataset("n_core_pre_fut", shape=(n_anc, c.swarm_size, c.future_steps, 2), chunks=(a_chunk, c.swarm_size, c.future_steps, 2), dtype="f4", overwrite=True)
-        zarr_store.create_dataset("p_committor", shape=(n_anc,), chunks=(n_anc,), dtype="f4", overwrite=True)
+        zarr_create_array(zarr_store, "obs_hist", data=obs_hist_np, chunks=(a_chunk, c.history_len, n_atoms, 3))
+        zarr_create_array(zarr_store, "obs_bar_hist", data=obs_bar_np, chunks=(a_chunk, c.history_len, n_atoms, 3))
+        zarr_create_array(zarr_store, "cage_var_hist", data=cage_np, chunks=(a_chunk, c.history_len, n_atoms, 1))
+        zarr_create_array(zarr_store, "jvp_compliance", data=jvp_comp_np, chunks=(a_chunk, n_atoms, c.jvp_directions))
+        zarr_create_array(zarr_store, "jvp_tangent_dirs", data=jvp_dirs_np, chunks=(a_chunk, c.jvp_directions, n_atoms, 3))
+        zarr_create_array(zarr_store, "fields_curr", data=fields_curr_np, chunks=(a_chunk, m_nodes, 8))
+        zarr_create_array(zarr_store, "n_core_pre_curr", data=ncp_curr_np, chunks=(n_anc, 2))
+        zarr_create_array(zarr_store, "fields_swarm_fut", shape=(n_anc, c.swarm_size, c.future_steps, m_nodes, 8), chunks=(a_chunk, c.swarm_size, c.future_steps, m_nodes, 8), dtype="f4")
+        zarr_create_array(zarr_store, "n_core_pre_fut", shape=(n_anc, c.swarm_size, c.future_steps, 2), chunks=(a_chunk, c.swarm_size, c.future_steps, 2), dtype="f4")
+        zarr_create_array(zarr_store, "p_committor", shape=(n_anc,), chunks=(n_anc,), dtype="f4")
         if c.save_full_future_coords:
-            zarr_store.create_dataset(
+            zarr_create_array(
+                zarr_store,
                 "obs_swarm_fut",
                 shape=(n_anc, c.swarm_size, c.future_steps, n_atoms, 3),
                 chunks=(min(4, n_anc), c.swarm_size, c.future_steps, n_atoms, 3),
                 dtype="f2" if c.future_coords_float16 else "f4",
-                overwrite=True,
             )
 
     n_prebirth_total = int((ncp_curr_np[:, 0] <= c.onset_core_cutoff).sum())
@@ -883,7 +951,15 @@ def generate_lj3d_swarm_dataset(
 
     metadata = {
         "domain": "lj3d",
-        "protocol": "spontaneous_pure_melt_multitemp_birth_and_remelt" if len(unique_temps) > 1 else "spontaneous_pure_melt_birth_backtracking",
+        "protocol": (
+            "unbiased_uniform_random_multitemp"
+            if c.uniform_random_windows
+            else (
+                "spontaneous_pure_melt_multitemp_birth_and_remelt"
+                if len(unique_temps) > 1
+                else "spontaneous_pure_melt_birth_backtracking"
+            )
+        ),
         "seeded": False,
         "potential": "lennard_jones_shifted_rcut_2.5",
         "n_atoms": int(n_atoms),
@@ -916,14 +992,16 @@ def generate_lj3d_swarm_dataset(
     }
 
     if zarr_store is not None:
+        from .schema import zarr_create_array
+
         zarr_store["p_committor"][:] = p_comm_np
-        zarr_store.create_dataset("dp_target", data=dp_grid_np, chunks=(n_anc, m_nodes), overwrite=True)
-        zarr_store.create_dataset("dp_atom", data=dp_atom_np, chunks=(min(64, n_anc), n_atoms), overwrite=True)
-        zarr_store.create_dataset("box_length", data=box_arr, chunks=(n_anc,), overwrite=True)
-        zarr_store.create_dataset("split", data=split, chunks=(n_anc,), overwrite=True)
-        zarr_store.create_dataset("source_id", data=source_ids, chunks=(n_anc,), overwrite=True)
-        zarr_store.create_dataset("temperature_audit", data=temp_arr, chunks=(n_anc,), overwrite=True)
-        zarr_store.create_dataset("anchor_regime", data=regimes.astype("U32"), chunks=(n_anc,), overwrite=True)
+        zarr_create_array(zarr_store, "dp_target", data=dp_grid_np, chunks=(n_anc, m_nodes))
+        zarr_create_array(zarr_store, "dp_atom", data=dp_atom_np, chunks=(min(64, n_anc), n_atoms))
+        zarr_create_array(zarr_store, "box_length", data=box_arr, chunks=(n_anc,))
+        zarr_create_array(zarr_store, "split", data=split, chunks=(n_anc,))
+        zarr_create_array(zarr_store, "source_id", data=source_ids, chunks=(n_anc,))
+        zarr_create_array(zarr_store, "temperature_audit", data=temp_arr, chunks=(n_anc,))
+        zarr_create_array(zarr_store, "anchor_regime", data=regimes.astype("U32"), chunks=(n_anc,))
         zarr_store.attrs["metadata"] = metadata
         arrays = {
             "obs_hist": obs_hist_np,

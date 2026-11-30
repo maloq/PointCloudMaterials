@@ -1,0 +1,134 @@
+{
+  "scope": "/home/ids/vmorozov/training-cache",
+  "started_utc": "2026-11-27T15:35:22.912393+00:00",
+  "provenance_destination": "/home/ids/vmorozov/retired-cache-provenance-20261127",
+  "directories": {
+    "embedding-forecast-spatial-context-20260913": {
+      "archive": "/home/ids/vmorozov/retired-cache-provenance-20261127/embedding-forecast-spatial-context-20260913.tar.zst",
+      "archive_bytes": 97435,
+      "sha256": "bb7cc0338b40d550c92aa432858c67922e06926afc0b48126924f7ae1b370cd1",
+      "entries": {
+        "regular_files": 393,
+        "directories": 383,
+        "hardlink_entries": 0,
+        "symbolic_links": 0,
+        "logical_file_bytes_excluding_hardlink_entries": 597474
+      },
+      "regular_files_by_extension": {
+        ".md": 1,
+        ".json": 392
+      },
+      "tar_comparison": "passed",
+      "retirement": {
+        "state": "payload_deleted",
+        "date": "2026-09-27",
+        "authorized_scope": "User approved the 683 GB cache cleanup.",
+        "receipt": "docs/storage/cache_cleanup_20260927/receipt.json",
+        "preserved": "Manifests, configurations, checksum/completion records, atom IDs and timelines remain. Original complete statuses are historical; this cache cannot be consumed until rebuilt."
+      },
+      "removed": true
+    },
+    "neighborhood_jepa": {
+      "archive": "/home/ids/vmorozov/retired-cache-provenance-20261127/neighborhood_jepa.tar.zst",
+      "archive_bytes": 2104681,
+      "sha256": "87b760c6c1c6a31d42120af09a435580a594a7e31b4f351db573177d661f95ac",
+      "entries": {
+        "regular_files": 1608,
+        "directories": 1609,
+        "hardlink_entries": 0,
+        "symbolic_links": 0,
+        "logical_file_bytes_excluding_hardlink_entries": 10082005
+      },
+      "regular_files_by_extension": {
+        ".json": 1607,
+        ".pt": 1
+      },
+      "tar_comparison": "passed",
+      "retirement": {
+        "state": "payload_deleted",
+        "date": "2026-10-02",
+        "reason": "User-authorized retirement of the six listed cache collections",
+        "receipt": "/home/infres/vmorozov/PointCloudMaterials/docs/storage/cache_cleanup_20261002/receipt.json",
+        "preserved": "JSON provenance, lock files and reservoir.pt checkpoint; historical completion metadata is not evidence of current cache availability."
+      },
+      "removed": true,
+      "preserved_checkpoint": {
+        "path": "neighborhood_jepa/native-al-32768-order-20260920/reservoir.pt",
+        "sha256": "e45fc09677fb7158a7df827b6ffb9a129e9cfc14efa89c503a9897c6f42513bc"
+      }
+    },
+    "structural_pretraining": {
+      "archive": "/home/ids/vmorozov/retired-cache-provenance-20261127/structural_pretraining.tar.zst",
+      "archive_bytes": 5952199,
+      "sha256": "1d9b35394b849817bbaf411172566819dd4483533e0f3a5fa223f9dc542854c0",
+      "entries": {
+        "regular_files": 7840,
+        "directories": 7835,
+        "hardlink_entries": 0,
+        "symbolic_links": 0,
+        "logical_file_bytes_excluding_hardlink_entries": 27904600
+      },
+      "regular_files_by_extension": {
+        ".json": 7838,
+        ".lock": 2
+      },
+      "tar_comparison": "passed",
+      "retirement": {
+        "state": "payload_deleted",
+        "date": "2026-10-02",
+        "reason": "User-authorized retirement of the six listed cache collections",
+        "receipt": "/home/infres/vmorozov/PointCloudMaterials/docs/storage/cache_cleanup_20261002/receipt.json",
+        "preserved": "JSON provenance, lock files and reservoir.pt checkpoint; historical completion metadata is not evidence of current cache availability."
+      },
+      "removed": true
+    },
+    "distance-encoder": {
+      "archive": "/home/ids/vmorozov/retired-cache-provenance-20261127/distance-encoder.tar.zst",
+      "archive_bytes": 16644199,
+      "sha256": "e4f358c1fa6aa58d7715a9732a60ae28d10cc4a34599ef99175212caadf7ffeb",
+      "entries": {
+        "regular_files": 22938,
+        "directories": 692,
+        "hardlink_entries": 43,
+        "symbolic_links": 0,
+        "logical_file_bytes_excluding_hardlink_entries": 111254689
+      },
+      "regular_files_by_extension": {
+        ".json": 22938
+      },
+      "tar_comparison": "passed",
+      "retirement": {
+        "state": "payload_deleted",
+        "date": "2026-10-02",
+        "reason": "User-authorized retirement of the six listed cache collections",
+        "receipt": "/home/infres/vmorozov/PointCloudMaterials/docs/storage/cache_cleanup_20261002/receipt.json",
+        "preserved": "JSON provenance, lock files and reservoir.pt checkpoint; historical completion metadata is not evidence of current cache availability."
+      },
+      "removed": true
+    }
+  },
+  "unlinked": {
+    "/home/ids/vmorozov/training-cache/embedding-forecast-full-20260911": "/store/PERSO/vmorozov/training-cache-archive-20260926/embedding-forecast-full-20260911",
+    "/home/ids/vmorozov/training-cache/crystallization-transfer-mace-20260919": "/store/PERSO/vmorozov/training-cache-archive-20260926/crystallization-transfer-mace-20260919"
+  },
+  "top_level_entries_before": 70,
+  "state": "complete",
+  "completed_utc": "2026-11-27T15:36:03.301078+00:00",
+  "top_level_entries_after": 64,
+  "unchanged_archive_receipts": [
+    "crystal-interface.ARCHIVED.json",
+    "equivariant-context.ARCHIVED.json",
+    "liquid-predictability.ARCHIVED.json",
+    "nuclei-search.ARCHIVED.json",
+    "relaxed_encoder.ARCHIVED.json",
+    "spatial-pretraining.ARCHIVED.json"
+  ],
+  "retained_managed_feature_entries": [
+    "0a2916c2f9d8205118b6089d2640a96bcc6fba5e168804cdc3afef025dec6705",
+    "3a2e228c68fe816f5dad449a8aca1efdcd1bc9fc639cc129ea7c207f8b4c6995",
+    "6d799983f846701eef7c891e10fadb10390ba1e3b4121e7ae471fc818bfa3602",
+    "9645d957a3af8ce3e6721d565d1a95292d10632052aea34738d3efc365a268e2",
+    "ab077eb9a5c799eb4e3ff6f179152510ffb927d06374358c7855866916e4288f",
+    "bb002cf370d56492ce76bbbaed645a25cd53bae2a93d92ba31152c4d82799c14"
+  ]
+}

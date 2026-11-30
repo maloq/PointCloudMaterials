@@ -1,0 +1,110 @@
+method: rate_memory_wm
+protocol: rmwm_lj3d_spontaneous_birth_multitemp_ttt_v5_13i
+seed: 42
+epochs: 65
+amp: false
+output_dir: output/rate_memory_wm/lj3d_multitemp_ttt_m4_vib_v5_13i
+phase1_qc_dir: output/rate_memory_wm/phase1_lj3d_multitemp_ttt_v5
+
+rmwm:
+  variant: rmwm
+  modality: M4
+  encoder_kind: grid3d
+  grid_size: 8
+  box_length: 12.74
+  hidden_s: 32
+  d_s: 12
+  d_v: 1
+  l_degrees: [4, 6]
+  num_gnn_layers: 2
+  r_atom: 1.80
+  r_grid: 3.20
+  normalize_aux: true
+  state_dependent_t_eff: true
+  bistable_free_energy: true
+  double_well_base: true
+  matched_shell_base: true
+  anisotropic_confine: false
+  bounded_free_energy_inputs: true
+  bath_quantile_pool: true
+  separable_fdt_stencil: true
+  bath_coupling_max_norm: 0.65
+  bath_dim: 16
+  bottleneck: vib
+  beta: 0.022
+  beta_warmup_start_steps: 40
+  beta_warmup_end_steps: 260
+  memory_mode: prony_bath_stable
+  memory_len: 4
+  prony_modes: 4
+  num_shells: 2
+  dt_macro: 0.40
+  rollout_steps: 16
+  model_swarm_size: 6
+  md_subsample: 16
+  ema_md_subsample: 2
+  max_ema_encode_frames: 48
+  energy_alpha: 0.85
+  joint_weight: 0.6
+  marginal_weight: 0.4
+  jvp_weight: 0.25
+  out_fields: 8
+
+data:
+  swarm_path: ${storage:datasets}/lj3d_spontaneous_birth_multitemp_ttt_n2048_1440x24.zarr
+  batch_size: 6
+  test_fraction: 0.20
+  seed: 42
+  generator:
+    kind: lj3d
+    t_star_schedule: [0.08, 0.16, 0.26, 0.36, 0.46, 0.54, 0.62, 0.72, 0.84]
+
+long_horizon:
+  init_from: output/rate_memory_wm/lj3d_multitemp_ttt_m4_vib_v5_13f/technical/last.pt
+  dataset_path: ${storage:datasets}/lj3d_multitemp_ttt_longhorizon_v513ema_18t_36x8x150.zarr
+  t_star_schedule: [0.06, 0.10, 0.14, 0.18, 0.22, 0.26, 0.30, 0.34, 0.38, 0.42, 0.46, 0.50, 0.54, 0.58, 0.62, 0.68, 0.74, 0.84]
+  n_anchors_per_t: 2
+  n_branches: 8
+  n_macros: 150
+  stride: 15
+  bptt_window: 45
+  checkpoint_steps: 0
+  compile: true
+  telescopic_delta: true
+  use_ema_latent_profile: true
+  standardize_latent_profile: false
+  freeze_t_eff: true
+  upgrade_matched_shell: false
+  init_logit_smooth: 1.0
+  well_lr_mult: 6.0
+  latent_eq_boost: 2.0
+  hotspot_top6_boost: 3.0
+  swarm_spread_weight: 4.0
+  batch_size: 6
+  model_swarm_size: 12
+  long_latent_weight: 5.5
+  long_field_weight: 4.5
+  short_weight: 0.25
+  short_steps_per_lh: 1
+  seed: 7777
+
+optim:
+  lr: 2.5e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  warmup_epochs: 2
+  grad_clip: 0.8
+
+eval:
+  run_probes: true
+  run_rollouts: true
+  probe_epochs: 200
+  pre_core_cutoff: 5.0
+  long_horizon_steps: 300
+
+tracking:
+  - kind: jsonl
+  - kind: wandb
+    project: PointCloudMaterials
+    entity: teshbek
+    mode: online

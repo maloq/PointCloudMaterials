@@ -42,10 +42,14 @@ def write_prediction_context(cfg: dict[str, Any], out_dir: Path, data_info: dict
             "modality": modality,
             "phonon_smoothed_coords": modality in ("M2", "M3", "M4"),
             "auxiliary_observation_inputs": (
-                []
-                if modality == "M1"
-                else (["cage_variance"] if modality == "M2" else ["cage_variance", "jvp_compliance"])
+                ([] if modality == "M1" else (["cage_variance"] if modality == "M2" else ["cage_variance", "jvp_compliance"]))
+                + (
+                    ["causal_vel_speed", "vel_persistence", "vel_accel", "div_v", "curl_v_mag", "shear_strain_rate", "longitudinal_strain", "edge_directional_vel_4"]
+                    if bool(rcfg.get("velocity_flow_features", False))
+                    else []
+                )
             ),
+            "velocity_flow_features": bool(rcfg.get("velocity_flow_features", False)),
             "grid_size": 1 if enc_kind == "toy" else int(rcfg.get("grid_size", 6)),
             "d_s": int(rcfg.get("d_s", 8 if enc_kind == "toy" else 12)),
             "d_v": 0 if enc_kind == "toy" else int(rcfg.get("d_v", 2)),
@@ -65,7 +69,19 @@ def write_prediction_context(cfg: dict[str, Any], out_dir: Path, data_info: dict
             "simulation_age_fed_to_any_model": False,
             "external_inputs": [],
             "state_dependent_t_eff": bool(rcfg.get("state_dependent_t_eff", False)),
-            "bath_context_source": "condition_free_z_s0_pooled" if bool(rcfg.get("state_dependent_t_eff", False)) else "global_scalar_t_eff",
+            "general_free_energy": bool(rcfg.get("general_free_energy", False)),
+            "bistable_free_energy": bool(rcfg.get("bistable_free_energy", False)),
+            "double_well_base": bool(rcfg.get("double_well_base", False)),
+            "matched_shell_base": bool(rcfg.get("matched_shell_base", False)),
+            "separable_fdt_stencil": bool(rcfg.get("separable_fdt_stencil", False)),
+            "anisotropic_confine": bool(rcfg.get("anisotropic_confine", False)),
+            "bounded_free_energy_inputs": bool(rcfg.get("bounded_free_energy_inputs", False)),
+            "virial_weight": float(rcfg.get("virial_weight", 0.0)),
+            "bath_context_source": (
+                "condition_free_z_s0_quantiles_q25_q50_q75"
+                if bool(rcfg.get("bath_quantile_pool", rcfg.get("bistable_free_energy", False) or rcfg.get("general_free_energy", False)))
+                else ("condition_free_z_s0_pooled" if bool(rcfg.get("state_dependent_t_eff", False)) else "global_scalar_t_eff")
+            ),
         },
         "training_only_teachers": {
             "ema_target_encoder": True,
@@ -272,6 +288,12 @@ def run_rmwm_experiment(
     raw_tracker.summary({f"eval/{k}": v for k, v in row.items() if v is not None})
     raw_tracker.close()
     save_json(tech_dir / "complete.json", final)
+    del method, trainer
+    if torch.cuda.is_available():
+        import gc
+
+        gc.collect()
+        torch.cuda.empty_cache()
     return final
 
 
