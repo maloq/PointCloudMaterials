@@ -1,0 +1,11 @@
+__pycache__/
+.ruff_cache/
+.pytest_cache/
+/runs/
+/datasets/
+/thermal_ttt/
+/ni_ttt/
+/tmp/
+*.pt
+*.npz
+*.tgz
