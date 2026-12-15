@@ -401,7 +401,7 @@ def _save(path, state):
 
 
 def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
-          reader_updates=200, device="cuda", curriculum=False, operator_beta=.015,
+          reader_updates=200, device="cuda", curriculum=False, operator_beta=.008,
           correlation_weight=.3, lr=None):
     out = Path(out)
     rows, steps = _manifest(out)
@@ -659,7 +659,7 @@ def main(argv=None):
             cmd.add_argument("--batch", type=int, default=1)
             cmd.add_argument("--seed", type=int, default=777)
             cmd.add_argument("--curriculum", action="store_true")
-            cmd.add_argument("--operator-beta", type=float, default=.015)
+            cmd.add_argument("--operator-beta", type=float, default=.008)
             cmd.add_argument("--correlation-weight", type=float, default=.3)
             cmd.add_argument("--lr", type=float)
         if name in ("eval", "run"):

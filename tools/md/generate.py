@@ -35,7 +35,7 @@ MATERIALS = {
     "Mg": dict(lattice="hcp", a0=4.53, t_hot=1500.0, melt_ps=30, beta=3.0e-6, tm_est=923.0,
                temps=[150, 240, 320, 400, 480, 560, 650, 800], seed_base=883_000_000),
     "Fe": dict(lattice="bcc", a0=2.866, t_hot=2800.0, melt_ps=30, beta=1.2e-6, tm_est=1772.0,
-               temps=[700, 850, 950, 1000, 1050, 1100, 1150, 1250, 1450], seed_base=884_000_000),
+               temps=[600, 750, 850, 900, 950, 1000, 1050, 1100, 1200, 1350], seed_base=884_000_000),
 }
 
 
@@ -160,10 +160,11 @@ def save_npz(target: Path, *, q_f16, v_f16, box_f32, th_f64, pxyz_f64, md_step, 
 
 
 def generate(out_dir: Path, materials: list[str], *, atoms: int = 8192, cool_ps: int = 20,
-             hold_ps: int = 120, reps: int = 5, temps_override: list[int] | None = None,
+             hold_ps: int = 120, age_ps: int = 0, reps: int = 5, temps_override: list[int] | None = None,
              seed_offset: int = 0, device: int = 0, writers: int = 6):
     out_dir.mkdir(parents=True, exist_ok=True)
-    total_frames = (cool_ps + hold_ps) * 10
+    record_cool = 0 if age_ps > 0 else cool_ps
+    total_frames = (record_cool + hold_ps) * 10
     with ThreadPoolExecutor(max_workers=writers) as pool:
         pending = []
         for mat in materials:
@@ -171,7 +172,8 @@ def generate(out_dir: Path, materials: list[str], *, atoms: int = 8192, cool_ps:
             temps = temps_override or spec["temps"]
             q0, box0, init_lat = init_bulk(mat, atoms)
             for ti, T in enumerate(temps):
-                targets = [out_dir / mat / f"{mat}{atoms}-q{cool_ps}ps-T{T:04d}-melt{r:03d}.npz"
+                tag = f"q{cool_ps}ps-a{age_ps}ps" if age_ps > 0 else f"q{cool_ps}ps"
+                targets = [out_dir / mat / f"{mat}{atoms}-{tag}-T{T:04d}-melt{r:03d}.npz"
                            for r in range(reps)]
                 if all(t.exists() for t in targets):
                     print(f"[SKIP] {mat} T={T}K ({reps} reps exist)", flush=True)
@@ -182,18 +184,27 @@ def generate(out_dir: Path, materials: list[str], *, atoms: int = 8192, cool_ps:
                 with FastEAMBatchedGPU(mat, atoms, batches=reps, seed=seed_batch + 17, device=device) as md:
                     md.set_state(q0, v0, box0)
                     msd = melt_and_verify(md, mat, seed_batch)
+                    if age_ps > 0:
+                        md.step_block(cool_ps * 1000, mode=MODE_NPT_ISO, dt=0.001,
+                                      temp_start=spec["t_hot"], temp_end=float(T),
+                                      tau_t=0.1, tau_p=0.5, compressibility=spec["beta"])
+                        md.step_block(age_ps * 1000, mode=MODE_NPT_ISO, dt=0.001,
+                                      temp_start=float(T), temp_end=float(T),
+                                      tau_t=0.1, tau_p=0.5, compressibility=spec["beta"])
                     rec = record_quantized(
-                        md, n_frames=total_frames, temp_start=spec["t_hot"], temp_end=float(T),
-                        beta=spec["beta"], ramp_steps=cool_ps * 1000,
+                        md, n_frames=total_frames,
+                        temp_start=float(T) if age_ps > 0 else spec["t_hot"],
+                        temp_end=float(T), beta=spec["beta"], ramp_steps=record_cool * 1000,
                     )
+                hold_idx = record_cool * 10
                 for r in range(reps):
                     if targets[r].exists():
                         continue
                     meta = dict(
                         source=targets[r].stem, material=mat, T=int(T), temperature_K=float(T),
                         rep=int(r), seed=int(seed_batch + r), parent=int(seed_batch + r),
-                        cooling_ps=int(cool_ps), hold_ps=int(hold_ps), hold_index=int(cool_ps * 10),
-                        initial_lattice=init_lat, melt_msd_A2=float(msd[r]),
+                        cooling_ps=int(cool_ps), age_ps=int(age_ps), hold_ps=int(hold_ps),
+                        hold_index=int(hold_idx), initial_lattice=init_lat, melt_msd_A2=float(msd[r]),
                     )
                     pending.append(pool.submit(
                         save_npz, targets[r],
@@ -203,9 +214,9 @@ def generate(out_dir: Path, materials: list[str], *, atoms: int = 8192, cool_ps:
                         max_err=float(rec["max_err"][r]), meta=meta,
                     ))
                 dt = time.perf_counter() - t0
-                dpe = (rec["th_f64"][:, -1, 2] - rec["th_f64"][:, cool_ps * 10, 2]) / atoms
+                dpe = (rec["th_f64"][:, -1, 2] - rec["th_f64"][:, hold_idx, 2]) / atoms
                 cryst = int((dpe < -0.045).sum())
-                print(f"[MD] {mat}{atoms} q{cool_ps}ps h{hold_ps}ps T={T:4d}K reps={reps}: "
+                print(f"[MD] {mat}{atoms} {tag} h{hold_ps}ps T={T:4d}K reps={reps}: "
                       f"msd={msd.mean():.1f} dPE/N={dpe.mean():+.4f} (min={dpe.min():+.4f}, cryst~{cryst}/{reps}) [{dt:.1f}s]",
                       flush=True)
         for fut in pending:
@@ -253,10 +264,11 @@ def probe_fe(atoms: int = 8192, hold_ps: int = 400, reps: int = 4, cool_ps: int 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--out", type=Path)
-    cli.add_argument("--materials", nargs="+", choices=sorted(MATERIALS), default=["Al", "Ni", "Mg"])
+    cli.add_argument("--materials", nargs="+", choices=sorted(MATERIALS), default=["Al", "Ni"])
     cli.add_argument("--temps", nargs="+", type=int)
     cli.add_argument("--atoms", type=int, default=8192)
     cli.add_argument("--cool-ps", type=int, default=20)
+    cli.add_argument("--age-ps", type=int, default=0)
     cli.add_argument("--hold-ps", type=int, default=120)
     cli.add_argument("--reps", type=int, default=5)
     cli.add_argument("--seed-offset", type=int, default=0)
@@ -271,7 +283,7 @@ def main(argv=None):
     if args.out is None:
         cli.error("--out is required unless --probe-fe is set")
     generate(args.out, args.materials, atoms=args.atoms, cool_ps=args.cool_ps,
-             hold_ps=args.hold_ps, reps=args.reps, temps_override=args.temps,
+             hold_ps=args.hold_ps, age_ps=args.age_ps, reps=args.reps, temps_override=args.temps,
              seed_offset=args.seed_offset, device=args.device, writers=args.writers)
 
 

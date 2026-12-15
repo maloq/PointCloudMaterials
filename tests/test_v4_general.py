@@ -386,7 +386,7 @@ def test_local_curriculum_and_audit(tmp_path):
     for name in ("scores.csv", "points.csv", "eval/audit_table.csv"):
         assert len(pd.read_csv(out/name))
     model, ck = restore(out/"v4_full96.pt")
-    assert model.cfg == full() and ck["beta"]["operator"] == .015
+    assert model.cfg == full() and ck["beta"]["operator"] == .008
     assert ck["step_ps"] == .1 and ck["trained_ps"] == .8 and ck["updates"] == 2
     assert (out/"resume.pt").is_file() and (out/"done.json").is_file()
     assert len(ck["plan"]) == 2
@@ -422,7 +422,7 @@ def test_local_time_and_uncapped(tmp_path):
                     "--lr", ".0007", "--correlation-weight", "0", "--updates", "1",
                     "--reader-updates", "1"])
         model, ck = restore(out / f"{arm}.pt")
-        assert ck["beta"]["operator"] == .015 and ck["correlation_weight"] == 0
+        assert ck["beta"]["operator"] == .008 and ck["correlation_weight"] == 0
         entry = json.loads((out / "metrics.jsonl").read_text())
         assert entry["lr"] == .0007 and entry["correlation"] == 0
         assert np.isfinite(entry["op_bpc_step"])
