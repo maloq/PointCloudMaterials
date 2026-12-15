@@ -1,4 +1,4 @@
-"""Batched periodic single-element EAM/FS, in metal units (Å, ps, eV, K, bar).
+"""Batched periodic EAM/FS and EAM/alloy, in metal units (Å, ps, eV, K, bar).
 
 Example with a 20 ps temperature ramp saved at 0.1 ps intervals::
 
@@ -34,7 +34,7 @@ import weakref
 
 import numpy as np
 
-from .tables import read_eam_fs
+from .tables import EAMAlloyTable, read_eam_alloy, read_eam_fs
 
 MODE_NVE, MODE_NVT, MODE_NPT_ISO, MODE_NPZAT = range(4)
 ACCEL_CONV = 9648.533215665327
@@ -43,6 +43,10 @@ EV_A3_TO_BAR = 1602176.634
 _HERE = Path(__file__).resolve().parent
 _POTENTIALS = _HERE / "potentials"
 POTENTIALS = {
+    "AlNi": (
+        _POTENTIALS / "Mishin-Ni-Al-2009.eam.alloy",
+        "e0c4b32cbf05f8044540fb5ebe220171aa4f2915d98040e6cbce1a1f8e2f582b",
+    ),
     "Al": (
         _POTENTIALS / "Al1.eam.fs",
         "768a9ad9b0cda57f36523b5d247942130101b26b0cbbd9d30c7bd7e1decc7ae3",
@@ -77,7 +81,21 @@ def potential(material):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if digest != expected:
         raise ValueError(f"{path} SHA256 {digest}, expected {expected}")
-    return read_eam_fs(path)
+    return read_eam_alloy(path) if path.suffix == ".alloy" else read_eam_fs(path)
+
+
+def _atom_types(types, batches, atoms, species):
+    if types is None:
+        if species > 1:
+            raise ValueError("Alloy requires zero-based atom types in potential order")
+        return None
+    a = np.asarray(types)
+    if (a.shape not in ((atoms,), (batches, atoms)) or a.dtype.kind not in "iu"
+            or a.min() < 0 or a.max() >= species):
+        raise ValueError(f"Expected integer types [N] or [B,N] in 0..{species-1}")
+    if species == 1:
+        return None
+    return np.ascontiguousarray(np.broadcast_to(a, (batches, atoms)), dtype=np.uint8)
 
 
 class _Schedule(ct.Structure):
@@ -149,13 +167,13 @@ def _library():
     ptr, integer, real = ct.c_void_p, ct.c_int, ct.c_double
     api.eam_gpu_create.argtypes = (
         [ct.POINTER(ptr), ct.c_char_p]
-        + [integer] * 5
-        + [ct.c_ulonglong]
-        + [real] * 5
+        + [integer] * 6
+        + [ct.c_ulonglong, ptr]
+        + [real] * 4
         + [integer] * 2
         + [ptr] * 3
     )
-    api.eam_gpu_set_state.argtypes = [ptr] * 4
+    api.eam_gpu_set_state.argtypes = [ptr] * 5
     api.eam_gpu_step_block.argtypes = [ptr, integer, ct.POINTER(_Schedule)]
     api.eam_gpu_eval_forces.argtypes = [ptr] * 6
     api.eam_gpu_get_state.argtypes = [ptr] * 9
@@ -197,6 +215,8 @@ class FastEAMBatchedGPU:
         self.lanes = lanes
         self.dof = 3 * n - 3 * bool(remove_com)
         self.data = t = potential(material)
+        masses = np.asarray(t.masses if isinstance(t, EAMAlloyTable) else [t.mass], dtype=np.float64)
+        self.n_species = len(masses)
         self.skin = skin
         self._api, source = _library()
         self._handle = ct.c_void_p()
@@ -210,14 +230,15 @@ class FastEAMBatchedGPU:
                 n,
                 lanes,
                 bool(remove_com),
+                self.n_species,
                 seed,
-                t.mass,
+                masses.ctypes.data,
                 t.cutoff,
                 skin,
                 t.dr,
                 t.drho,
-                len(t.density),
-                len(t.embedding),
+                t.density.shape[-2],
+                t.embedding.shape[-2],
                 *_pointers(tables),
             )
         )
@@ -244,14 +265,16 @@ class FastEAMBatchedGPU:
     def __exit__(self, *exc):
         self.close()
 
-    def set_state(self, q, v, box):
-        """Upload positions, velocities and orthorhombic lengths. Origin is zero."""
+    def set_state(self, q, v, box, types=None):
+        """Upload state. Alloys require types [N] or [B,N] in zero-based table order."""
+        ids = _atom_types(types, self.batches, self.atoms, self.n_species)
         shape = (self.batches, self.atoms, 3)
         arrays = [
             np.ascontiguousarray(np.broadcast_to(a, dims), dtype=np.float64)
             for a, dims in ((q, shape), (v, shape), (box, (self.batches, 3)))
         ]
-        self._check(self._api.eam_gpu_set_state(self._engine, *_pointers(arrays)))
+        self._check(self._api.eam_gpu_set_state(self._engine, *_pointers(arrays),
+                                                None if ids is None else ids.ctypes.data))
 
     def eval_forces(self, *, per_atom=False):
         """Return F[B,N,3], PE[B], W[B,3], optionally also E[B,N], W[B,N,3]."""
@@ -340,9 +363,17 @@ def bulk_bcc(cells, a):
     return _bulk(cells, a, np.array([[0, 0, 0], [0.5, 0.5, 0.5]]))
 
 
-def thermal_velocities(material, atoms, temperature, *, batches=1, seed):
+def thermal_velocities(material, atoms, temperature, *, batches=1, seed, types=None):
     """Independent Maxwell draws in Å/ps conditioned on zero total momentum."""
-    sigma = math.sqrt(KB_EV * temperature * ACCEL_CONV / potential(material).mass)
+    table = potential(material)
+    masses = table.masses if isinstance(table, EAMAlloyTable) else (table.mass,)
+    ids = _atom_types(types, batches, atoms, len(masses))
+    if ids is not None:
+        m = np.asarray(masses)[ids, None]
+        sigma = math.sqrt(KB_EV * temperature * ACCEL_CONV) / np.sqrt(m)
+        v = np.random.default_rng(seed).normal(0.0, sigma, (batches, atoms, 3))
+        return v - (m*v).sum(axis=1, keepdims=True) / m.sum(axis=1, keepdims=True)
+    sigma = math.sqrt(KB_EV * temperature * ACCEL_CONV / masses[0])
     v = np.random.default_rng(seed).normal(0.0, sigma, (batches, atoms, 3))
     return v - v.mean(axis=1, keepdims=True)
 

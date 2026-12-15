@@ -25,7 +25,10 @@ struct Cell {
 struct System {
     double *q, *v, *box, *reference, *force, *energy, *virial;
     float4 *x, *xfp, *rho_table, *embed_table, *pair_table;
-    int *error, *counts, *bins, *neighbors, *degree;
+    int *error, *counts, *bins, *degree;
+    unsigned *neighbors;
+    unsigned char *types;
+    double *masses; // [mass, inverse mass], each in potential order
     Cell *cells;
     Thermo *thermo;
     Schedule *schedule;
@@ -39,6 +42,15 @@ struct System {
 constexpr unsigned FULL = 0xffffffffu;
 constexpr int GROUP = LANES;
 constexpr int PER_WARP = 32 / GROUP;
+// Global atom indices are < 60M. Cache the neighbor species in the high
+// bits on rebuild to avoid a second indirect load in both pair passes.
+constexpr int ID_BITS = 26;
+constexpr bool PACK_TYPES = N_SPECIES > 1 && N_SPECIES <= (1 << (32-ID_BITS));
+
+__device__ inline int species(System s, int j) {
+    if constexpr (N_SPECIES == 1) return 0;
+    else return __ldg(s.types+j);
+}
 
 __device__ inline void fail(System s, int code) { atomicCAS(s.error, 0, code); }
 
@@ -133,6 +145,10 @@ extern "C" __global__ void drift(System s, int init) {
     int j = b*s.n+i;
     Cell &c = s.cells[b];
     double dt = init ? 0. : s.schedule->dt;
+    double kick = .5*dt*ACCEL_CONV;
+    int type = species(s,j);
+    if constexpr (N_SPECIES == 1) kick /= s.mass;
+    else kick *= __ldg(s.masses+N_SPECIES+type);
     double d2 = 0.;
     float xyz[3];
     #pragma unroll
@@ -140,7 +156,7 @@ extern "C" __global__ void drift(System s, int init) {
         int k = 3*j+a;
         double L = s.box[3*b+a], q = s.q[k], v = s.v[k];
         if (!init) {
-            v = v/c.scale[a] + .5*dt*ACCEL_CONV/s.mass*s.force[k];
+            v = v/c.scale[a] + kick*s.force[k];
             q = q*c.scale[a] + dt*v;
             s.v[k] = v;
         }
@@ -153,7 +169,10 @@ extern "C" __global__ void drift(System s, int init) {
             d2 += d*d;
         }
     }
-    s.x[j] = make_float4(xyz[0],xyz[1],xyz[2],0.f);
+    // The unused fourth position component carries the tag into build_list
+    // for free with its existing float4 load. xfp.w later holds F' instead.
+    float tag = PACK_TYPES ? __uint_as_float(unsigned(type) << ID_BITS) : 0.f;
+    s.x[j] = make_float4(xyz[0],xyz[1],xyz[2],tag);
     if (!init && (c.gap <= 0. || 4.*d2 >= c.gap*c.gap)) atomicExch(&c.rebuild,1);
 }
 
@@ -265,7 +284,11 @@ extern "C" __global__ void build_list(System s) {
             float rr = dx*dx+dy*dy+dz*dz;
             unsigned mask = __ballot_sync(FULL,k != j && rr < radius*radius);
             int slot = n + __popc(mask & ((1u<<lane)-1));
-            if ((mask >> lane & 1u) && slot < MAX_NEIGH) s.neighbors[address(j,slot)] = k;
+            if ((mask >> lane & 1u) && slot < MAX_NEIGH) {
+                unsigned entry = k;
+                if constexpr (PACK_TYPES) entry |= __float_as_uint(pos.w);
+                s.neighbors[address(j,slot)] = entry;
+            }
             n += __popc(mask);
         }
     }
@@ -306,8 +329,13 @@ __device__ inline void evaluate(System s) {
     float fx=0, fy=0, fz=0, rho=0;
     double e=0, xx=0, yy=0, zz=0;
     float rc2 = float(s.cutoff*s.cutoff);
+    int ti = PACK_TYPES && !forces ? __float_as_uint(x.w) >> ID_BITS : species(s,j);
+    const float4 *pair_row = s.pair_table + ti*N_SPECIES*s.nr;
+    const float4 *rho_i = s.rho_table + ti*s.nr;
     for (int t=lane; t<s.degree[j]; t+=GROUP) {
-        int k = __ldg(s.neighbors+address(j,t));
+        unsigned entry = __ldg(s.neighbors+address(j,t));
+        int k = PACK_TYPES ? entry & ((1u<<ID_BITS)-1) : entry;
+        int tj = PACK_TYPES ? entry >> ID_BITS : species(s,k);
         float4 y = __ldg(p+k);
         float dx = minimum(y.x-x.x,Lx), dy = minimum(y.y-x.y,Ly), dz = minimum(y.z-x.z,Lz);
         float r2 = dx*dx+dy*dy+dz*dz;
@@ -318,13 +346,22 @@ __device__ inline void evaluate(System s) {
         float r = r2*ir;
         r = fmaf(.5f*ir,fmaf(-r,r,r2),r);
         float u = r*s.invr;
-        Cubic a = spline(s.rho_table,s.nr,u);
+        Cubic a = spline(s.rho_table+tj*s.nr,s.nr,u);
         if constexpr (!forces) {
             rho += a.value();
         } else {
-            Cubic z = spline(s.pair_table,s.nr,u);
+            Cubic z = spline(pair_row+tj*s.nr,s.nr,u);
             float phi = z.value()*ir;
-            float gr = ((x.w+y.w)*a.deriv(s.invr) + (z.deriv(s.invr)-phi)*ir)*ir;
+            float embed;
+            if constexpr (N_SPECIES == 1) {
+                embed = (x.w+y.w)*a.deriv(s.invr);
+            } else {
+                // x.w = F'_i, y.w = F'_j. Each density comes from the opposite atom.
+                Cubic back = spline(rho_i,s.nr,u);
+                embed = x.w*a.deriv(s.invr) + y.w*back.deriv(s.invr);
+            }
+            // Displacement is x_j - x_i, hence the positive radial derivative.
+            float gr = (embed + (z.deriv(s.invr)-phi)*ir)*ir;
             fx += gr*dx; fy += gr*dy; fz += gr*dz;
             e += .5*double(phi);
             double w = -.5*double(gr);
@@ -336,7 +373,7 @@ __device__ inline void evaluate(System s) {
         if (lane) return;
         float u = rho*s.invrho;
         if (!(u >= 0.f && u <= s.ne)) { fail(s,6); return; }
-        Cubic a = spline(s.embed_table,s.ne,u);
+        Cubic a = spline(s.embed_table+ti*s.ne,s.ne,u);
         x.w = a.deriv(s.invrho);
         s.xfp[j] = x;
         s.energy[j] = double(a.value());
@@ -366,9 +403,17 @@ extern "C" __global__ void finish(System s, int init) {
     if (__syncthreads_or(*s.error != 0)) return;
     __shared__ double partial[7][8], scale;
     double value[7] = {};
-    double kick = init ? 0. : .5*s.schedule->dt*ACCEL_CONV/s.mass;
+    // Factor out the constant mass only for the single-element reduction.
+    double common_mass = N_SPECIES == 1 ? s.mass : 1.;
+    double half_dt = init ? 0. : .5*s.schedule->dt*ACCEL_CONV/common_mass;
     for (int i=t; i<s.n; i+=256) {
         int j = b*s.n+i;
+        double mass = 1., kick = half_dt;
+        if constexpr (N_SPECIES > 1) {
+            int type = species(s,j);
+            mass = __ldg(s.masses+type);
+            kick *= __ldg(s.masses+N_SPECIES+type);
+        }
         value[0] += s.energy[j];
         #pragma unroll
         for (int a=0; a<3; ++a) {
@@ -376,7 +421,7 @@ extern "C" __global__ void finish(System s, int init) {
             double v = s.v[k] + kick*s.force[k];
             s.v[k] = v;
             value[1+a] += s.virial[k];
-            value[4+a] += v*v;
+            value[4+a] += mass*v*v;
         }
     }
     #pragma unroll
@@ -391,7 +436,7 @@ extern "C" __global__ void finish(System s, int init) {
     }
     bool bath = !init && s.schedule->mode != 0;
     if (!t) {
-        double ke = .5*s.mass/ACCEL_CONV*(value[4]+value[5]+value[6]);
+        double ke = .5*common_mass/ACCEL_CONV*(value[4]+value[5]+value[6]);
         double alpha = 1.;
         if (bath) {
             if (!(ke > 0.) || !isfinite(ke)) {
@@ -418,7 +463,7 @@ extern "C" __global__ void finish(System s, int init) {
         double conv = EV_A3_TO_BAR/(L[0]*L[1]*L[2]);
         for (int a=0; a<3; ++a) {
             out.virial[a] = value[1+a];
-            double twice_k = s.mass/ACCEL_CONV*value[4+a]*alpha*alpha;
+            double twice_k = common_mass/ACCEL_CONV*value[4+a]*alpha*alpha;
             out.pressure[a] = (twice_k+out.virial[a])*conv;
             if (!isfinite(out.pressure[a])) fail(s,8);
         }

@@ -21,7 +21,7 @@ def crystal_components(x, box, material):
     """
     if not material or not material.strip():
         raise ValueError("Expected a material name")
-    bcc = material in ("Fe", "Ta", "W", "V", "Cr", "Mo", "Nb")
+    bcc = material in ("Fe", "AlNi", "Ta", "W", "V", "Cr", "Mo", "Nb")
     frames, n, _ = x.shape
     size = frames*n
     spacing = (box.prod(1) / n).pow(1/3)

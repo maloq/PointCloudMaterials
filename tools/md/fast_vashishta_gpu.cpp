@@ -1,0 +1,291 @@
+// CUDA driver API only. The .cu file also defines the host/device parameter ABI.
+#include <cuda.h>
+#include <nvrtc.h>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "fast_vashishta_gpu.cu"
+
+namespace {
+thread_local std::string message;
+
+void check(CUresult status) {
+    if (status == CUDA_SUCCESS) return;
+    const char *why = nullptr;
+    cuGetErrorString(status, &why);
+    throw std::runtime_error("CUDA " + std::to_string(status) + ": " + (why ? why : "unknown error"));
+}
+void check(nvrtcResult status) {
+    if (status != NVRTC_SUCCESS) throw std::runtime_error(nvrtcGetErrorString(status));
+}
+template<class F> int invoke(F f) {
+    try { return f(); }
+    catch (const std::exception &e) { message = e.what(); return -1; }
+}
+struct Context {
+    explicit Context(CUcontext ctx) { check(cuCtxPushCurrent(ctx)); }
+    ~Context() { CUcontext old; cuCtxPopCurrent(&old); }
+};
+struct Compiler {
+    nvrtcProgram program = nullptr;
+    ~Compiler() { if (program) nvrtcDestroyProgram(&program); }
+
+    void load(CUmodule &module, CUdevice device, const char *source, int lanes) {
+        int major, minor;
+        check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device));
+        check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device));
+        std::string arch = "--gpu-architecture=sm_" + std::to_string(major) + std::to_string(minor);
+        std::string width = "-DLANES=" + std::to_string(lanes);
+        const char *options[] = {arch.c_str(), "--std=c++17", width.c_str()};
+        check(nvrtcCreateProgram(&program, source, "fast_vashishta_gpu.cu", 0, nullptr, nullptr));
+        size_t size;
+        if (nvrtcCompileProgram(program, 3, options) != NVRTC_SUCCESS) {
+            check(nvrtcGetProgramLogSize(program, &size));
+            std::vector<char> log(size);
+            check(nvrtcGetProgramLog(program, log.data()));
+            throw std::runtime_error("NVRTC compilation failed: " + std::string(log.data()));
+        }
+        check(nvrtcGetCUBINSize(program, &size));
+        std::vector<char> image(size);
+        check(nvrtcGetCUBIN(program, image.data()));
+        check(cuModuleLoadData(&module, image.data()));
+    }
+};
+
+template<class T> CUdeviceptr ptr(T *p) { return reinterpret_cast<CUdeviceptr>(p); }
+template<class T> void upload(T *dst, const T *src, size_t count) {
+    check(cuMemcpyHtoD(ptr(dst), src, count*sizeof(T)));
+}
+template<class T> void download(T *dst, const T *src, size_t count) {
+    check(cuMemcpyDtoH(dst, ptr(src), count*sizeof(T)));
+}
+int blocks(int n, int threads) { return (n-1)/threads+1; }
+
+struct Engine {
+    System s{};
+    CUdevice device{};
+    CUcontext context = nullptr;
+    CUmodule module = nullptr;
+    CUstream stream = nullptr;
+    CUgraphExec graph = nullptr;
+    Schedule *parameters = nullptr;
+    std::vector<CUdeviceptr> allocations;
+    std::vector<Thermo> totals;
+    int lanes;
+    long long steps = 0;
+    bool ready = false;
+
+    ~Engine() {
+        if (!context) return;
+        if (cuCtxPushCurrent(context) == CUDA_SUCCESS) {
+            if (stream) cuStreamSynchronize(stream);
+            if (graph) cuGraphExecDestroy(graph);
+            if (parameters) cuMemFreeHost(parameters);
+            for (auto p : allocations) cuMemFree(p);
+            if (module) cuModuleUnload(module);
+            if (stream) cuStreamDestroy(stream);
+            CUcontext old;
+            cuCtxPopCurrent(&old);
+        }
+        cuDevicePrimaryCtxRelease(device);
+    }
+
+    template<class T> void allocate(T *&field, size_t count) {
+        CUdeviceptr p;
+        check(cuMemAlloc(&p, count*sizeof(T)));
+        allocations.push_back(p);
+        field = reinterpret_cast<T *>(p);
+    }
+    void launch(const char *name, int x, int y, int threads, int init = 0) {
+        CUfunction f;
+        check(cuModuleGetFunction(&f, module, name));
+        void *args[] = {&s, &init};
+        check(cuLaunchKernel(f, x, y, 1, threads, 1, 1, 0, stream, args, nullptr));
+    }
+    void sequence(int init) {
+        int b = s.batches, n = s.n;
+        launch("prepare", blocks(b,32), 1, 32, init);
+        launch("drift", blocks(n,128), b, 128, init);
+        launch("clear_bins", blocks(s.capacity,128), b, 128);
+        launch("fill_bins", blocks(n,128), b, 128);
+        launch("order_bins", std::min(s.capacity, std::max(8, 1024/b)), b, BIN_CAPACITY);
+        launch("build_list", blocks(n,4), b, 128);
+        launch("pairs", blocks(n,128/lanes), b, 128);
+        launch("angles", blocks(n,16), b, 128);
+        launch("finish", b, 1, 256, init);
+    }
+    void setup(int ordinal, const char *source, const double *pair) {
+        check(cuInit(0));
+        check(cuDeviceGet(&device, ordinal));
+        check(cuDevicePrimaryCtxRetain(&context, device));
+        Context guard(context);
+        Compiler{}.load(module, device, source, lanes);
+        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING));
+        size_t b = s.batches, size = b*s.n, cells = b*s.capacity;
+        totals.resize(b);
+        allocate(s.q, 3*size);
+        allocate(s.v, 3*size);
+        allocate(s.box, 3*b);
+        allocate(s.reference, 3*size);
+        allocate(s.force, 3*size);
+        allocate(s.energy, size);
+        allocate(s.virial, 6*size);
+        double *x, *coeff;
+        allocate(x, 4*size);
+        constexpr size_t table_size = 3*5*4096*4;
+        allocate(coeff, table_size);
+        upload(coeff, pair, table_size);
+        s.x = reinterpret_cast<double4 *>(x);
+        s.pair_table = reinterpret_cast<double4 *>(coeff);
+        allocate(s.types, size);
+        allocate(s.short_degree, size);
+        allocate(s.short_ids, size*MAX_SHORT);
+        allocate(s.error, 1);
+        allocate(s.counts, cells);
+        allocate(s.bins, cells*BIN_CAPACITY);
+        size_t tile = 32/lanes;
+        allocate(s.neighbors, ((size+tile-1)/tile)*tile*MAX_NEIGH);
+        allocate(s.degree, size);
+        allocate(s.cells, b);
+        allocate(s.thermo, b);
+        allocate(s.schedule, 1);
+        check(cuMemAllocHost(reinterpret_cast<void **>(&parameters), sizeof(Schedule)));
+        check(cuStreamSynchronize(nullptr)); // complete pageable uploads before nonblocking work
+        check(cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+        CUgraph captured = nullptr;
+        try { sequence(0); }
+        catch (...) {
+            cuStreamEndCapture(stream, &captured);
+            if (captured) cuGraphDestroy(captured);
+            throw;
+        }
+        check(cuStreamEndCapture(stream, &captured));
+        CUresult status = cuGraphInstantiateWithFlags(&graph, captured, 0);
+        cuGraphDestroy(captured);
+        check(status);
+    }
+    void require_state() {
+        if (!ready) throw std::runtime_error("call set_state before advancing or reading the engine");
+    }
+    int complete() {
+        check(cuStreamSynchronize(stream));
+        int code;
+        download(&code, s.error, 1);
+        ready = code == 0;
+        return code;
+    }
+    void read_totals() { download(totals.data(), s.thermo, s.batches); }
+};
+} // namespace
+
+// Return 0 on success, positive sticky device error code, or -1 with host diagnostic.
+// All host arrays are contiguous, atom-major within each replica. One caller per handle.
+extern "C" const char *vashishta_gpu_last_error() { return message.c_str(); }
+
+extern "C" int vashishta_gpu_create(Engine **out, const char *source, int device, int batches, int n,
+                              int lanes, int remove_com, U64 seed, double skin, const double *pair) {
+    return invoke([&] {
+        auto e = std::make_unique<Engine>();
+        if (batches < 1 || batches > 65535 || n < 2 || (long long)batches*n > 60000000 ||
+            (lanes != 4 && lanes != 8 && lanes != 16 && lanes != 32))
+            throw std::invalid_argument("invalid batch, atom count or lane width");
+        auto &s = e->s;
+        s.n = n;
+        s.batches = batches;
+        s.capacity = std::max(8, n/8);
+        s.dof = 3*n - (remove_com ? 3 : 0);
+        s.seed = seed;
+        if (!(skin > 0) || !pair) throw std::invalid_argument("invalid skin or table");
+        s.radius = 6.+skin;
+        e->lanes = lanes;
+        e->setup(device, source, pair);
+        *out = e.release();
+        return 0;
+    });
+}
+
+extern "C" int vashishta_gpu_set_state(Engine *e, const double *q, const double *v, const double *box,
+                                 const unsigned char *types) {
+    return invoke([&] {
+        Context guard(e->context);
+        auto &s = e->s;
+        e->ready = false;
+        e->steps = 0;
+        int count = 3*s.n*s.batches;
+        if (!types || *std::max_element(types, types+count/3) > 1)
+            throw std::invalid_argument("missing or invalid atom types");
+        upload(s.types, types, count/3);
+        upload(s.q, q, count);
+        // Mass-weighted COM removal is shared by both Python launch paths.
+        upload(s.v, v, count);
+        upload(s.box, box, 3*s.batches);
+        check(cuMemsetD32(ptr(s.error), 0, 1));
+        check(cuStreamSynchronize(nullptr));
+        e->sequence(1);
+        return e->complete();
+    });
+}
+
+extern "C" int vashishta_gpu_step_block(Engine *e, int n_steps, const Schedule *schedule) {
+    return invoke([&] {
+        e->require_state();
+        Context guard(e->context);
+        Schedule p = *schedule;
+        if (n_steps < 1 || p.mode < 0 || p.mode > 2 || !(p.dt > 0) || p.duration <= 0 ||
+            p.offset < 0 || !(p.tau_t > 0 && p.tau_p > 0 && p.beta > 0) ||
+            (p.mode && !(p.start > 0 && p.end > 0)))
+            throw std::invalid_argument("invalid step count, mode, timestep, ramp or bath parameters");
+        p.offset -= e->steps;
+        e->ready = false;
+        *e->parameters = p;
+        check(cuMemcpyHtoDAsync(ptr(e->s.schedule), e->parameters, sizeof(p), e->stream));
+        for (int i=0; i<n_steps; ++i) check(cuGraphLaunch(e->graph, e->stream));
+        e->steps += n_steps;
+        return e->complete();
+    });
+}
+
+// Initialization and every step leave forces and observables current.
+extern "C" int vashishta_gpu_eval_forces(Engine *e, double *f, double *pe, double *virial,
+                                  double *atom_pe, double *atom_virial) {
+    return invoke([&] {
+        e->require_state();
+        Context guard(e->context);
+        auto &s = e->s;
+        int size = s.n*s.batches;
+        download(f, s.force, 3*size);
+        if (atom_pe) download(atom_pe, s.energy, size);
+        if (atom_virial) download(atom_virial, s.virial, 6*size);
+        e->read_totals();
+        for (int b=0; b<s.batches; ++b) {
+            pe[b] = e->totals[b].pe;
+            std::copy_n(e->totals[b].virial, 6, virial+6*b);
+        }
+        return 0;
+    });
+}
+extern "C" int vashishta_gpu_get_state(Engine *e, double *q, double *v, double *box, double *pe,
+                                double *ke, double *temp, double *pressure, long long *rebuilds) {
+    return invoke([&] {
+        e->require_state();
+        Context guard(e->context);
+        auto &s = e->s;
+        download(q, s.q, 3*s.n*s.batches);
+        download(v, s.v, 3*s.n*s.batches);
+        download(box, s.box, 3*s.batches);
+        e->read_totals();
+        for (int b=0; b<s.batches; ++b) {
+            const Thermo &t = e->totals[b];
+            pe[b] = t.pe;
+            ke[b] = t.ke;
+            temp[b] = t.temp;
+            std::copy_n(t.pressure, 3, pressure+3*b);
+            rebuilds[b] = t.rebuilds;
+        }
+        return 0;
+    });
+}
+extern "C" void vashishta_gpu_destroy(Engine *e) { delete e; }

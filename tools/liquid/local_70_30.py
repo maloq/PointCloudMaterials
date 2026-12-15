@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import pickle
 import re
@@ -253,12 +254,20 @@ def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64, extra_trai
     return rows
 
 
-def _manifest(out):
-    manifest = json.loads((out/"manifest.json").read_text())
+def _validate_manifest(manifest):
     rows = manifest["rows"]
     core = [r for r in rows if not r.get("extra_train")]
     extra = [r for r in rows if r.get("extra_train")]
-    if split_parents(core) != core:
+    if manifest.get("subset") is True:
+        # Linked packets retain the pooled assignments, including global rounding.
+        if any(r.get("split") not in ("train", "test") for r in rows):
+            raise ValueError("Invalid split in subset manifest")
+        splits = defaultdict(set)
+        for r in core:
+            splits[r["material"], r["T"]].add(r["split"])
+        if not splits or any(v != {"train", "test"} for v in splits.values()):
+            raise ValueError("Each core (material, T) needs both train and test parents")
+    elif split_parents(core) != core:
         raise ValueError("Changed parent assignments")
     if any(r["split"] != "train" for r in extra):
         raise ValueError("Extra training rows must remain in train split")
@@ -270,6 +279,45 @@ def _manifest(out):
     if any(manifest[k] != v for k, v in timing(HISTORY, n).items()):
         raise ValueError("Incorrect clock")
     return rows, n
+
+
+def _manifest(out):
+    return _validate_manifest(json.loads((out/"manifest.json").read_text()))
+
+
+def subset(src, out, materials):
+    """Keep the original benchmark split and share its immutable packet directories."""
+    src, out = Path(src).resolve(), Path(out)
+    manifest = json.loads((src/"manifest.json").read_text())
+    rows, _ = _validate_manifest(manifest)
+    wanted = set(materials)
+    missing = wanted - {r["material"] for r in rows if not r.get("extra_train")}
+    if not wanted or missing:
+        raise ValueError(f"Expected core benchmark materials, missing {sorted(missing)}")
+    manifest["rows"] = [r for r in rows if r["material"] in wanted]
+    manifest["subset"] = True
+    _validate_manifest(manifest)
+    packets = ["fields", "labels"]
+    if (src/"labels_ptm").is_dir():
+        packets.append("labels_ptm")
+    for name in packets:
+        if not (src/name).is_dir():
+            raise FileNotFoundError(src/name)
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise FileExistsError(f"Expected empty subset directory: {out}")
+    for name in packets:
+        source, link = (src/name).resolve(), out/name
+        try:
+            link.symlink_to(source, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Directory junctions don't require Windows symlink privileges.
+            import _winapi
+            _winapi.CreateJunction(str(source), str(link.absolute()))
+    (out/"manifest.json").write_text(json.dumps(manifest, indent=2))
+    return manifest["rows"]
 
 
 def _ptm_dir(out):
@@ -437,6 +485,30 @@ def _stages(steps, updates, batch, curriculum):
             for i, (h, u) in enumerate(zip(all_h, counts))]
 
 
+def _side_updates(groups, count):
+    """Apportion a stage by parent count, preserving each side's full quota when possible."""
+    total = sum(len(items) for items in groups.values())
+    quotas = {s: count * len(groups[s]) for s in sorted(groups)}
+    minimum = int(count >= len(groups))
+    allocated = {s: max(minimum, q // total) for s, q in quotas.items()}
+    # Keep remainders in integer units. A side lifted to the minimum is
+    # already above quota and should not receive another rounding update.
+    def remainder(s):
+        return quotas[s] - allocated[s] * total
+
+    left = count - sum(allocated.values())
+    if left > 0:
+        for s in sorted(quotas, key=lambda s: (-remainder(s), s))[:left]:
+            allocated[s] += 1
+    while left < 0:
+        # Several forced minima can exceed the budget even before rounding.
+        donors = (s for s in quotas if allocated[s] > minimum)
+        s = min(donors, key=lambda s: (remainder(s), -s))
+        allocated[s] -= 1
+        left += 1
+    return allocated
+
+
 def _exceeds_budget(cfg, rate):
     return cfg.allocation in HARD and rate > cfg.bits + .002
 
@@ -467,9 +539,10 @@ def _retain_steps(device, side, size, steps, pools=1):
     fraction = get_fraction(idx) if get_fraction else 1.
     available = min(free, int(total * fraction) - torch.cuda.memory_reserved(idx))
     sites = side**3 * size
-    # Two stochastic draws per site. Leave comfortable headroom for CUDA Graph
-    # private pools, workspaces and FFT peaks to prevent allocator thrashing.
-    budget = (available * 2 // 3 - 8 * 2**30) // pools - steps * sites * 8 * 1024
+    # Reserve one shared workspace allowance for FFTs and recomputation,
+    # then charge each private graph pool for both draws across the horizon.
+    workspace = max(8 * 2**30, available // 5)
+    budget = (available - workspace) // pools - steps * sites * 8 * 1024
     # A retained transition and decoder block include their backward inputs.
     blocks = max(0, budget // (16 * sites * 112 * 1024))
     return min(steps, blocks * 16)
@@ -537,7 +610,6 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
     model = WorldModel(cfg).to(device)
     opt = _adamw(model.parameters(), device, lr=lr if lr is not None else .001,
                  weight_decay=.0001, state=last["optimizer"] if last else None)
-    sides = sorted(groups)
     first = update = 0
     metrics = out/"metrics.jsonl"
     cuda = model.center.is_cuda
@@ -560,13 +632,10 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
     with metrics.open("a" if last else "w") as log:
         for index in range(first, len(stages)):
             n, count, size, kind = stages[index]
-            for sampler in samplers.values():
-                sampler.begin_stage()
-
-            retain = {side: _retain_steps(device, side, size, n, len(sides)) for side in sides}
 
             def drop_retained():
-                retain[side] = 0
+                nonlocal retain_steps
+                retain_steps = 0
 
             def backward(packed, warm):
                 obs = packed[:, :-2]
@@ -581,53 +650,58 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
                     stats = objective(model, x, packed[:, -1], HISTORY, beta, warm=warm,
                                       correlation_weight=correlation_weight, atoms=packed[:, -2],
                                       history_velocity=velocity, checkpoint_steps=16,
-                                      retain_steps=retain[side])
+                                      retain_steps=retain_steps)
                 stats[0].backward()
                 return stats.detach()
 
-            runners = {side: GraphStep(model, backward) for side in sides}
-            for _ in range(count):
-                side = sides[update % len(sides)]
-                ids = samplers[side].indices(size)
+            for side, side_count in _side_updates(groups, count).items():
+                if not side_count:
+                    continue
+                samplers[side].begin_stage()
                 items = groups[side]
-                offsets = [0 if kind == "origin" or steps <= n or (update + j) % 2 == 0
-                           else int(rng.integers(steps - n + 1))
-                           for j in range(len(ids))]
-                x = _stage(torch.stack([items[i][0][0, t:t+HISTORY+n]
-                                        for i, t in zip(ids, offsets)]), device)
-                tail = x.new_tensor([[sources[side][i]["n_atoms"], items[i][1]] for i in ids])
-                parts = [x.flatten(1)]
-                if velocities:
-                    parents = [sources[side][i]["parent"] for i in ids]
-                    v = torch.stack([velocity_prefix(velocities[p], t, cfg.velocity, p)
-                                     for p,t in zip(parents, offsets, strict=True)])
-                    parts.append(_stage(v, device).flatten(1))
-                packed = torch.cat((*parts, tail), 1)
-                del parts
-                warm = min(1., (update+1)/50) if curriculum else 1.
-                step_lr = lr
-                if step_lr is None:
-                    step_lr = (.0015, .0004, .00014)[min(index, 2)] * warm if curriculum else .001
-                opt.param_groups[0]["lr"] = step_lr
+                retain_steps = _retain_steps(device, side, size, n, 1)
+                runner = GraphStep(model, backward)
+                for _ in range(side_count):
+                    ids = samplers[side].indices(size)
+                    offsets = [0 if kind == "origin" or steps <= n or (update + j) % 2 == 0
+                               else int(rng.integers(steps - n + 1))
+                               for j in range(len(ids))]
+                    x = _stage(torch.stack([items[i][0][0, t:t+HISTORY+n]
+                                            for i, t in zip(ids, offsets)]), device)
+                    tail = x.new_tensor([[sources[side][i]["n_atoms"], items[i][1]] for i in ids])
+                    parts = [x.flatten(1)]
+                    if velocities:
+                        parents = [sources[side][i]["parent"] for i in ids]
+                        v = torch.stack([velocity_prefix(velocities[p], t, cfg.velocity, p)
+                                         for p,t in zip(parents, offsets, strict=True)])
+                        parts.append(_stage(v, device).flatten(1))
+                    packed = torch.cat((*parts, tail), 1)
+                    del parts
+                    warm = min(1., (update+1)/50) if curriculum else 1.
+                    step_lr = lr
+                    if step_lr is None:
+                        step_lr = (.0015, .0004, .00014)[min(index, 2)] * warm if curriculum else .001
+                    opt.param_groups[0]["lr"] = step_lr
+                    opt.zero_grad(set_to_none=True)
+                    stats = runner(packed, warm, n, on_oom=drop_retained if retain_steps else None)
+                    norm = clip_gradients(model.parameters())
+                    values = stats.tolist()
+                    metrics_by_name = dict(zip(METRICS, values, strict=True))
+                    if not np.isfinite(values).all() or _exceeds_budget(cfg, metrics_by_name["op_bpc_step"]):
+                        raise FloatingPointError("Invalid training loss or rate")
+                    opt.step()
+                    update += 1
+                    entry = dict(update=update, stage=index+1, sampling=kind, batch=size,
+                                 parents=[sources[side][i]["parent"] for i in ids],
+                                 side=side, retain_steps=retain_steps, grad=float(norm), lr=step_lr,
+                                 graph=runner.active, **timing(HISTORY, n), **metrics_by_name)
+                    print(json.dumps(entry, allow_nan=False), file=log, flush=True)
+                    del x, packed, tail, stats, norm
+                # GraphStep and parameter gradients both hold the private pool.
+                del runner, items
                 opt.zero_grad(set_to_none=True)
-                stats = runners[side](packed, warm, n, on_oom=drop_retained if retain[side] else None)
-                norm = clip_gradients(model.parameters())
-                values = stats.tolist()
-                metrics_by_name = dict(zip(METRICS, values, strict=True))
-                if not np.isfinite(values).all() or _exceeds_budget(cfg, metrics_by_name["op_bpc_step"]):
-                    raise FloatingPointError("Invalid training loss or rate")
-                opt.step()
-                update += 1
-                entry = dict(update=update, stage=index+1, sampling=kind, batch=size,
-                             parents=[sources[side][i]["parent"] for i in ids],
-                             side=side, retain_steps=retain[side], grad=float(norm), lr=step_lr,
-                             graph=runners[side].active, **timing(HISTORY, n), **metrics_by_name)
-                print(json.dumps(entry, allow_nan=False), file=log, flush=True)
-                del x, packed
-            opt.zero_grad(set_to_none=True)
-            del runners, items
-            if cuda:
-                torch.cuda.empty_cache()
+                if cuda:
+                    torch.cuda.empty_cache()
             if curriculum:
                 _save(resume, dict(meta=meta, stage=index+1, updates=update,
                                    model=model.state_dict(), optimizer=opt.state_dict(),
@@ -761,7 +835,7 @@ def _decoder_noise(hist, rows, seed, start, count, draws):
     return noise
 
 
-def _evaluate_batch(out, rows, model, readers, block, draws, steps, seed, device, arm):
+def _evaluate_batch(out, rows, model, readers, block, draws, steps, seed, device, summaries):
     use_velocity = model.cfg.velocity != "none"
     packets = [_fields(out, row, with_velocity=use_velocity) for row in rows]
     atoms = rows[0]["n_atoms"]
@@ -837,8 +911,7 @@ def _evaluate_batch(out, rows, model, readers, block, draws, steps, seed, device
                 raise ValueError("Incorrect test horizon")
             ref = _onsets(truth, atoms)
             all_hits = {"MD": ref}
-            summary = dict(arm=arm, seed=seed, draws=draws, split="test",
-                           label_source=mode, **timing(HISTORY, steps))
+            summary = summaries[mode]
             for reader, values in (("structural", pred[..., [0, 4, 6]]), ("graph", connected[..., :3])):
                 hits = _onsets(values, atoms)
                 all_hits[reader] = hits
@@ -868,24 +941,63 @@ def _parent_batch_size(side, draws):
 
 
 def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", reader_updates=None):
-    out = Path(out)
-    if labels not in ("auto", "steinhardt", "ptm", "both"):
-        raise ValueError(f"Unsupported labels mode: {labels}")
+    out = Path(out).resolve()
     rows, steps = _manifest(out)
     configure_precision(device)
     model, ck = restore(out/f"{arm}.pt", device)
-    compile_hot_paths(model)
     train_rows = [r for r in rows if r["split"] == "train"]
     if (ck["train_rows"] != train_rows or ck["forecast_steps"] != steps or draws < 1
             or {s["seed"] for s in ck["sources"]} != {r["parent"] for r in train_rows}):
         raise ValueError("Incompatible checkpoint or draw count")
 
     ptm_dir = _ptm_dir(out)
+
+    def ptm_loader():
+        return _load_or_fit_ptm_readers(out, arm, ck, train_rows, reader_updates, device, ptm_dir)
+
+    test = [r for r in rows if r["split"] == "test"]
+    _run_evaluation(out, out, test, steps, model, ck, arm, draws, device, labels,
+                    ptm_dir, ptm_loader)
+
+
+def transfer_eval(checkpoint, target, out, *, draws=16, split="test", labels="auto", device="cuda"):
+    """Evaluate frozen source dynamics and readers. Target labels are used only for scoring."""
+    checkpoint, target, out = Path(checkpoint), Path(target).resolve(), Path(out)
+    if split not in ("test", "all") or draws < 1:
+        raise ValueError("Expected test or all and a positive draw count")
+    rows, steps = _manifest(target)
+    selected = [r for r in rows if not r.get("extra_train") and (split == "all" or r["split"] == "test")]
+    configure_precision(device)
+    model, ck = restore(checkpoint, device)
+    if ck["history_fields"] != HISTORY or ck["step_ps"] != STEP_PS:
+        raise ValueError("Incompatible source history or time step")
+    arm = ck.get("arm", checkpoint.stem)
+    materials = sorted({r["material"] for r in ck["train_rows"]})
+    path = checkpoint.parent / f"{arm}_ptm_readers.pt"
+    ptm_dir = target/"labels_ptm"
+    if labels == "auto" and not path.is_file():
+        labels = "steinhardt"
+
+    def ptm_loader():
+        saved = torch.load(path, map_location=device, weights_only=True)
+        if saved.get("train_rows") != ck["train_rows"] or saved.get("seed") != ck["seed"]:
+            raise ValueError("PTM readers do not match the source checkpoint")
+        return saved["graph"], saved["structural"]
+
+    _run_evaluation(target, out, selected, steps, model, ck, arm, draws, device, labels,
+                    ptm_dir if ptm_dir.is_dir() else None, ptm_loader, split=split,
+                    source_arm=arm, source_materials=",".join(materials), target_split=split)
+
+
+def _run_evaluation(target, out, rows, steps, model, ck, arm, draws, device, labels,
+                    ptm_dir, ptm_loader, *, split="test", **provenance):
+    if labels not in ("auto", "steinhardt", "ptm", "both"):
+        raise ValueError(f"Unsupported labels mode: {labels}")
     if labels == "auto":
         modes = ("steinhardt", "ptm") if ptm_dir is not None else ("steinhardt",)
     else:
         modes = ("steinhardt", "ptm") if labels == "both" else (labels,)
-    readers = {}
+    readers, summaries = {}, {}
     for mode in modes:
         g_mod = meter.Meter().to(device).eval()
         s_mod = readout.GrowthMeter().to(device).eval()
@@ -894,17 +1006,19 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
             label_dir, dest = "labels", out
         else:
             if ptm_dir is None:
-                raise FileNotFoundError(f"Missing PTM labels directory for {out}")
-            g_sd, s_sd = _load_or_fit_ptm_readers(out, arm, ck, train_rows, reader_updates, device, ptm_dir)
+                raise FileNotFoundError(f"Missing PTM labels directory for {target}")
+            g_sd, s_sd = ptm_loader()
             label_dir, dest = ptm_dir, out / "ptm"
         g_mod.load_state_dict(g_sd)
         s_mod.load_state_dict(s_sd)
         readers[mode] = (g_mod, s_mod, label_dir, dest, [], [])
+        summaries[mode] = dict(arm=arm, seed=ck["seed"], draws=draws, split=split,
+                               label_source=mode, **timing(HISTORY, steps), **provenance)
 
+    compile_hot_paths(model)
     groups = defaultdict(list)
     for row in rows:
-        if row["split"] == "test":
-            groups[row["side"], row["n_atoms"]].append(row)
+        groups[row["side"], row["n_atoms"]].append(row)
     with torch.inference_mode():
         torch.manual_seed(ck["seed"])
         # Keep one shape live at a time, including incomplete parent batches.
@@ -920,24 +1034,30 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
                         if model.center.is_cuda:
                             torch.cuda.empty_cache()
                     blocks[key] = _InferenceBlock(model)
-                _evaluate_batch(out, batch, model, readers, blocks[key], draws, steps,
-                                ck["seed"], device, arm)
+                _evaluate_batch(target, batch, model, readers, blocks[key], draws, steps,
+                                ck["seed"], device, summaries)
     order = {row["parent"]: i for i, row in enumerate(rows)}
     for mode in modes:
         _, _, _, dest, records, audit = readers[mode]
-        summary = dict(arm=arm, seed=ck["seed"], draws=draws, split="test",
-                       label_source=mode, **timing(HISTORY, steps))
         records.sort(key=lambda r: order[r["parent"]])
         audit.sort(key=lambda r: order[r["parent"]])
-        _write_eval_outputs(dest, records, audit, summary)
+        _write_eval_outputs(dest, records, audit, summaries[mode])
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "label-ptm", "train", "eval", "run"):
+    for name in ("prepare", "label-ptm", "train", "eval", "run", "subset", "transfer-eval"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--out", type=Path, required=True)
+        if name == "subset":
+            cmd.add_argument("--src", type=Path, required=True)
+            cmd.add_argument("--materials", nargs="+", required=True)
+            continue
+        if name == "transfer-eval":
+            cmd.add_argument("--checkpoint", type=Path, required=True)
+            cmd.add_argument("--target", type=Path, required=True)
+            cmd.add_argument("--split", choices=("test", "all"), default="test")
         cmd.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
         if name in ("prepare", "label-ptm", "run"):
             cmd.add_argument("--raw", type=Path, required=True)
@@ -949,7 +1069,7 @@ def main(argv=None):
         if name in ("label-ptm", "prepare", "run"):
             cmd.add_argument("--ptm-packets", type=Path)
             cmd.add_argument("--ptm-workers", type=int, default=8)
-        if name not in ("prepare", "label-ptm"):
+        if name in ("train", "eval", "run"):
             cmd.add_argument("--arm", choices=ARMS, default="v4_full96")
         if name in ("train", "run"):
             cmd.add_argument("--updates", type=int, default=100)
@@ -960,11 +1080,19 @@ def main(argv=None):
             cmd.add_argument("--operator-beta", type=float, default=.008)
             cmd.add_argument("--correlation-weight", type=float, default=.3)
             cmd.add_argument("--lr", type=float)
-        if name in ("eval", "run"):
-            cmd.add_argument("--draws", type=int, default=4)
+        if name in ("eval", "run", "transfer-eval"):
+            cmd.add_argument("--draws", type=int, default=16 if name == "transfer-eval" else 4)
             cmd.add_argument("--labels", choices=("auto", "steinhardt", "ptm", "both"), default="auto")
+        if name in ("eval", "run"):
             cmd.add_argument("--ptm-reader-updates", type=int)
     args = cli.parse_args(argv)
+    if args.command == "subset":
+        subset(args.src, args.out, args.materials)
+        return
+    if args.command == "transfer-eval":
+        transfer_eval(args.checkpoint, args.target, args.out, draws=args.draws,
+                      split=args.split, labels=args.labels, device=args.device)
+        return
     if args.command == "label-ptm":
         from tools.liquid.ptm_labels import prepare_ptm_labels
         prepare_ptm_labels(args.raw, args.out, packet_dir=args.ptm_packets, workers=args.ptm_workers)

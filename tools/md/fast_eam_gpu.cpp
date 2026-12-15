@@ -33,16 +33,17 @@ struct Compiler {
     nvrtcProgram program = nullptr;
     ~Compiler() { if (program) nvrtcDestroyProgram(&program); }
 
-    void load(CUmodule &module, CUdevice device, const char *source, int lanes) {
+    void load(CUmodule &module, CUdevice device, const char *source, int lanes, int species) {
         int major, minor;
         check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device));
         check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device));
         std::string arch = "--gpu-architecture=sm_" + std::to_string(major) + std::to_string(minor);
         std::string width = "-DLANES=" + std::to_string(lanes);
-        const char *options[] = {arch.c_str(), "--std=c++17", width.c_str()};
+        std::string count = "-DN_SPECIES=" + std::to_string(species);
+        const char *options[] = {arch.c_str(), "--std=c++17", width.c_str(), count.c_str()};
         check(nvrtcCreateProgram(&program, source, "fast_eam_gpu.cu", 0, nullptr, nullptr));
         size_t size;
-        if (nvrtcCompileProgram(program, 3, options) != NVRTC_SUCCESS) {
+        if (nvrtcCompileProgram(program, 4, options) != NVRTC_SUCCESS) {
             check(nvrtcGetProgramLogSize(program, &size));
             std::vector<char> log(size);
             check(nvrtcGetProgramLog(program, log.data()));
@@ -74,6 +75,7 @@ struct Engine {
     Schedule *parameters = nullptr;
     std::vector<CUdeviceptr> allocations;
     std::vector<Thermo> totals;
+    std::vector<double> masses;
     int lanes;
     long long steps = 0;
     bool ready = false;
@@ -128,7 +130,8 @@ struct Engine {
         check(cuDeviceGet(&device, ordinal));
         check(cuDevicePrimaryCtxRetain(&context, device));
         Context guard(context);
-        Compiler{}.load(module, device, source, lanes);
+        size_t species = masses.size();
+        Compiler{}.load(module, device, source, lanes, species);
         check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING));
         size_t b = s.batches, size = b*s.n, cells = b*s.capacity;
         totals.resize(b);
@@ -141,9 +144,16 @@ struct Engine {
         allocate(s.virial, 3*size);
         packed(s.x, size);
         packed(s.xfp, size);
-        packed(s.rho_table, s.nr, rho);
-        packed(s.embed_table, s.ne, embed);
-        packed(s.pair_table, s.nr, pair);
+        packed(s.rho_table, species*s.nr, rho);
+        packed(s.embed_table, species*s.ne, embed);
+        packed(s.pair_table, species*species*s.nr, pair);
+        if (species > 1) {
+            allocate(s.types, size);
+            std::vector<double> table = masses;
+            for (double m : masses) table.push_back(1./m);
+            allocate(s.masses, table.size());
+            upload(s.masses, table.data(), table.size());
+        }
         allocate(s.error, 1);
         allocate(s.counts, cells);
         allocate(s.bins, cells*BIN_CAPACITY);
@@ -187,7 +197,7 @@ struct Engine {
 extern "C" const char *eam_gpu_last_error() { return message.c_str(); }
 
 extern "C" int eam_gpu_create(Engine **out, const char *source, int device, int batches, int n,
-                              int lanes, int remove_com, U64 seed, double mass, double cutoff,
+                              int lanes, int remove_com, int species, U64 seed, const double *masses, double cutoff,
                               double skin, double dr, double drho, int nr, int ne,
                               const float *rho, const float *embed, const float *pair) {
     return invoke([&] {
@@ -201,7 +211,10 @@ extern "C" int eam_gpu_create(Engine **out, const char *source, int device, int 
         s.capacity = std::max(8, n/8);
         s.dof = 3*n - (remove_com ? 3 : 0);
         s.seed = seed;
-        s.mass = mass;
+        if (species < 1 || species > 256 || !masses)
+            throw std::invalid_argument("invalid species count or mass table");
+        e->masses.assign(masses, masses+species);
+        s.mass = masses[0];
         s.cutoff = cutoff;
         s.radius = cutoff+skin;
         s.invr = 1./dr;
@@ -215,22 +228,37 @@ extern "C" int eam_gpu_create(Engine **out, const char *source, int device, int 
     });
 }
 
-extern "C" int eam_gpu_set_state(Engine *e, const double *q, const double *v, const double *box) {
+extern "C" int eam_gpu_set_state(Engine *e, const double *q, const double *v, const double *box,
+                                 const unsigned char *types) {
     return invoke([&] {
         Context guard(e->context);
         auto &s = e->s;
         e->ready = false;
         e->steps = 0;
         int count = 3*s.n*s.batches;
+        if (s.types) {
+            if (!types || *std::max_element(types, types+count/3) >= e->masses.size())
+                throw std::invalid_argument("missing or invalid atom types");
+            upload(s.types, types, count/3);
+        }
         upload(s.q, q, count);
         if (s.dof == 3*s.n-3) {
             std::vector<double> centered(v,v+count);
             for (int b=0; b<s.batches; ++b) {
+                double total = s.n;
+                if (s.types) {
+                    total = 0.;
+                    for (int i=0; i<s.n; ++i) total += e->masses[types[b*s.n+i]];
+                }
                 for (int a=0; a<3; ++a) {
                     double *p = centered.data()+3*b*s.n+a;
                     double sum = 0.;
-                    for (int i=0; i<s.n; ++i) sum += p[3*i];
-                    double mean = sum/s.n;
+                    if (s.types) {
+                        for (int i=0; i<s.n; ++i) sum += e->masses[types[b*s.n+i]]*p[3*i];
+                    } else {
+                        for (int i=0; i<s.n; ++i) sum += p[3*i];
+                    }
+                    double mean = sum/total;
                     for (int i=0; i<s.n; ++i) p[3*i] -= mean;
                 }
             }

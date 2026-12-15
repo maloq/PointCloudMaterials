@@ -1,5 +1,7 @@
 """Cross-device regression tests for the standalone liquid workflow."""
 import json
+import shutil
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -135,9 +137,10 @@ def test_density_and_fft(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("material", ["Ni", "Al", "Cu", "Fe", "Ta"])
+@pytest.mark.parametrize("material", ["Ni", "Al", "Cu", "Fe", "Ta", "AlNi"])
 def test_crystal_and_causality(device, material):
-    x = lattice(6, material in ("Fe", "Ta"))
+    bcc = material in ("Fe", "Ta", "AlNi")
+    x = lattice(6, bcc)
     rng = np.random.default_rng(24)
     q = x[None]+rng.normal(0, .008, (7, len(x), 3))
     b = np.full((7, 3), 6.)
@@ -147,7 +150,7 @@ def test_crystal_and_causality(device, material):
     assert y.shape == (7, len(gpu_labels.COLUMNS))
     assert cells.shape == (7, 512, 3)
     assert (y[:6, 0] > .95*len(x)).all() and y[-1, 0] < .01*len(x)
-    assert ((phase[:6] == (3 if material in ("Fe", "Ta") else 1)).float().mean() > .95)
+    assert ((phase[:6] == (3 if bcc else 1)).float().mean() > .95)
     assert torch.equal(y[:, 0], y[:, 2]+y[:, 3])
     assert torch.equal(y[:, 0], cells[..., 0].sum(1))
     assert torch.equal(y[:, 5], cells[..., 1].sum(1))
@@ -168,6 +171,51 @@ def test_split_and_collisions():
         with pytest.raises(ValueError, match=k):
             local.split_parents(rows+[dict(rows[-1], **{k: rows[0][k],
                                 ("initial" if k == "parent" else "parent"): 99})])
+
+
+def test_subset_preserves_global_rounding(tmp_path):
+    rows = local.split_parents([dict(parent=i, material=("Al", "Ni")[i//5], T=500, initial=str(i))
+                                for i in range(10)])
+    for folder in ("fields", "labels"):
+        (tmp_path/folder).mkdir()
+    (tmp_path/"manifest.json").write_text(json.dumps(dict(rows=rows, **local.timing(16, 16))))
+    dest = tmp_path/"subset"
+    local.subset(tmp_path, dest, ["Ni"])
+    selected, _ = local._manifest(dest)
+    assert selected == rows[5:] and not (dest/"labels_ptm").exists()
+    # 3 of 5 Ni parents train in the pooled benchmark, 4 if re-split in isolation.
+    assert sum(r["split"] == "train" for r in selected) == 3
+    assert local.split_parents(selected) != selected
+    manifest = json.loads((dest/"manifest.json").read_text())
+    assert manifest["subset"] is True and "split_sizes" not in manifest
+    assert manifest["rows"] == rows[5:]
+    # Full benchmarks still require the exact standalone apportionment.
+    del manifest["subset"]
+    for full in (manifest, dict(manifest, subset=False)):
+        (dest/"manifest.json").write_text(json.dumps(full))
+        with pytest.raises(ValueError, match="assignments"):
+            local._manifest(dest)
+
+
+@pytest.mark.parametrize("index,change,error", [
+    (0, {"split": "invalid"}, "Invalid split"),
+    (4, {"parent": 0}, "Duplicate parent"),
+    (4, {"initial": "hash1"}, "initial hash"),
+    (2, {"coordinate_hash": "hash1"}, "initial hash"),
+    (0, {"split": "test"}, "both train and test"),
+    (1, {"split": "train"}, "both train and test"),
+    (4, {"split": "test"}, "Extra training"),
+])
+def test_invalid_subset_manifest(tmp_path, index, change, error):
+    strata = [(500, "train"), (500, "test"), (600, "train"), (600, "test"), (500, "train")]
+    rows = [dict(parent=i, material="Ni", T=temp, initial=f"hash{i}", split=split)
+            for i, (temp, split) in enumerate(strata)]
+    rows[-1]["extra_train"] = True
+    rows[index].update(change)
+    manifest = dict(rows=rows, subset=True, **local.timing(16, 16))
+    (tmp_path/"manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=error):
+        local._manifest(tmp_path)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -191,7 +239,7 @@ def test_hcp_orthorhombic_and_survival(device):
     assert alive.sum() == 3 and core.item() == 2
 
 
-def write_raw(path, seed, side, *, broken=False):
+def write_raw(path, seed, side, *, broken=False, material="Ni"):
     rng = np.random.default_rng(seed)
     x = lattice(side)
     q = (x[None]+rng.normal(0, .012, (34, len(x), 3))).astype("f4")
@@ -199,7 +247,7 @@ def write_raw(path, seed, side, *, broken=False):
     ticks = np.arange(34)*100
     if broken:
         ticks[18:] += 1
-    meta = dict(material="Ni", seed=seed, T=600, hold_index=1)
+    meta = dict(material=material, seed=seed, T=600, hold_index=1)
     if seed % 2:
         meta["dt"] = .001
         np.savez(path, positions_A=q.astype("f2"), box_A=b[:, None]*np.eye(3),
@@ -207,6 +255,57 @@ def write_raw(path, seed, side, *, broken=False):
     else:
         np.savez(path, positions=q-1, box_low=np.full_like(b, -1), box_high=b-1,
                  timesteps=ticks, dt_ps=.001, **meta)
+
+
+def test_side_updates():
+    groups = {13: range(163), 12: range(2)}
+    assert local._side_updates(groups, 165) == {12: 2, 13: 163}
+    assert local._side_updates(groups, 100) == {12: 1, 13: 99}
+    assert local._side_updates(groups, 150) == {12: 2, 13: 148}
+    assert local._side_updates(groups, 2) == {12: 1, 13: 1}
+    assert local._side_updates(groups, 1) == {12: 0, 13: 1}
+    assert local._side_updates({**groups, 8: range(1)}, 4) == {8: 1, 12: 1, 13: 2}
+    tied = {s: range(3) for s in (13, 8, 12)}
+    assert local._side_updates(tied, 2) == {8: 1, 12: 1, 13: 0}
+    assert local._side_updates(tied, 4) == {8: 2, 12: 1, 13: 1}
+
+
+def test_training_side_blocks(tmp_path, monkeypatch):
+    raw, out = tmp_path/"raw", tmp_path/"out"
+    raw.mkdir()
+    for seed, side in enumerate((5, 6, 6, 5), 1):
+        write_raw(raw/f"{seed}.npz", seed, side)
+    rows = local.prepare(raw, out, forecast=2, device="cpu")
+    small, large = sorted({r["side"] for r in rows})
+    live, budgets = weakref.WeakSet(), []
+
+    def retain(device, side, size, steps, pools):
+        assert not live and pools == 1
+        budgets.append((steps, side))
+        return steps
+
+    class TrackedStep(local.GraphStep):
+        def __init__(self, model, backward):
+            assert not live and all(p.grad is None for p in model.parameters())
+            super().__init__(model, backward)
+            live.add(self)
+
+        def __call__(self, window, warm, steps, *, on_oom=None):
+            if budgets[-1][1] == small and self.key is None:
+                on_oom()  # Simulate the retry without requesting CUDA memory.
+            return super().__call__(window, warm, steps)
+
+    monkeypatch.setattr(local, "_retain_steps", retain)
+    monkeypatch.setattr(local, "GraphStep", TrackedStep)
+    local.train(out, device="cpu", updates=12, curriculum=True, reader_updates=1)
+    assert not live
+    assert budgets == [(n, s) for n in (1, 2) for s in (small, large)]
+    entries = [json.loads(line) for line in (out/"metrics.jsonl").read_text().splitlines()]
+    assert [r["update"] for r in entries] == list(range(1, 13))
+    for stage in (1, 2):
+        block = [r for r in entries if r["stage"] == stage]
+        assert [r["side"] for r in block] == [small]*2 + [large]*4
+        assert [r["retain_steps"] for r in block] == [0]*2 + [stage]*4
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -234,13 +333,88 @@ def test_local_run(tmp_path, device):
         assert np.isfinite(val) and val > 0
 
     # Verify dual Steinhardt + PTM evaluation on the exact same checkpoint & rollouts
-    import shutil
     shutil.copytree(out / "labels", out / "labels_ptm")
     local.evaluate(out, arm="v4_full96", draws=1, device=device, labels="both", reader_updates=2)
     assert (out / "v4_full96_ptm_readers.pt").is_file()
     ptm_scores = pd.read_csv(out / "ptm" / "scores.csv")
     assert len(ptm_scores) and (ptm_scores.label_source == "ptm").all()
     assert (out / "ptm" / "eval" / "audit_summary.json").is_file()
+
+
+def test_subset_transfer_eval(tmp_path, monkeypatch):
+    raw, extra, prepared = tmp_path/"raw", tmp_path/"extra", tmp_path/"prepared"
+    raw.mkdir()
+    extra.mkdir()
+    for seed, material in enumerate(("Al", "Al", "Ni", "Ni", "Al", "Ni"), 1):
+        write_raw((raw if seed <= 4 else extra)/f"{seed}.npz", seed, 5, material=material)
+    rows = local.prepare(raw, prepared, forecast=2, device="cpu", extra_train=[extra])
+    shutil.copytree(prepared/"labels", prepared/"labels_ptm")
+    source, target = tmp_path/"Al", tmp_path/"Ni"
+    for dest in (source, target):
+        local.main(["subset", "--src", str(prepared), "--out", str(dest), "--materials", dest.name])
+        assert json.loads((dest/"manifest.json").read_text())["subset"] is True
+        assert local._manifest(dest) == ([r for r in rows if r["material"] == dest.name], 2)
+        for folder in ("fields", "labels", "labels_ptm"):
+            assert (dest/folder).samefile(prepared/folder)
+
+    ckpt = local.train(source, device="cpu", updates=1, reader_updates=1)
+    local.evaluate(source, device="cpu", draws=1, labels="both", reader_updates=2)
+    ptm = source/"v4_full96_ptm_readers.pt"
+    original = {p: p.read_bytes() for p in (ckpt, ptm)}
+    heads = {mode: torch.load(p, weights_only=True) for mode, p in
+             (("steinhardt", ckpt), ("ptm", ptm))}
+    assert {r["parent"] for r in heads["ptm"]["train_rows"]} == {1, 5}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Transfer must never invoke reader training or local PTM caching")
+
+    evaluate_batch = local._evaluate_batch
+
+    def verify_batch(root, batch, model, readers, *args):
+        assert root == target and not model.training and torch.is_inference_mode_enabled()
+        evaluate_batch(root, batch, model, readers, *args)
+        torch.testing.assert_close(model.state_dict(), heads["steinhardt"]["model"], rtol=0, atol=0)
+        for mode, (graph, structural, *_) in readers.items():
+            assert not graph.training and not structural.training
+            torch.testing.assert_close(graph.state_dict(), heads[mode]["graph"], rtol=0, atol=0)
+            torch.testing.assert_close(structural.state_dict(), heads[mode]["structural"], rtol=0, atol=0)
+
+    monkeypatch.setattr(local, "_fit_readers", forbidden)
+    monkeypatch.setattr(local, "_load_or_fit_ptm_readers", forbidden)
+    monkeypatch.setattr(local, "_evaluate_batch", verify_batch)
+    provenance = {"source_arm", "source_materials", "target_split"}
+    for split, expected in (("test", [4]), ("all", [3, 4])):
+        dest = tmp_path/split
+        args = ["transfer-eval", "--checkpoint", str(ckpt), "--target", str(target),
+                "--out", str(dest), "--device", "cpu", "--draws", "1"]
+        local.main(args + (["--split", split, "--labels", "both"] if split == "all" else []))
+        for mode, sub in (("steinhardt", "."), ("ptm", "ptm")):
+            for name in ("parents.csv", "points.csv", "scores.csv", "eval/by_parent.csv", "eval/audit_table.csv"):
+                frame = pd.read_csv(dest/sub/name)
+                ref = pd.read_csv(source/sub/name)
+                assert set(frame) == set(ref) | provenance
+                assert set(frame.source_materials) == {"Al"} and set(frame.source_arm) == {"v4_full96"}
+                assert set(frame.label_source) == {mode}
+                assert set(frame.target_split) == set(frame.split) == {split}
+                if name == "parents.csv":
+                    assert frame.parent.unique().tolist() == expected
+                    assert set(frame.material) == {"Ni"} and len(frame) == 18*len(expected)
+            report = json.loads((dest/sub/"eval/audit_summary.json").read_text())
+            reference = json.loads((source/sub/"eval/audit_summary.json").read_text())
+            assert set(report) == set(reference) | provenance
+            assert report["source_materials"] == "Al" and report["source_arm"] == "v4_full96"
+            assert report["target_split"] == split and report["parents"] == len(expected)
+            assert report["forecast_steps"] == 2 and report["forecast_ps"] == .2
+    assert all(p.read_bytes() == contents for p, contents in original.items())
+    assert not list(target.glob("*.pt"))
+
+    # Even a target-local file must never substitute for missing source readers.
+    ptm.rename(target/ptm.name)
+    with pytest.raises(FileNotFoundError):
+        local.transfer_eval(ckpt, target, tmp_path/"missing", labels="ptm", device="cpu")
+    local.transfer_eval(ckpt, target, tmp_path/"auto", draws=1, device="cpu")
+    assert (tmp_path/"auto/parents.csv").is_file() and not (tmp_path/"auto/ptm").exists()
+
 
 def test_segment_clock_and_atom_order(tmp_path):
     parts = []

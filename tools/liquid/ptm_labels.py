@@ -16,7 +16,7 @@ from tools.growth.reference import COLUMNS, groups
 from tools.liquid.edges import OFFSETS, neighbors
 
 _BITS = 1 << np.arange(len(OFFSETS), dtype=np.int32)
-_PTM_CUTOFFS = {"Ni": 3.2, "Fe": 3.45, "Al": 3.70, "LJ": 1.4}
+_PTM_CUTOFFS = {"Ni": 3.2, "Fe": 3.45, "AlNi": 3.55, "Al": 3.70, "LJ": 1.4}
 
 
 def _local_ptm(xyz: np.ndarray, box: np.ndarray, side: int, recent: deque, nbr: np.ndarray) -> np.ndarray:
