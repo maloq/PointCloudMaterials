@@ -21,6 +21,7 @@ from fibwm.budget import HARD
 from fibwm.geometry import geometry
 from fibwm.graph import GraphStep
 from fibwm.model import WorldModel
+from fibwm.velocity import MODES, WIDTH as VELOCITY_WIDTH
 from fibwm.train import Beta, METRICS, clip_gradients, objective, restore, training_panels
 from tools.growth import readout
 from tools.growth.report import temperature_table
@@ -38,6 +39,7 @@ ARMS = {
     "base96": BASE,
     "v4_traj96": TRAJECTORY,
     "v4_full96": MULTI_RATE,
+    **{f"v42_{mode}": dict(MULTI_RATE, velocity=mode) for mode in MODES[1:]},
     "v4_nocap96": dict(MULTI_RATE, conditional_prior=False),
     "v4_channel16": dict(MULTI_RATE, cap_only=True, allocation="channel", bits=16.),
     "v4_space16": dict(MULTI_RATE, cap_only=True, allocation="space", bits=16.),
@@ -201,16 +203,17 @@ def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64, extra_trai
         epaths = sorted(p for p in folder.rglob("*.npz") if p.name != "diagnostics.npz"
                         and not p.resolve().is_relative_to(out.resolve()))
         for path in epaths:
-            row, md = read_raw(path)
+            resolved = path.resolve()
+            row, md = read_raw(resolved)
             if len(md["positions"]) <= row["hold_index"]+HISTORY+forecast:
-                raise ValueError(f"Insufficient frames in {path}")
+                raise ValueError(f"Insufficient frames in {resolved}")
             keys = {row["initial"], row.get("coordinate_hash", row["initial"])}
             if row["parent"] in seen_parents or (seen_hashes & keys):
-                raise ValueError(f"Duplicate parent or initial hash in extra-train {path}")
+                raise ValueError(f"Duplicate parent or initial hash in extra-train {resolved}")
             seen_parents.add(row["parent"])
             seen_hashes.update(keys)
-            entry = dict(row, raw_path=str(path.resolve()), split="train", extra_train=True)
-            extra_sources[row["parent"]] = path.resolve()
+            entry = dict(row, raw_path=str(resolved), split="train", extra_train=True)
+            extra_sources[row["parent"]] = resolved
             rows.append(entry)
     out.mkdir(parents=True, exist_ok=True)
     (out/"fields").mkdir()
@@ -366,6 +369,19 @@ class PrefixSampler:
         return result
 
 
+def velocity_prefix(values, offset, mode, parent):
+    """Translate the whole input history in the control. Preserve the two radial scales."""
+    v = values[0, offset:offset+HISTORY]
+    if len(v) != HISTORY:
+        raise ValueError("Incomplete velocity history")
+    if mode == "shift":
+        side = round(v.size(1)**(1/3))
+        rng = np.random.default_rng([971, int(parent), int(offset)])
+        shifts = tuple(int(i) for i in rng.integers(1, side, size=3))
+        v = v.unflatten(1, (side,)*3).roll(shifts, (1, 2, 3)).flatten(1, 3)
+    return v
+
+
 def _stages(steps, updates, batch, curriculum):
     """Double the warm-up horizon, allocating more updates to shorter stages."""
     if min(steps, updates, batch) < 1:
@@ -440,6 +456,10 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
             raise ValueError("Training geometry differs from manifest")
         sources[sp["side"]].append(row)
     cfg = config(**ARMS[arm])
+    velocities = {}
+    if cfg.velocity != "none":
+        velocities = {sp["seed"]: torch.from_numpy(data.load_velocity(path, sp))
+                      for sp, path in zip(specs, sorted(paths), strict=True)}
     samplers = {side: PrefixSampler(items, sources[side], rng) for side, items in groups.items()}
     beta = Beta(operator=operator_beta)
     stages = _stages(steps, updates, batch, curriculum)
@@ -488,9 +508,17 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
                 sampler.begin_stage()
 
             def backward(packed, warm):
-                x = packed[:, :-2].view(len(packed), HISTORY+n, -1, 2, 44)
+                obs = packed[:, :-2]
+                velocity = None
+                if velocities:
+                    width = obs.size(1) // ((HISTORY+n)*44 + HISTORY*VELOCITY_WIDTH)
+                    extra = HISTORY * width * VELOCITY_WIDTH
+                    velocity = obs[:, -extra:].view(len(packed), HISTORY, -1, 2, VELOCITY_WIDTH)
+                    obs = obs[:, :-extra]
+                x = obs.view(len(packed), HISTORY+n, -1, 2, 44)
                 stats = objective(model, x, packed[:, -1], HISTORY, beta, warm=warm,
                                   correlation_weight=correlation_weight, atoms=packed[:, -2],
+                                  history_velocity=velocity,
                                   checkpoint_steps=16 if n > 80 or x.size(2) >= 12**3 else 0)
                 stats[0].backward()
                 return stats.detach()
@@ -507,7 +535,14 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
                 x = _stage(torch.stack([items[i][0][0, t:t+HISTORY+n]
                                         for i, t in zip(ids, offsets)]), device)
                 tail = x.new_tensor([[sources[side][i]["n_atoms"], items[i][1]] for i in ids])
-                packed = torch.cat((x.flatten(1), tail), 1)
+                parts = [x.flatten(1)]
+                if velocities:
+                    parents = [sources[side][i]["parent"] for i in ids]
+                    v = torch.stack([velocity_prefix(velocities[p], t, cfg.velocity, p)
+                                     for p,t in zip(parents, offsets, strict=True)])
+                    parts.append(_stage(v, device).flatten(1))
+                packed = torch.cat((*parts, tail), 1)
+                del parts
                 warm = min(1., (update+1)/50) if curriculum else 1.
                 step_lr = lr
                 if step_lr is None:
@@ -533,7 +568,7 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
                                    model=model.state_dict(), optimizer=opt.state_dict(),
                                    numpy_rng=rng.bit_generator.state, cpu_rng=torch.get_rng_state(),
                                    cuda_rng=torch.cuda.get_rng_state(device) if cuda else None))
-    del groups, opt
+    del groups, opt, velocities
     # Freeze the same reader training stream across architecture comparisons.
     torch.manual_seed(seed + 1)
     graph, structural = _fit_readers(out, train_rows, reader_updates, device, np.random.default_rng(seed + 1))
@@ -638,7 +673,16 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
             atoms = meta["n_atoms"]
             hist = _stage(torch.from_numpy(x[:, :HISTORY]), device).expand(draws, -1, -1, -1, -1)
             pitch = hist.new_full((draws,), meta["pitch_r0"])
-            state, _, _ = model.initialize(hist, pitch, atoms=atoms)
+            velocity = None
+            if model.cfg.velocity != "none":
+                raw = data.load_velocity(out/"fields"/f"{row['parent']}.npz", meta)
+                v = velocity_prefix(torch.from_numpy(raw), 0, model.cfg.velocity, row["parent"])
+                velocity = _stage(v, device)[None].expand(draws,-1,-1,-1,-1)
+            state, initial_cost, env_cost = model.initialize(hist, pitch, atoms=atoms, velocity=velocity)
+            extra = {}
+            for name, value in (("initial_site_bits", initial_cost.total.mean()),
+                                ("environment_bits", env_cost.mean())):
+                extra[name] = float(value)
             past = hist[:, -4:]
             rates, compact = [], []
             per_mode = {mode: ([], []) for mode in modes}
@@ -652,6 +696,9 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
                     torch.manual_seed(ck["seed"]+100000+start+row["parent"])
                     obs = model.decode(state._replace(z=torch.stack(latent, 1)))
                 compact.append(obs[..., 0, 28:41].contiguous())
+                if start == 0:
+                    truth_dx = hist.new_tensor(x[0, HISTORY, :, 0, 41:44])
+                    extra["next_dx_mse"] = float((obs[:,0,:,0,41:44].mean(0)-truth_dx).square().mean())
                 signal = torch.cat((past, obs), 1)
                 past = signal[:, -4:]
                 features = primary_graph.inputs(signal, state.geometry)
@@ -663,6 +710,11 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
             rate = _peak_rate(model.cfg, bits)
             compact_cat = torch.cat(compact, 1)
             md = _stage(torch.from_numpy(x[0, HISTORY-1:, :, 0, 28:41]), device)
+            extra["mean_site_step_bits"] = float(bits.mean())
+            for n in (1, 16, 80):
+                if n <= steps:
+                    pred_map = compact_cat[:,n-1].norm(dim=-1).mean(0)
+                    extra[f"q6_mse_{n}"] = float((pred_map-md[n].norm(dim=-1)).square().mean())
             if not np.isfinite(rate) or _exceeds_budget(model.cfg, rate):
                 raise FloatingPointError("Invalid simulation or rate")
             for mode in modes:
@@ -689,7 +741,8 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", rea
                         probs = times.cpu().numpy()
                         probability = float((probs > 0).mean())
                         censor = max(1, steps-4)
-                        records.append(dict(**summary, parent=row["parent"], material=row["material"],
+                        records.append(dict(**summary, **extra, parent=row["parent"], material=row["material"],
+                            strict=row.get("strict"), cooling_ps=row.get("cooling_ps"),
                             temperature=row["T"], n_atoms=atoms, side=row["side"], meter=reader,
                             event=event, truth=int(actual > 0), pred=probability, max_bits=rate,
                             truth_ps=STEP_PS*(actual if actual > 0 else censor),
