@@ -6,7 +6,7 @@ from .codes import DIMS
 
 LAGS = (1, 4, 16, 80)
 TRAJECTORY_LAGS = (1, 2, 4, 8, 16, 40, 80, 160, 320, 640)
-PATCH_OFFSETS = (0, 1, 4, 16, 80)
+PATCH_OFFSETS = (0, 1, 4, 16, 80, 240)
 
 
 def horizon_weights(steps, like):

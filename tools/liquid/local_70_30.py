@@ -35,10 +35,13 @@ BASE = dict(cap_only=True, lagged_env=True, conditional_prior=True, cage_env=Tru
 TRAJECTORY = dict(BASE, trajectory_loss=True)
 MULTI_RATE = dict(TRAJECTORY, multi_rate=True)
 ARMS = {
-    "base96": BASE,
-    "v4_traj96": TRAJECTORY,
+    "base96": dict(BASE, bits=16.),
+    "v4_traj96": dict(TRAJECTORY, bits=16.),
+    "v4_channel16": dict(MULTI_RATE, bits=16.),
     "v4_channel96": MULTI_RATE,
-    "v4_full96": dict(MULTI_RATE, allocation="space"),
+    "v4_space64": dict(MULTI_RATE, allocation="space"),
+    "v4_full96": dict(MULTI_RATE, allocation="space", bits=16.),
+    "v4_tight12": dict(MULTI_RATE, allocation="space", bits=12.),
     "v4_time96": dict(MULTI_RATE, allocation="time"),
     "v4_nocap96": dict(MULTI_RATE, cap_only=False, conditional_prior=False,
                        allocation="none", bits=None),
@@ -179,7 +182,7 @@ def split_parents(rows):
             for i, r in enumerate(sorted(groups[k], key=lambda r: r["parent"]))]
 
 
-def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64):
+def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64, extra_train=()):
     raw, out = Path(raw), Path(out)
     if forecast < 1 or batch_frames < 1:
         raise ValueError("Expected a positive forecast and frame batch")
@@ -192,12 +195,32 @@ def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64):
             raise ValueError(f"Insufficient frames in {path}")
         rows.append(dict(row, raw_path=str(path.relative_to(raw))))
     rows = split_parents(rows)
+    seen_parents = {r["parent"] for r in rows}
+    seen_hashes = {k for r in rows for k in (r["initial"], r.get("coordinate_hash", r["initial"]))}
+    extra_sources = {}
+    for folder in extra_train or ():
+        folder = Path(folder)
+        epaths = sorted(p for p in folder.rglob("*.npz") if p.name != "diagnostics.npz"
+                        and not p.resolve().is_relative_to(out.resolve()))
+        for path in epaths:
+            row, md = read_raw(path)
+            if len(md["positions"]) <= row["hold_index"]+HISTORY+forecast:
+                raise ValueError(f"Insufficient frames in {path}")
+            keys = {row["initial"], row.get("coordinate_hash", row["initial"])}
+            if row["parent"] in seen_parents or (seen_hashes & keys):
+                raise ValueError(f"Duplicate parent or initial hash in extra-train {path}")
+            seen_parents.add(row["parent"])
+            seen_hashes.update(keys)
+            entry = dict(row, raw_path=str(path.resolve()), split="train", extra_train=True)
+            extra_sources[row["parent"]] = path.resolve()
+            rows.append(entry)
     out.mkdir(parents=True, exist_ok=True)
     (out/"fields").mkdir()
     (out/"labels").mkdir()
     clock = timing(HISTORY, forecast)
     for row in rows:
-        current, md = read_raw(raw/row["raw_path"])
+        src = extra_sources[row["parent"]] if row.get("extra_train") else raw/row["raw_path"]
+        current, md = read_raw(src)
         if any(row[k] != v for k, v in current.items()):
             raise ValueError("Raw parent changed during preparation")
         md["split"] = row["split"]
@@ -224,8 +247,16 @@ def prepare(raw, out, *, forecast=16, device="cuda", batch_frames=64):
 def _manifest(out):
     manifest = json.loads((out/"manifest.json").read_text())
     rows = manifest["rows"]
-    if split_parents(rows) != rows:
+    core = [r for r in rows if not r.get("extra_train")]
+    extra = [r for r in rows if r.get("extra_train")]
+    if split_parents(core) != core:
         raise ValueError("Changed parent assignments")
+    if any(r["split"] != "train" for r in extra):
+        raise ValueError("Extra training rows must remain in train split")
+    parents = [r["parent"] for r in rows]
+    hashes = [k for r in rows for k in {r["initial"], r.get("coordinate_hash", r["initial"])}]
+    if len(set(parents)) != len(parents) or len(set(hashes)) != len(hashes):
+        raise ValueError("Duplicate parent or initial hash in manifest")
     n = manifest["forecast_steps"]
     if any(manifest[k] != v for k, v in timing(HISTORY, n).items()):
         raise ValueError("Incorrect clock")
@@ -336,7 +367,7 @@ def _stages(steps, updates, batch, curriculum):
         horizons.append(n)
         n *= 2
     all_h = [*horizons, steps]
-    weights = [h ** -0.5 for h in all_h]
+    weights = [h ** -0.25 for h in all_h]
     total_w = sum(weights)
     counts = [1] * len(all_h)
     extra = updates - len(all_h)
@@ -619,6 +650,7 @@ def main(argv=None):
         cmd.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
         if name in ("prepare", "run"):
             cmd.add_argument("--raw", type=Path, required=True)
+            cmd.add_argument("--extra-train", type=Path, action="append", default=[])
             cmd.add_argument("--forecast", "--steps", type=int, default=16)
             cmd.add_argument("--batch-frames", type=int, default=64)
         if name != "prepare":
@@ -640,12 +672,13 @@ def main(argv=None):
         if steps != args.forecast:
             raise ValueError("Prepared forecast differs from requested curriculum")
         for row in rows:
-            current, _ = read_raw(args.raw/row["raw_path"])
+            src = Path(row["raw_path"]) if row.get("extra_train") else args.raw/row["raw_path"]
+            current, _ = read_raw(src)
             if any(row[k] != v for k, v in current.items()):
                 raise ValueError("Raw parent differs from prepared curriculum")
     elif args.command in ("prepare", "run"):
         prepare(args.raw, args.out, forecast=args.forecast, device=args.device,
-                batch_frames=args.batch_frames)
+                batch_frames=args.batch_frames, extra_train=args.extra_train)
     if args.command in ("train", "run"):
         train(args.out, arm=args.arm, seed=args.seed, updates=args.updates, batch=args.batch,
               reader_updates=args.reader_updates, device=args.device,

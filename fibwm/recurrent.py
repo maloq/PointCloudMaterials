@@ -104,7 +104,7 @@ class MultiRate(FieldBlocks):
         with torch.no_grad():
             rate = self.net[-1].bias[:self.n_blocks]
             rate[self.scalars:self.scalars + GROUPS].add_(.7)
-            rate[self.scalars + GROUPS:].sub_(.7)
+            rate[self.scalars + GROUPS:].sub_(1.5)
         self.init_interactions(cfg)
 
     def powers(self, z):
@@ -141,7 +141,7 @@ class MultiRate(FieldBlocks):
         fraction = self.lift(-torch.expm1(-STEP_PS * gamma))
         angular = torch.stack(terms, -2)
         mu = torch.lerp(z, self.bounded(self.mix(target, angular)), fraction)
-        mu = mu + STEP_PS * self.bounded(self.mix(drift, angular) + residual)
+        mu = mu + STEP_PS * (0.1 + 0.9 * fraction) * self.bounded(self.mix(drift, angular) + residual)
         return mu, log, features
 
 
@@ -214,6 +214,9 @@ class Transition(nn.Module):
             self.speed = nn.Linear(cfg.environment, blocks)
             nn.init.zeros_(self.speed.weight)
             nn.init.zeros_(self.speed.bias)
+            if cfg.multi_rate:
+                with torch.no_grad():
+                    self.speed.bias[self.scalars + GROUPS:].fill_(-1.5)
         if not cfg.multi_rate:
             self.update.init_interactions(cfg)
 

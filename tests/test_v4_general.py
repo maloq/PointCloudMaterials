@@ -63,7 +63,7 @@ def test_metadata_and_checkpoints(tmp_path, arm):
     assert cfg.trajectory_loss == (arm != "base96")
     assert cfg.multi_rate == (arm not in ("base96", "v4_traj96"))
     assert cfg.conserve_mass and cfg.physical
-    assert cfg.bits == (None if arm == "v4_nocap96" else 64.)
+    assert cfg.bits == local.ARMS[arm].get("bits", 64.)
     model = WorldModel(cfg)
     path = tmp_path / "weights.pt"
     torch.save(dict(format=data.FORMAT, config=vars(cfg), model=model.state_dict(),
@@ -207,7 +207,7 @@ def test_rotation_price_and_grants(conditional, innovation):
     assert (f[..., -8-2*BLOCKS:-8] >= 0).all()
     grants, carry = op.allocation.grants(f, None)
     assert grants.shape == (2, 125, BLOCKS) and carry is None
-    torch.testing.assert_close(grants.sum(-1).mean(1), torch.full((2,), 64.))
+    torch.testing.assert_close(grants.sum(-1).mean(1), torch.full((2,), cfg.bits))
     assert grants.sum(-1).std(1).min() > .1
     y, rate = op(z, env, geo, sample=False)
     ry, rr = op(rz, env, geo, sample=False)
@@ -297,7 +297,7 @@ def test_chunked_gradients_and_weighted_objective():
                          trajectory_weight=weight, correlation_weight=.3)
 
     stats = run(5)
-    assert stats[5] <= 64.002 and stats.isfinite().all()
+    assert stats[5] <= m.cfg.bits + .002 and stats.isfinite().all()
     stats[0].backward()
     for name, p in m.named_parameters():
         assert p.grad is not None and p.grad.isfinite().all(), name
@@ -392,7 +392,7 @@ def test_local_curriculum_and_audit(tmp_path):
     assert len(ck["plan"]) == 2
     entries = [json.loads(v) for v in (out/"metrics.jsonl").read_text().splitlines()]
     assert [v["forecast_steps"] for v in entries] == [4, 8]
-    assert all(v["op_bpc_step"] <= 64.002 for v in entries)
+    assert all(v["op_bpc_step"] <= model.cfg.bits + .002 for v in entries)
     report = json.loads((out/"eval/audit_summary.json").read_text())
     assert report["parents"] == 2
     assert {v["steps"] for v in report["onset_24ps_vs_96ps"]} == {2, 8}
@@ -408,11 +408,15 @@ def test_local_curriculum_and_audit(tmp_path):
 
 
 def test_local_time_and_uncapped(tmp_path):
-    raw, out = tmp_path / "raw", tmp_path / "out"
+    raw, extra, out = tmp_path / "raw", tmp_path / "extra", tmp_path / "out"
     raw.mkdir()
+    extra.mkdir()
     for seed in (1, 2):
         write_raw(raw / f"{seed}.npz", seed, 5)
-    local.prepare(raw, out, forecast=3, device="cpu")
+    write_raw(extra / "99.npz", 99, 5)
+    rows = local.prepare(raw, out, forecast=3, device="cpu", extra_train=[extra])
+    assert sum(r["split"] == "train" for r in rows) == 2 and sum(r["split"] == "test" for r in rows) == 1
+    assert any(r.get("extra_train") and r["parent"] == 99 and r["split"] == "train" for r in rows)
     for arm in ("base96", "v4_time96", "v4_nocap96"):
         local.main(["train", "--out", str(out), "--arm", arm, "--device", "cpu",
                     "--lr", ".0007", "--correlation-weight", "0", "--updates", "1",
