@@ -7,9 +7,8 @@ from torch import nn
 
 from . import STEP_PS
 from .budget import Allocation, HARD, invert_variance
-from .codes import ANGULAR, DIMS, GROUPS, Irreps, Rate, gaussian, network
+from .codes import ANGULAR, DIMS, GROUPS, Irreps, gaussian, network
 from .liquid import history_features
-from .motion import LAGS
 
 SCALAR = 8
 BLOCKS = SCALAR + 2 * GROUPS
@@ -17,11 +16,6 @@ BLOCKS = SCALAR + 2 * GROUPS
 
 def scalar_map(inputs, outputs):
     return nn.Identity() if inputs == outputs else nn.Linear(inputs, outputs)
-
-
-def field_rate(cost):
-    # The two angular families are peers. No dedicated memory channel.
-    return Rate(cost.scalar, cost.angular + cost.memory, torch.zeros_like(cost.scalar))
 
 
 class FieldBlocks(Irreps):
@@ -40,8 +34,8 @@ class FieldBlocks(Irreps):
     def interactions(self, z):
         """Scalar products and directed edge potentials shared by both dynamics."""
         s = z[..., :self.scalars]
-        product = self.lift(self.product(s).tanh()) * z if hasattr(self, "product") else 0.
-        potential = self.lift(self.transport(s).tanh()) if hasattr(self, "transport") else None
+        product = self.lift(self.product(s).float().tanh()) * z if hasattr(self, "product") else 0.
+        potential = self.lift(self.transport(s).float().tanh()) if hasattr(self, "transport") else None
         return product, potential
 
     def lift(self, x):
@@ -79,7 +73,7 @@ class Mixing(FieldBlocks):
         terms = a, b, c, d
         q = torch.stack(terms, -2)
         first, last = q[..., :3], q[..., -3:]
-        parts = [s, v, self.invariants(terms), (first * last).mean(-1)]
+        parts = [s, v, self._gram(q), (first * last).mean(-1)]
         if context is not None:
             parts.append(context)
         features = torch.cat(parts, -1)
@@ -132,14 +126,19 @@ class MultiRate(FieldBlocks):
             if flux:
                 # Directed edge weight p_j - p_i is a scalar for each whole block.
                 residual = residual + (flux[0] - potential * near) / geo.pitch[:, None, None]
+        return self._relax(z, env, views, variance, residual)
+
+    def _relax(self, z, env, views, variance, residual):
+        """Deterministic controls and integration, downstream of both FFTs."""
         terms = [v for field in views for v in field[..., self.scalars:].chunk(2, -1)]
-        features = torch.cat([*(v[..., :self.scalars] for v in views), self.invariants(terms),
+        angular = torch.stack(terms, -2)
+        features = torch.cat([*(v[..., :self.scalars] for v in views), self._gram(angular),
                               *variance, env[:, None].expand(-1, z.size(1), -1)], -1)
         rates, log, target, drift = self.net(features).split(
             (self.n_blocks, self.n_blocks, self.mix_size, self.mix_size), -1)
+        # The projection returns FP32 controls, including the slow rates.
         gamma = (math.log(0.001) + math.log(6500.0) * rates.sigmoid()).exp()
         fraction = self.lift(-torch.expm1(-STEP_PS * gamma))
-        angular = torch.stack(terms, -2)
         mu = torch.lerp(z, self.bounded(self.mix(target, angular)), fraction)
         mu = mu + STEP_PS * (0.1 + 0.9 * fraction) * self.bounded(self.mix(drift, angular) + residual)
         return mu, log, features
@@ -163,7 +162,6 @@ class Prefix(Irreps):
         if cfg.cage_env:
             self.cage = nn.Linear(3 * observed, 2 * cfg.environment, bias=False)
             nn.init.zeros_(self.cage.weight)
-        self.register_buffer("delta_scale", torch.ones(len(LAGS), 2, 4 + ANGULAR), persistent=False)
 
     def forward(self, x, sample):
         a, b = x[..., 4:].unbind(-2)
@@ -172,9 +170,9 @@ class Prefix(Irreps):
         stats = torch.cat((mean, (var + 1e-6).sqrt()), -1)
         encoded = self.environment(stats)
         if hasattr(self, "lags"):
-            encoded = encoded + self.lags(history_features(x, cage=False))
+            encoded = encoded + self.lags(history_features(x, cage=False)).float()
         if hasattr(self, "cage"):
-            encoded = encoded + self.cage(history_features(x, cage=True))
+            encoded = encoded + self.cage(history_features(x, cage=True)).float()
         mu, ls = encoded.chunk(2, -1)
         env, env_cost = gaussian(mu, -1.5 + 2.5 * ls.tanh(), sample)
 
@@ -186,7 +184,7 @@ class Prefix(Irreps):
             h = torch.lerp(h, self.update.bounded(frame + delta), self.update.lift(gate.sigmoid()))
         log = -2.0 + 2.5 * self.noise(summary[:, -1]).tanh()
         z, cost = gaussian(h, self.update.lift(log), sample, n_scalar=self.scalars)
-        return z, env, field_rate(cost), env_cost
+        return z, env, cost, env_cost
 
 
 class Transition(nn.Module):
@@ -226,7 +224,7 @@ class Transition(nn.Module):
         if not self.cfg.conditional_prior:
             return self.keep * z, self.log_reference_std
         # One positive rate per irrep, shared across space. Same F for q and p.
-        rate = self.cfg.rate_ps * torch.exp(4.0 * (self.speed(env) / 2).tanh())
+        rate = self.cfg.rate_ps * torch.exp(4.0 * (self.speed(env).float() / 2).tanh())
         dt = STEP_PS * self.update.lift(rate)[:, None]
         return torch.exp(-dt) * z, 0.5 * torch.log(-torch.expm1(-2 * dt))
 
@@ -271,28 +269,25 @@ class Transition(nn.Module):
         u, h, features = self.parameters_at(z, env, geo, (center, ls))
         if a is None:
             return gaussian(u, h, False, color=geo, prior=(self.keep * z, self.log_reference_std))[1]
-        u, h, _ = a.coordinates(u, h, geo, center, ls, innovation=self.cfg.innovation)
+        u, h = a.coordinates(u, h, geo, center, ls, innovation=self.cfg.innovation)
         shift, ratio = a.limit(u, h, a.grants(features, bank)[0])
         diff = ls - self.log_reference_std
-        fixed_log = self.log_reference_std + .5 * math.log1p(-self.cfg.thermal)
-        offset = geo.whiten(center - self.keep * z) * (-fixed_log).exp()
+        offset = geo.whiten(center - self.keep * z) * (-self.log_reference_std).exp()
         delta = offset + shift * diff.exp()
         log_ratio = diff + ratio @ a.blocks.T
         return (delta.square() + torch.expm1(2 * log_ratio) - 2 * log_ratio).sum(-1) / NATS
 
-    def forward(self, z, env, geo, sample, driving=None, bank=None):
-        if driving is not None:
-            raise ValueError("The unified transition cannot consume a slow driver")
+    def forward(self, z, env, geo, sample, bank=None):
         prior = self.reference(z, env, geo)
         mu, log, features = self.parameters_at(z, env, geo, prior)
         if self.allocation is None:
-            draw, cost = gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior)
-            return draw, field_rate(cost)
-        draw, cost, carry = self.allocation(
-            mu, log, features, geo, prior, bank, sample, innovation=self.cfg.innovation
-        )
-        result = draw, field_rate(cost)
-        return (*result, carry) if self.cfg.allocation == "time" else result
+            return gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior)
+        # Budget projection and the recomputed KL must share FP32 coordinates.
+        with torch.amp.autocast(z.device.type, enabled=False):
+            draw, cost, carry = self.allocation(
+                mu, log, features, geo, prior, bank, sample, innovation=self.cfg.innovation
+            )
+        return (draw, cost, carry) if self.cfg.allocation == "time" else (draw, cost)
 
 
 class Readout(nn.Module):
@@ -307,10 +302,10 @@ class Readout(nn.Module):
                 nn.init.zeros_(self.micro.weight)
                 nn.init.constant_(self.micro.bias, -3.0)
 
-    def observe(self, x, z):
-        logits = self.micro(z[..., :self.scalars]).unflatten(-1, (2, 4 + GROUPS))
+    def observe(self, x, z, noise=None):
+        logits = self.micro(z[..., :self.scalars]).float().unflatten(-1, (2, 4 + GROUPS))
         s = torch.cat((logits[..., :4], self.mix.expand(logits[..., 4:])), -1)
-        return x + s.sigmoid() * torch.randn_like(x)
+        return x + s.sigmoid() * (torch.randn_like(x) if noise is None else noise)
 
     def forward(self, z, geo):
         delta, _, _ = self.mix(z, geo.neighbors(z))

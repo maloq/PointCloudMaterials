@@ -1,4 +1,7 @@
-"""Factored Tri-IB world model for molecular dynamics."""
+"""Field, the spatial-field family of FIB-WM models."""
+
+NAME = "Field"
+VERSION = "4.2"
 
 STEP_PS = 0.1
 

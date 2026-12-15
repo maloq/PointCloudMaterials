@@ -230,7 +230,8 @@ def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
            else torch.as_tensor(frames, device=x.device, dtype=torch.long))
     if not len(ids) or ids.min() < 1 or ids.max() >= len(x):
         raise ValueError("Invalid raw frame selection")
-    size = min(batch_frames, max(1, 8192 // x.size(1)))
+    cap = 32768 if velocities is not None and x.is_cuda else 8192
+    size = min(batch_frames, max(1, cap // x.size(1)))
     if velocities is not None:
         velocities = _double(velocities, device)
         if velocities.shape != x.shape:

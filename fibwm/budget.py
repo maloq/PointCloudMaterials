@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from .codes import DIMS, Rate
 
-HARD = ("flat", "channel", "space", "time")
+HARD = ("channel", "space", "time")
 NATS = 2 * math.log(2.0)
 
 
@@ -34,60 +34,46 @@ class Allocation(nn.Module):
     def __init__(self, cfg, inputs):
         super().__init__()
         self.cfg = cfg
-        dims = [1] * cfg.scalars + list(DIMS) * (len(cfg.core_layout) - 1)
+        dims = [1] * cfg.scalars + list(DIMS) * 2
         groups = torch.eye(len(dims)).repeat_interleave(torch.tensor(dims), dim=0)
         self.register_buffer("blocks", groups, persistent=False)
         self.register_buffer("size", torch.tensor(dims, dtype=torch.float), persistent=False)
-        self.policy = nn.Linear(inputs, len(dims) + 2) if cfg.allocation != "flat" else None
-        if self.policy is not None:
-            nn.init.normal_(self.policy.weight, std=0.005)
-            nn.init.zeros_(self.policy.bias)
-        bias = torch.ones(len(dims))
-        if cfg.emphasis == "memory":
-            bias[-len(DIMS) :] = 2.0
-        if cfg.emphasis == "fast":
-            bias[cfg.scalars : cfg.scalars + len(DIMS)] = 2.0
-        self.register_buffer("bias", bias, persistent=False)
+        self.policy = nn.Linear(inputs, len(dims) + 2)
+        nn.init.normal_(self.policy.weight, std=0.005)
+        nn.init.zeros_(self.policy.bias)
 
     def grants(self, features, bank):
         budget = self.cfg.bits
         level = self.cfg.allocation
         carry = None
-        mass = self.size * self.bias
-        if self.policy is not None:
-            logits = 2.5 * self.policy(features).tanh()
-            mass = mass * torch.exp(logits[..., 2:])
-            if level == "time":
-                available = budget if bank is None else budget + bank
-                carry = (
-                    available * torch.sigmoid(logits[..., 0].mean(1, keepdim=True) - 1.0)
-                ).clamp_max(8 * budget)
-                budget = (available - carry).unsqueeze(-1)
-            if level in ("space", "time"):
-                shares = logits[..., 1:2].softmax(1) * features.shape[1]
-                budget = budget * shares
+        logits = 2.5 * self.policy(features).tanh()
+        mass = self.size * torch.exp(logits[..., 2:])
+        if level == "time":
+            available = budget if bank is None else budget + bank
+            carry = (
+                available * torch.sigmoid(logits[..., 0].mean(1, keepdim=True) - 1.0)
+            ).clamp_max(8 * budget)
+            budget = (available - carry).unsqueeze(-1)
+        if level in ("space", "time"):
+            shares = logits[..., 1:2].softmax(1) * features.shape[1]
+            budget = budget * shares
         return budget * (mass / mass.sum(-1, keepdim=True)), carry
 
     def coordinates(self, mu, log_std, geo, center, ls, *, innovation=False):
         """White mean and one shared amplitude per irrep, before projection."""
-        # Both posterior and reference include the same public thermal noise.
-        # Charge the conditional KL before adding that noise. The prior after
-        # convolution still has the original persistence covariance.
-        log_ref = ls + 0.5 * math.log1p(-self.cfg.thermal)
         if innovation:
-            # The proposal is already whitened against the full reference.
-            return mu / math.sqrt(1 - self.cfg.thermal), log_std, log_ref
-        residual = geo.whiten(mu - center) * torch.exp(-log_ref)
+            return mu, log_std
+        residual = geo.whiten(mu - center) * torch.exp(-ls)
         amp = math.sqrt(2.0) * ((log_std - ls) @ self.blocks / self.size)
-        return residual, amp, log_ref
+        return residual, amp
 
     def forward(self, mu, log_std, features, geo, prior, bank, sample, *, innovation=False):
         grant, carry = self.grants(features, bank)
         center, ls = prior
-        residual, amp, log_ref = self.coordinates(
+        residual, amp = self.coordinates(
             mu, log_std, geo, center, ls, innovation=innovation
         )
-        return self.project(residual, amp, grant, carry, geo, center, ls, log_ref, sample)
+        return self.project(residual, amp, grant, carry, geo, center, ls, sample)
 
     def limit(self, residual, amp, grant):
         """One joint limit for mean and variance in twice-KL coordinates."""
@@ -102,26 +88,14 @@ class Allocation(nn.Module):
         log_ratio = invert_variance(amp * gain).clamp(min=-12.0, max=3.0)
         return shift, log_ratio
 
-    def project(self, residual, amp, grant, carry, geo, center, ls, log_ref, sample):
-        thermal = self.cfg.thermal
+    def project(self, residual, amp, grant, carry, geo, center, ls, sample):
         shift, log_ratio = self.limit(residual, amp, grant)
         # Recompute actual KL after all numerical safeguards.
         var_cost = self.size * (torch.expm1(2 * log_ratio) - 2 * log_ratio)
         cost = (shift.square() @ self.blocks + var_cost) / NATS
         ns = self.cfg.scalars
-        rates = Rate(
-            *(
-                t.sum(-1)
-                for t in (
-                    cost[..., :ns],
-                    cost[..., ns : ns + len(DIMS)],
-                    cost[..., ns + len(DIMS) :],
-                )
-            )
-        )
-        white = shift * log_ref.exp()
+        rates = Rate(cost[..., :ns].sum(-1), cost[..., ns:].sum(-1))
+        white = shift * ls.exp()
         if sample:
-            white = white + torch.randn_like(white) * (log_ref + log_ratio @ self.blocks.T).exp()
-            if thermal:
-                white = white + math.sqrt(thermal) * ls.exp() * torch.randn_like(white)
+            white = white + torch.randn_like(white) * (ls + log_ratio @ self.blocks.T).exp()
         return center + geo.color_noise(white), rates, carry

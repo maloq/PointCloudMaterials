@@ -22,17 +22,20 @@ class Geometry(NamedTuple):
         return torch.fft.rfftn(grid, dim=(-4, -3, -2))
 
     def shells(self, x):
-        """Share the forward FFT between inner and outer convolutions."""
+        """One forward FFT and one batched inverse over the two masks."""
         spec = self._spectrum(x)
-        return self._filter(x, spec, self.inner), self._filter(x, spec, self.radial)
+        masks = torch.stack((self.inner, self.radial), 1)
+        shape = masks.shape[:2] + (1,) * (x.ndim - 3) + masks.shape[2:]
+        return self._inverse(spec[:, None] * masks.view(shape)).unbind(1)
 
     def _filter(self, x, spec, kernel):
-        g = self.side
         # The spatial axis precedes the component axis, with optional time axes.
         shape = (len(x),) + (1,) * (x.ndim - 3) + kernel.shape[1:]
-        return torch.fft.irfftn(spec * kernel.view(shape), s=(g,) * 3, dim=(-4, -3, -2)).flatten(
-            -4, -2
-        )
+        return self._inverse(spec * kernel.view(shape))
+
+    def _inverse(self, spec):
+        # The forward transform accepts only FP32 here, hence complex64 spectra.
+        return torch.fft.irfftn(spec, s=(self.side,) * 3, dim=(-4, -3, -2)).flatten(-4, -2)
 
     def neighbors(self, x):
         return self.apply(x, self.radial)

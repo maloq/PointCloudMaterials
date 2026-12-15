@@ -12,29 +12,38 @@ GROUPS = len(DIMS)
 ANGULAR = sum(DIMS)
 
 
+_PAIRS = {}
+
+
+def gram_indices(n, device):
+    """Reuse the same indices in training, inference and captured graphs."""
+    key = (n, device)
+    if key not in _PAIRS:
+        # A first inference call must not cache inference tensors for backward.
+        with torch.inference_mode(False):
+            _PAIRS[key] = torch.triu_indices(n, n, device=device).unbind(0)
+    return _PAIRS[key]
+
+
 class Rate(NamedTuple):
     scalar: torch.Tensor
     angular: torch.Tensor
-    memory: torch.Tensor
 
     @property
     def total(self):
-        return self.scalar + self.angular + self.memory
+        return self.scalar + self.angular
 
 
-class MotionRate(NamedTuple):
-    scalar: torch.Tensor
-    angular: torch.Tensor
-    memory: torch.Tensor
-    motion: torch.Tensor
+class _Projection(nn.Sequential):
+    """Keep the MLP under autocast and return its controls in working precision."""
 
-    @property
-    def total(self):
-        return self.scalar + self.angular + self.memory + self.motion
+    def forward(self, x):
+        out = super().forward(x)
+        return out.float() if out.dtype in (torch.float16, torch.bfloat16) else out
 
 
 def network(inputs, width, outputs):
-    return nn.Sequential(
+    return _Projection(
         nn.Linear(inputs, width),
         nn.SiLU(),
         nn.Linear(width, width),
@@ -53,28 +62,39 @@ class Irreps(nn.Module):
         self.register_buffer("mean", groups / torch.tensor(DIMS), persistent=False)
 
     def power(self, e):
-        return e.square() @ self.mean
+        with torch.amp.autocast(e.device.type, enabled=False):
+            return e.square() @ self.mean
 
     def invariants(self, terms):
-        return torch.cat([(a * b) @ self.mean for i, a in enumerate(terms) for b in terms[i:]], -1)
+        return self._gram(torch.stack(terms, -2))
+
+    def _gram(self, terms):
+        """Upper triangle of the per-degree Gram matrices, pair then degree."""
+        n = terms.size(-2)
+        i, j = gram_indices(n, terms.device)
+        with torch.amp.autocast(terms.device.type, enabled=False):
+            # Contract all pairs with the six degree masks in a single GEMM.
+            terms = terms.to(self.mean.dtype)
+            products = terms.index_select(-2, i) * terms.index_select(-2, j)
+            return (products @ self.mean).flatten(-2)
 
     def expand(self, w):
-        return w @ self.blocks.T
-
-    def combine(self, coeff, terms):
-        w = self.expand(coeff.unflatten(-1, (len(terms), GROUPS)))
-        return sum(a * b for a, b in zip(w.unbind(-2), terms))
+        with torch.amp.autocast(w.device.type, enabled=False):
+            return w.to(self.blocks.dtype) @ self.blocks.T
 
 
-def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None, motion_size=0):
+def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None):
     """KL in bits in white coordinates, summed over components.
 
     For a colored code both q and its reference p are pushed through the
     same invertible transform F. The Jacobians cancel. 'sample=False' is a
     diagnostic, not a rate-constrained simulation.
     """
+    mu, log_std = mu.float(), log_std.float()
     std = log_std.exp()
     center, log_scale = (0.0, 0.0) if prior is None else prior
+    if prior is not None:
+        center, log_scale = center.float(), log_scale.float()
     white = mu - center
     if color is not None:
         white = color.whiten(white)
@@ -89,10 +109,4 @@ def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None, moti
         draw = mu
     if n_scalar is None:
         return draw, kl.sum(-1)
-    s = kl[..., :n_scalar].sum(-1)
-    a = kl[..., n_scalar : n_scalar + ANGULAR].sum(-1)
-    if motion_size:
-        m = kl[..., n_scalar + ANGULAR : -motion_size].sum(-1)
-        return draw, MotionRate(s, a, m, kl[..., -motion_size:].sum(-1))
-    m = kl[..., n_scalar + ANGULAR :].sum(-1)
-    return draw, Rate(s, a, m)
+    return draw, Rate(kl[..., :n_scalar].sum(-1), kl[..., n_scalar:].sum(-1))

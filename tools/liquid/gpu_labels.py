@@ -84,13 +84,13 @@ def _local(x, box, side, ids, alive):
 
 @torch.no_grad()
 def label_trajectory(positions, boxes, material, side, *, batch_frames=64, device=None,
-                     return_phase=False):
+                     return_phase=False, atom_budget=8192):
     """One COLUMNS row and one [side**3,3] local map per supplied raw frame."""
     xyz = torch.as_tensor(positions, device=device, dtype=torch.float64)
     b = boxes_for(boxes, xyz)
     if side < 3 or batch_frames < 1 or not len(xyz):
         raise ValueError("Invalid label geometry or batch size")
-    block = min(batch_frames, max(1, 8192 // xyz.size(1)))
+    block = min(batch_frames, max(1, atom_budget // xyz.size(1)))
     past = torch.zeros(4, xyz.size(1), dtype=torch.long, device=xyz.device)
     targets, local, phases = [], [], []
     for x, box in zip(xyz.split(block), b.split(block)):

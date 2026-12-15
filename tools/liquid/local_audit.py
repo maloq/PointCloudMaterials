@@ -127,6 +127,7 @@ def write(out, records, summary):
             value=("value", "mean"), parents=("value", "count"))
     table["ps"] = table.steps * STEP_PS
     out.mkdir(exist_ok=True)
+    frame.assign(ps=frame.steps*STEP_PS, **summary).to_csv(out/"by_parent.csv", index=False)
     table.assign(**summary).to_csv(out/"audit_table.csv", index=False)
     report = dict(summary, parents=frame.parent.nunique(), event_clock="confirmation",
                   activity="simulated compact q6 increment norm per step and draw")

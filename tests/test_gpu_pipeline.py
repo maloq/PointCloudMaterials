@@ -12,8 +12,7 @@ from fibwm.liquid import physical_moments
 from fibwm.model import WorldModel
 from fibwm.train import restore
 from tools.liquid import gpu_labels, local_70_30 as local, meter
-from tools.liquid.pack import local_targets
-from tools.liquid.pilot import config
+from tools.liquid.ptm_labels import _local_ptm
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
@@ -115,7 +114,7 @@ def test_components_and_meter(side, device):
 @pytest.mark.parametrize("device", DEVICES)
 @torch.no_grad()
 def test_density_and_fft(device):
-    m = WorldModel(config(**local.ARMS["v4_full96"])).to(device)
+    m = WorldModel(local.config(**local.ARMS["v4_full96"])).to(device)
     for side, n in [(8, 2048), (12, 8192), (13, 8192), (16, 16384)]:
         pitch = torch.tensor([1.49, 1.55], device=device)
         atoms = pitch.new_tensor([n, n+16])
@@ -153,7 +152,7 @@ def test_crystal_and_causality(device, material):
     assert torch.equal(y[:, 0], cells[..., 0].sum(1))
     assert torch.equal(y[:, 5], cells[..., 1].sum(1))
     assert y[:4, 5:].count_nonzero() == 0 and y[4, 6] == len(x)
-    ref = local_targets(q[4], b[4], [np.ones(len(x), int)]*5)
+    ref = _local_ptm(q[4], b[4], 8, [np.ones(len(x), int)]*5, meter.neighbors(8))
     np.testing.assert_array_equal(cells[4].cpu(), ref)
     prefix = gpu_labels.label_trajectory(q[:6], b[:6], material, 8, device=device)
     assert all(torch.equal(a[:6], v) for a, v in zip((y, cells), prefix))
@@ -242,3 +241,25 @@ def test_local_run(tmp_path, device):
     ptm_scores = pd.read_csv(out / "ptm" / "scores.csv")
     assert len(ptm_scores) and (ptm_scores.label_source == "ptm").all()
     assert (out / "ptm" / "eval" / "audit_summary.json").is_file()
+
+def test_segment_clock_and_atom_order(tmp_path):
+    parts = []
+    for k in (0, 3):
+        root = tmp_path / str(k)
+        root.mkdir()
+        parts.append(dict(first_frame=k, stop_frame=k+3, raw_start=0, path=str(root)))
+        np.save(root/"positions.npy", np.ones((3, 2, 3)))
+        np.save(root/"box_low.npy", np.zeros((3, 3)))
+        np.save(root/"box_high.npy", np.ones((3, 3)))
+        np.save(root/"atom_ids.npy", [1, 2])
+        np.save(root/"timesteps.npy", np.arange(k, k+3)*100)
+    src = dict(frames=6, parts=parts, stride_md_steps=100, first_step=0,
+               dt_ps=.1, source="x", seed=3, split="train")
+    good = data.read_segments(src, 0, 6)
+    data.check_clock(good["timesteps"], good["md_step_ps"])
+    np.save(root/"timesteps.npy", [400, 500, 600])
+    with pytest.raises(ValueError, match="consecutive"):
+        data.read_segments(src, 0, 6)
+    np.save(root/"atom_ids.npy", [2, 1])
+    with pytest.raises(ValueError, match="Atom order"):
+        data.read_segments(src, 0, 6)

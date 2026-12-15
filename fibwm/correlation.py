@@ -61,8 +61,16 @@ def _lag_score(x, origins, k, geo):
     return _ensemble_score(torch.stack(values, 2), (-1, -2, -3)).mean(-1)
 
 
+def _path_frames(x, times):
+    # Origins are unique within each offset, even where paths overlap.
+    if times.size(0) == 1:
+        return x.index_select(2, times.flatten())
+    columns = [x.index_select(2, t) for t in times.unbind(1)]
+    return torch.stack(columns, 3).flatten(2, 3)
+
+
 def _path_score(x, times, geo):
-    u = x.index_select(2, times.flatten())
+    u = _path_frames(x, times)
     views = [u, *(q.view_as(u) for q in geo.shells(u.flatten(-2)))]
     products = [irrep_dot(a, b) for i, a in enumerate(views) for b in views[i:]]
     # [batch, draw/truth, origin, offset, site, patch channels]
@@ -72,6 +80,7 @@ def _path_score(x, times, geo):
 
 def trajectory_scores(truth, decoded, geometry, reduce=torch.mean):
     """Multi-lag increment, level/increment correlation and fixed-site path ES."""
+    truth, decoded = truth.float(), decoded.float()
     batch, steps = len(truth), truth.size(1) - 1
     if steps < 1 or decoded.shape != (2 * batch, *truth.shape[1:]):
         raise ValueError("Expected two forecasts and at least one future frame")
@@ -134,8 +143,8 @@ def correlations(origin, future, geo):
             [prod[..., :4]] + [v.sum(-1, keepdim=True) for v in prod[..., 4:].split(DIMS, -1)], -1
         )
 
-    x = centered(origin)
-    y = centered(future)
+    x = centered(origin.float())
+    y = centered(future.float())
     flat = x.flatten(-2)
     views = torch.stack((x, *(v.view_as(x) for v in geo.shells(flat))), 1)
     xy = dot(views[:, None], y[:, :, None])
@@ -190,6 +199,7 @@ def _spatial_profile(u, geo):
 
 def spatial_coherence_score(truth, decoded, geometry, reduce=torch.mean):
     """Energy scores for instantaneous domains and their joint growth profile."""
+    truth, decoded = truth.float(), decoded.float()
     batch, steps = len(truth), truth.size(1) - 1
     if steps < 1 or decoded.shape != (2 * batch, *truth.shape[1:]):
         raise ValueError("Expected two forecasts and at least one future frame")

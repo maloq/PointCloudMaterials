@@ -16,7 +16,8 @@ class BudgetTests(unittest.TestCase):
         self.pitch = torch.tensor([1.51, 1.56])
 
     def model(self, mode, **kw):
-        return WorldModel(Config(reference="persistence", width=16, allocation=mode, **kw))
+        kw.setdefault("bits", 16.)
+        return WorldModel(Config(width=16, allocation=mode, **kw))
 
     def test_inverse_variance(self):
         u = torch.linspace(-7, 7, 5001, requires_grad=True)
@@ -27,7 +28,7 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue((u.grad > 0).all())
 
     def test_budget_and_zero_initial_bank(self):
-        for mode in ("flat", "channel", "space", "time"):
+        for mode in ("channel", "space", "time"):
             for budget in (4.0, 16.0, 64.0):
                 m = self.model(mode, bits=budget)
                 state = m.initialize(self.x, self.pitch)[0]
@@ -43,26 +44,25 @@ class BudgetTests(unittest.TestCase):
                             (r.total.mean(1) <= budget + prev.bank[:, 0] + 1.0e-4).all()
                         )
                     self.assertTrue((total <= k * budget + 1.0e-4).all())
-                    if mode in ("flat", "channel"):
+                    if mode == "channel":
                         torch.testing.assert_close(
                             r.total.mean(1), torch.full((2,), budget), atol=0.03, rtol=0.001
                         )
                 self.assertGreater(float(total.mean().detach()), 0.7 * k * budget)
 
     def test_time_grants_with_per_sample_bank(self):
-        for unified in (True, False):
-            m = self.model("time", unified=unified, memory=not unified)
-            a = m.operator.allocation
-            features = torch.randn(2, 125, a.policy.in_features)
-            bank = torch.tensor([[1.], [7.]], requires_grad=True)
-            grant, carry = a.grants(features, bank)
-            self.assertEqual(carry.shape, bank.shape)
-            spent = grant.sum(-1).mean(1, keepdim=True)
-            torch.testing.assert_close(spent + carry, bank + m.cfg.bits)
-            spent.sum().backward()
-            self.assertTrue((bank.grad > 0).all())
-            torch.testing.assert_close(a.grants(features, None),
-                                       a.grants(features, torch.zeros_like(bank)))
+        m = self.model("time")
+        a = m.operator.allocation
+        features = torch.randn(2, 125, a.policy.in_features)
+        bank = torch.tensor([[1.], [7.]], requires_grad=True)
+        grant, carry = a.grants(features, bank)
+        self.assertEqual(carry.shape, bank.shape)
+        spent = grant.sum(-1).mean(1, keepdim=True)
+        torch.testing.assert_close(spent + carry, bank + m.cfg.bits)
+        spent.sum().backward()
+        self.assertTrue((bank.grad > 0).all())
+        torch.testing.assert_close(a.grants(features, None),
+                                   a.grants(features, torch.zeros_like(bank)))
 
     def test_gaussian_cost_in_white_coordinates(self):
         m = self.model("space")
@@ -95,26 +95,10 @@ class BudgetTests(unittest.TestCase):
         cost = (white.square() + torch.expm1(2 * log) - 2 * log).sum(-1) / (2 * math.log(2.0))
         torch.testing.assert_close(r.total, cost, rtol=2.0e-5, atol=2.0e-5)
 
-    def test_separate_thermal_draw(self):
-        m = self.model("time", thermal=0.25)
-        state = m.initialize(self.x, self.pitch)[0]
-        from unittest.mock import patch
-
-        with patch(
-            "torch.randn_like", side_effect=[torch.zeros_like(state.z), torch.ones_like(state.z)]
-        ):
-            y, r = m.step(state)
-        mean, q = m.step(state, sample=False)
-        expected = state.geometry.color_noise(
-            0.5 * torch.ones_like(state.z) * m.operator.log_reference_std.exp()
-        )
-        torch.testing.assert_close(y.z - mean.z, expected, rtol=1.0e-5, atol=1.0e-6)
-        torch.testing.assert_close(r.total, q.total)
-        torch.testing.assert_close(y.bank, mean.bank)
-
     def test_rotation_roll_and_no_cross_melt_communication(self):
-        m = self.model("time", spatial_decode=True)
-        rot = torch.block_diag(*(torch.linalg.qr(torch.randn(d, d)).Q for d in DIMS))
+        m = self.model("time")
+        blocks = [torch.linalg.qr(torch.randn(d, d)).Q for d in DIMS[:-1]]
+        rot = torch.block_diag(*blocks, blocks[0])
 
         def transform(t):
             t = torch.cat((t[..., :4], t[..., 4:] @ rot), -1)
@@ -136,7 +120,7 @@ class BudgetTests(unittest.TestCase):
             torch.testing.assert_close(x[0], y[0])
 
     def test_correlations_and_all_80_targets(self):
-        m = self.model("time", spatial_decode=True)
+        m = self.model("time")
         geo = m.initialize(self.x, self.pitch)[0].geometry
         y = self.x[:, -1:]
         c = correlations(y[:, 0], y, geo)
@@ -158,6 +142,6 @@ class BudgetTests(unittest.TestCase):
         self.assertGreater(float(m.operator.allocation.policy.weight.grad.abs().sum()), 0.0)
 
     def test_bad_config(self):
-        for kwargs in (dict(bits=0), dict(thermal=1), dict(emphasis="fast")):
+        for kwargs in (dict(bits=0), dict(bits=None), dict(bits=float("nan"))):
             with self.assertRaises(ValueError):
                 self.model("time", **kwargs)

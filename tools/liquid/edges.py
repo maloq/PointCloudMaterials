@@ -38,9 +38,3 @@ def roots(size, src, dst):
             p = p[p]
         if torch.equal(p[src], p[dst]):
             return p
-
-
-def stretches(parent):
-    rng = np.random.default_rng([9217, parent])
-    start = 16 + 120*np.arange(8) + rng.integers(113,size=8)
-    return start[:,None] + np.arange(-4,8)

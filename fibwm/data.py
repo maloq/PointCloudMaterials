@@ -1,6 +1,5 @@
 """Read saved MD clocks and convert causal windows to a single field format."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -24,40 +23,6 @@ def check_clock(steps, md_step_ps, step_ps=STEP_PS):
     intervals = np.diff(steps.astype(np.float64), axis=-1) * md_step_ps
     if not np.allclose(intervals, step_ps, atol=1e-10, rtol=0):
         raise ValueError(f"Expected consecutive {step_ps} ps MD frames, including segment joins")
-
-
-def read_md(path):
-    """Read an MD trajectory. Only the original Ni release has a manifest-based split."""
-    path = Path(path)
-    with np.load(path) as a:
-        meta = json.loads(str(a["metadata"]))
-        steps = a["md_step"]
-        micro = meta["md_step_ps"] if "md_step_ps" in meta else meta["dt"]
-        check_clock(steps, micro)
-        ids = a["atom_id"]
-        np.testing.assert_array_equal(ids, np.arange(1, len(ids) + 1))
-        q, boxes = a["positions_A"], a["box_A"].astype(float)
-    if q.shape != (len(steps), len(ids), 3) or boxes.shape != (len(steps), 3):
-        raise ValueError(f"Inconsistent MD arrays in {path}")
-    if "split" not in meta:
-        manifest = json.loads(path.with_name("manifest.json").read_text())
-        if not any(
-            r["source"] == path.stem == meta["source"]
-            and r["seed"] == meta["seed"]
-            and r["replicate"] == meta["replicate"]
-            for r in manifest
-        ):
-            raise ValueError(f"No split for {path}")
-        meta["split"] = "train" if meta["replicate"] < 3 else "test"
-    return dict(
-        positions=q,
-        box=boxes,
-        timesteps=steps,
-        md_step_ps=micro,
-        source=path.stem,
-        seed=meta["seed"],
-        split=meta["split"],
-    )
 
 
 def read_segments(source, start, count):
@@ -165,7 +130,7 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
             fields[i:i+len(ids)] = values[..., :WIDTH]
             if velocities is not None:
                 extra["velocity"][i:i+len(ids)] = values[..., WIDTH:]
-    if not np.isfinite(fields).all() or (extra and not np.isfinite(extra["velocity"]).all()):
+    if not _finite_fields(fields) or (extra and not _finite_fields(extra["velocity"])):
         raise FloatingPointError(md["source"])
     dest = Path(output)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +157,32 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
         )
 
 
-def load(path, *, training=False):
+def _finite_fields(x):
+    """Bound temporary storage even for multi-GB half-precision packets."""
+    if x.dtype != np.float16:
+        return np.isfinite(x).all()
+    bits = x.view(np.uint16).ravel(order="K")
+    chunk = 1 << 20
+    return all(((bits[i:i+chunk] & 0x7fff) < 0x7c00).all()
+               for i in range(0, bits.size, chunk))
+
+
+def _windows(x, idx):
+    """Return a view for regular windows, gathering only irregular layouts."""
+    if idx.ndim == 2 and idx.size:
+        starts = idx[:, 0]
+        width = idx.shape[1]
+        stride = int(starts[1]) - int(starts[0]) if len(starts) > 1 else width
+        if (stride > 0 and starts[0] >= 0 and starts[-1] + width <= len(x)
+                and np.all(np.diff(starts) == stride) and np.all(np.diff(idx, axis=1) == 1)):
+            if stride == width:
+                return x[starts[0]:starts[-1]+width].reshape(*idx.shape, *x.shape[1:])
+            windows = np.lib.stride_tricks.sliding_window_view(x, width, axis=0, writeable=True)
+            return np.moveaxis(windows[starts[0]:starts[-1]+1:stride], -1, 1)
+    return x[idx]
+
+
+def load(path, *, training=False, with_velocity=False):
     with np.load(path, allow_pickle=False) as a:
         if str(a["format"]) != FORMAT:
             raise ValueError(f"Unknown field format in {path}")
@@ -243,26 +233,33 @@ def load(path, *, training=False):
         ):
             raise ValueError("Invalid field index")
         x = a["fields"]
-        if x.shape != (len(frames), meta["side"] ** 3, SCALES, WIDTH) or not np.isfinite(x).all():
+        if x.shape != (len(frames), meta["side"] ** 3, SCALES, WIDTH) or not _finite_fields(x):
             raise ValueError(f"Broken field payload in {path}")
         if not all(
             np.isfinite(meta[k]) and meta[k] > 0
             for k in ("pitch_r0", "target_pitch", "r0_A", "n_atoms")
         ):
             raise ValueError("Invalid geometry")
-        return x[idx], meta, ticks
+        packet = _windows(x, idx), meta, ticks
+        if with_velocity:
+            return (*packet, _velocity(a, path, meta))
+        return packet
 
 
 def load_velocity(path, meta):
     """Use the field packet's validated index and clock, never a second file/clock."""
     with np.load(path, allow_pickle=False) as a:
-        if ("velocity_format" not in a or str(a["velocity_format"]) != velocity.FORMAT
-                or any(a[k].item() != meta[k] for k in ("seed", "side", "split", "md_step_ps"))):
-            raise ValueError(f"Missing or mismatched velocity payload in {path}")
-        check_clock(a["md_steps"], meta["md_step_ps"])
-        idx = a["indices"]
-        v = a["velocity"]
-        if (v.shape != (len(a["frame_ids"]), meta["side"]**3, SCALES, velocity.WIDTH)
-                or not np.isfinite(v).all() or not np.array_equal(a["frame_ids"][idx], a["rows"][:, 1:])):
-            raise ValueError(f"Invalid instantaneous velocity mapping in {path}")
-        return v[idx]
+        return _velocity(a, path, meta)
+
+
+def _velocity(a, path, meta):
+    if ("velocity_format" not in a or str(a["velocity_format"]) != velocity.FORMAT
+            or any(a[k].item() != meta[k] for k in ("seed", "side", "split", "md_step_ps"))):
+        raise ValueError(f"Missing or mismatched velocity payload in {path}")
+    check_clock(a["md_steps"], meta["md_step_ps"])
+    idx = a["indices"]
+    v = a["velocity"]
+    if (v.shape != (len(a["frame_ids"]), meta["side"]**3, SCALES, velocity.WIDTH)
+            or not _finite_fields(v) or not np.array_equal(a["frame_ids"][idx], a["rows"][:, 1:])):
+        raise ValueError(f"Invalid instantaneous velocity mapping in {path}")
+    return _windows(v, idx)

@@ -8,7 +8,7 @@ $pc = '/home/tehbek/code/PointCloudMaterials/tri_ib_world_model'
 $h200 = '/data/materials_rev_20261209'
 $gateway = '/home/ids/vmorozov/ml_world_models_20261207'
 $main = @('README.md', 'MACHINES.md', 'IDEAS.md', '.gitignore',
-    'fibwm/*.py', 'ttt/*.py', 'ttt/*.md', 'tests/*.py',
+    'fibwm/*.py', 'tests/*.py',
     'research/*.md', 'research/hypotheses/*.md',
     'tools/*.ps1', 'tools/*/*.py', 'tools/*/*.sbatch', 'tools/*/*.sh')
 

@@ -1,18 +1,11 @@
 """Passive local mass, five-frame survival and periodic connectivity readout."""
-import json
-from pathlib import Path
 import numpy as np
 from numba import njit
 import torch
 from torch import nn
 from torch.nn import functional as F
-from fibwm import timing
-from fibwm.data import load
-from fibwm.geometry import geometry
 from tools.growth.readout import descriptors
-
-P=Path("liquid")
-from tools.liquid.edges import neighbors, stretches, OFFSETS, device_neighbors, roots
+from tools.liquid.edges import neighbors, OFFSETS, device_neighbors, roots
 
 
 def _side(n):
@@ -147,63 +140,3 @@ def components_gpu(local_tensor, side=None):
         total.add_(column)
     stats = torch.cat([_component_stats(part, nbr) for part in x.split(max(1, 262144//n))])
     return torch.cat((total[:, None], stats), -1).reshape(*local_tensor.shape[:-2], 5)
-
-
-def fit(rows,device="cuda",updates=1600):
-    # Frozen before scoring. The development and original test melts stay out.
-    train=[r for r in rows if r["split"]=="train" and r["pool"] in ("legacy","within")]
-    assert len(set(r["parent"] for r in train))==len(train)==154
-    torch.manual_seed(42113)
-    model=Meter().to(device)
-    bank=[]
-    for r in train:
-        parent=r["parent"]
-        x,meta,ticks=load(P/"fields"/f"{parent}.npz",training=True)
-        assert meta["seed"]==parent
-        with np.load(P/"packets"/f"{parent}.npz") as a:
-            np.testing.assert_array_equal(a["timesteps"],ticks[0])
-            assert a["split"]=="train"
-            # One randomly placed 8-frame stretch in each eighth of the trajectory.
-            ix=stretches(parent)
-            signal=torch.tensor(x[0][ix],device=device,dtype=torch.float32)
-            labels=a["local"][ix[:,4:]]
-            with np.load(P/"edges"/f"{parent}.npz") as extra:
-                assert extra["parent"]==parent
-                np.testing.assert_array_equal(extra["frames"],ix[:,4:])
-                np.testing.assert_array_equal(extra["edges"]&7,labels[...,2])
-                labels[...,2]=extra["edges"]
-            target=torch.tensor(labels,device=device,dtype=torch.float32)
-        geo=geometry(8,signal.new_full((8,),meta["pitch_r0"]),3.6,2.8,.75)
-        with torch.no_grad():
-            bank.append(torch.cat((model.inputs(signal,geo),target),-1).flatten(0,1))
-    data=torch.cat(bank)
-    del bank
-    std,mean=torch.std_mean(data[...,:22],dim=(0,1))
-    model.center.copy_(mean)
-    model.scale.copy_(std.clamp_min(1e-4))
-    opt=torch.optim.AdamW(model.parameters(),lr=.002)
-    for k in range(updates):
-        batch=data[torch.randint(len(data),(24,),device=device)]
-        score=loss(model,batch[...,:-3],batch[...,-3:])
-        opt.zero_grad(set_to_none=True)
-        score.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(),2.,error_if_nonfinite=True)
-        opt.step()
-        if k%100==0:print("meter",k,score.item(),flush=True)
-    tmp=P/"connectivity.tmp"
-    torch.save(dict(model=model.state_dict(),parents=[r["parent"] for r in train],
-                    **timing(16,960),connectivity=26,context_fields=5,updates=updates),tmp)
-    tmp.replace(P/"connectivity.pt")
-
-
-def restore(device):
-    ck=torch.load(P/"connectivity.pt",map_location=device,weights_only=True)
-    assert ck["step_ps"]==.1 and ck["context_fields"]==5 and ck["connectivity"]==26
-    meter=Meter().to(device)
-    meter.load_state_dict(ck["model"])
-    return meter.eval().requires_grad_(False)
-
-
-if __name__=="__main__":
-    torch.cuda.set_per_process_memory_fraction(.25)
-    fit(json.loads((P/"cases.json").read_text()))

@@ -5,13 +5,11 @@ from typing import NamedTuple
 import math
 import torch
 from torch import nn
-from .codes import ANGULAR, DIMS
-from .encoders import HistoryEncoder, Decoder
+from .codes import DIMS
+from .recurrent import Prefix, Transition, Readout
 from .fields import SCALES, WIDTH
 from .geometry import Geometry, geometry
-from .operator import Operator
 from .budget import HARD
-from .motion import SCALARS, increment_variance, increment_scale
 from .velocity import MODES, VelocityLift
 
 
@@ -24,21 +22,9 @@ class Config:
     noise_r0: float = 2.8
     noise_mix: float = 0.75
     rate_ps: float = 1.0
-    memory_ps: float = 4.0
-    memory: bool = True
-    reference: str = "independent"
+    reference: str = "persistence"
     allocation: str = "none"
-    bits: float | None = 16.0
-    motion: str = "none"
-    thermal: float = 0.0
-    emphasis: str = "none"
-    spatial_decode: bool = False
-    adaptive_memory: bool = False
-    local_clock: bool = False
-    uniform_retention: bool = False
-    forcing_share: float = 0.0
-    forcing_ps: float = 0.0
-    unified: bool = False
+    bits: float | None = None
     cap_only: bool = False
     innovation: bool = False
     lagged_env: bool = False
@@ -55,33 +41,11 @@ class Config:
     velocity: str = "none"
 
     def __post_init__(self):
-        if self.velocity not in MODES or (self.velocity != "none" and not self.unified):
-            raise ValueError("Instantaneous velocities require a unified encoder and a known mode")
+        if self.velocity not in MODES:
+            raise ValueError("Unknown velocity mode")
         if self.conserve_mass and not self.physical:
             raise ValueError("Mass conservation requires a physical decoder")
-        if self.unified and (
-            self.motion != "none" or self.local_clock or self.adaptive_memory or self.forcing_share
-        ):
-            raise ValueError("The unified field has no motion code, local clock, trace or driver")
-        if self.micro_noise and not self.unified:
-            raise ValueError("Observation noise requires the unified readout")
-        if self.motion not in ("none", "control", "signed", "equivariant"):
-            raise ValueError("Invalid motion memory")
-        if self.motion != "none" and self.allocation in HARD:
-            raise ValueError("Motion code requires an unprojected transition")
-        if self.uniform_retention and not self.adaptive_memory:
-            raise ValueError("The uniform control requires the learned retention head")
-        if not (
-            0 <= self.forcing_share < 1 and math.isfinite(self.forcing_ps) and self.forcing_ps >= 0
-        ):
-            raise ValueError("Invalid driving variance or correlation time")
-        if self.forcing_share and self.allocation == "time":
-            raise ValueError("Temporal forcing and time-bank allocation use separate state types")
-        if self.forcing_ps and not self.forcing_share:
-            raise ValueError("Missing external forcing fraction")
-        if self.adaptive_memory and not self.memory:
-            raise ValueError("Adaptive orientation requires a memory code")
-        scales = (self.interaction_r0, self.noise_r0, self.rate_ps, self.memory_ps)
+        scales = (self.interaction_r0, self.noise_r0, self.rate_ps)
         dims = (self.scalars, self.environment, self.width)
         if not all(isinstance(d, int) and d > 0 for d in dims) or not 0 <= self.noise_mix < 1:
             raise ValueError("Invalid dimensions or noise mix")
@@ -90,35 +54,13 @@ class Config:
         if self.reference not in ("independent", "persistence"):
             raise ValueError("Unknown reference process")
         if (
-            self.allocation not in ("none", "dual", *HARD)
+            self.allocation not in ("none", *HARD)
             or (self.bits is None and self.allocation != "none")
             or (self.bits is not None and (not math.isfinite(self.bits) or self.bits <= 0))
         ):
             raise ValueError("Invalid allocation or rate")
         if self.allocation != "none" and self.reference != "persistence":
             raise ValueError("Rate comparisons require the common persistence prior")
-        if self.emphasis not in ("fast", "memory", "none") or (
-            self.emphasis != "none" and (not self.memory or self.allocation != "flat")
-        ):
-            raise ValueError("Invalid fixed block emphasis")
-        if not 0 <= self.thermal < 1 or (self.thermal and self.allocation not in HARD):
-            raise ValueError("Invalid thermal fraction")
-
-    @property
-    def motion_size(self):
-        return (
-            0
-            if self.motion == "none"
-            else SCALARS + (ANGULAR if self.motion == "equivariant" else 0)
-        )
-
-    @property
-    def layout(self):
-        return self.core_layout + ((self.motion_size,) if self.motion_size else ())
-
-    @property
-    def core_layout(self):
-        return (self.scalars, ANGULAR) + ((ANGULAR,) if self.memory or self.unified else ())
 
 
 class State(NamedTuple):
@@ -134,42 +76,25 @@ class TimeState(NamedTuple):
     bank: torch.Tensor
 
 
-class DrivenState(NamedTuple):
-    z: torch.Tensor
-    env: torch.Tensor
-    geometry: Geometry
-    driver: torch.Tensor
-
-
 class WorldModel(nn.Module):
     def __init__(self, cfg=Config()):
         super().__init__()
         self.cfg = cfg
-        if cfg.unified:
-            from .recurrent import Prefix, Transition, Readout
-
-            self.encoder = Prefix(cfg)
-            self.operator = Transition(cfg)
-            self.decoder = Readout(cfg)
-        else:
-            self.encoder = HistoryEncoder(cfg)
-            self.operator = Operator(cfg)
-            self.decoder = Decoder(cfg)
+        self.encoder = Prefix(cfg)
+        self.operator = Transition(cfg)
+        self.decoder = Readout(cfg)
         self.register_buffer("center", torch.zeros(SCALES, WIDTH))
         self.register_buffer("scale", torch.ones(SCALES, WIDTH))
         self.velocity_lift = VelocityLift(cfg.velocity) if cfg.velocity != "none" else None
 
     @torch.no_grad()
-    def calibrate(self, sources, *, increments=False):
+    def calibrate(self, sources):
         """One fixed normalization per training set. Equal weight per source.
         Group RMS, never separate statistics for different m of an irrep.
         """
         means = []
         seconds = []
-        changes = []
         for x in sources:
-            if increments or self.cfg.motion_size:
-                changes.append(increment_variance(x))
             y = x.reshape(-1, SCALES, WIDTH).float()
             means.append(y.mean(0))
             seconds.append(y.square().mean(0))
@@ -183,11 +108,6 @@ class WorldModel(nn.Module):
                 power[:, start : start + n].mean(1, keepdim=True).clamp_min(1e-8).sqrt()
             )
             start += n
-
-        if changes:
-            self.encoder.delta_scale.copy_(
-                increment_scale(torch.stack(changes).mean(0)) / self.scale
-            )
 
     def normalize(self, x):
         return (x.float() - self.center) / self.scale
@@ -209,51 +129,32 @@ class WorldModel(nn.Module):
         elif velocity is not None:
             raise ValueError("Unexpected velocities in a baseline model")
         z, c, r, b = self.encoder(observed, sample)
-        if cfg.forcing_share:
-            # Stationary, public random field. Never updated from the encoded input.
-            field = torch.randn_like(z) if sample else torch.zeros_like(z)
-            return DrivenState(z, c, geo, field), r, b
         if cfg.allocation == "time":
             return TimeState(z, c, geo, z.new_zeros(len(z), 1)), r, b
         return State(z, c, geo), r, b
 
-    def step(self, state, *, sample=True, driving=None):
-        if self.cfg.forcing_share:
-            z, r = self.operator(
-                state.z,
-                state.env,
-                state.geometry,
-                sample=sample,
-                driving=driving,
-                driver=state.driver,
-            )
-            field = self.operator.advance_driver(state.driver, sample)
-            return state._replace(z=z, driver=field), r
-        if self.cfg.allocation == "time":
-            z, r, bank = self.operator(
-                state.z, state.env, state.geometry, sample=sample, driving=driving, bank=state.bank
-            )
-            return state._replace(z=z, bank=bank), r
-        z, r = self.operator(*state, sample=sample, driving=driving)
-        return State(z, state.env, state.geometry), r
+    def step(self, state, *, sample=True):
+        if isinstance(state, TimeState):
+            z, rate, bank = self.operator(state.z, state.env, state.geometry, sample, bank=state.bank)
+            return state._replace(z=z, bank=bank), rate
+        z, rate = self.operator(*state, sample=sample)
+        return state._replace(z=z), rate
 
-    def rollout(self, state, steps, *, sample=True, driving=None):
-        if driving is not None and driving.shape[:2] != (len(state.z), steps):
-            raise ValueError("Driving must cover each sample and forecast step")
-        for i in range(steps):
-            drive = None if driving is None else driving[:, i]
-            state, rate = self.step(state, sample=sample, driving=drive)
+    def rollout(self, state, steps, *, sample=True):
+        for _ in range(steps):
+            state, rate = self.step(state, sample=sample)
             yield state, rate
 
-    def decode_latent(self, z, geometry, *, noise=True):
-        x = self.decoder(z, geometry)
+    def decode_latent(self, z, geometry, *, noise=True, observation_noise=None):
+        x = self.decoder(z, geometry).float()
         if self.cfg.micro_noise and noise:
-            x = self.decoder.observe(x, z)
+            x = self.decoder.observe(x, z, observation_noise)
         if self.cfg.physical:
             from .liquid import physical_moments
             geo = geometry if self.cfg.conserve_mass else None
             x = self.normalize(physical_moments(x * self.scale + self.center, geo))
         return x
 
-    def decode(self, state):
-        return self.decode_latent(state.z, state.geometry) * self.scale + self.center
+    def decode(self, state, *, observation_noise=None):
+        x = self.decode_latent(state.z, state.geometry, observation_noise=observation_noise)
+        return x * self.scale + self.center

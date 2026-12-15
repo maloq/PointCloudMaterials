@@ -16,9 +16,8 @@ from fibwm.liquid import history_features, LAGS
 from fibwm.model import Config, TimeState, WorldModel
 from fibwm.recurrent import BLOCKS
 from fibwm.train import energy, objective, restore
-from tools.audit import events
 from tools.liquid import local_70_30 as local, local_audit
-from tools.liquid.pilot import config
+from tools.liquid.local_70_30 import config
 from test_gpu_pipeline import write_raw
 
 
@@ -61,9 +60,9 @@ def full():
 def test_metadata_and_checkpoints(tmp_path, arm):
     cfg = config(**local.ARMS[arm])
     assert cfg.trajectory_loss == (arm != "base96")
-    assert cfg.multi_rate == (arm not in ("base96", "v4_traj96"))
+    assert cfg.multi_rate == (arm != "base96")
     assert cfg.conserve_mass and cfg.physical
-    assert cfg.bits == local.ARMS[arm].get("bits", 64.)
+    assert cfg.bits is None and cfg.allocation == "none"
     model = WorldModel(cfg)
     path = tmp_path / "weights.pt"
     torch.save(dict(format=data.FORMAT, config=vars(cfg), model=model.state_dict(),
@@ -75,7 +74,7 @@ def test_metadata_and_checkpoints(tmp_path, arm):
 
 def test_config_validation():
     assert config(allocation="none").bits is None
-    assert config().bits == 64.
+    assert config(allocation="channel").bits == 64.
     for invalid in (dict(conserve_mass=True), dict(width=0), dict(scalars=0),
                     dict(rate_ps=float("inf")), dict(noise_mix=1), dict(bits=-1),
                     dict(allocation="space", reference="independent")):
@@ -99,11 +98,10 @@ def test_history_features(length):
     torch.testing.assert_close(cage, history_features(x[:, -16:], cage=True))
 
 
-@pytest.mark.parametrize("allocation", ["none", "dual", "flat", "channel", "space", "time"])
+@pytest.mark.parametrize("allocation", ["none", "channel", "space", "time"])
 @pytest.mark.parametrize("multi_rate,scalars", [(False, 5), (True, 12)])
 def test_latent_width_and_allocations(allocation, multi_rate, scalars):
     cfg = config(allocation=allocation, multi_rate=multi_rate, scalars=scalars,
-                 thermal=.25 if allocation == "time" else 0.,
                  reference="independent" if allocation == "none" else "persistence",
                  trajectory_loss=True, lagged_env=True, cage_env=True, micro_noise=True,
                  innovation=allocation in ("time", "none"), products=True, directed=True)
@@ -149,10 +147,8 @@ def test_coherence_zero_disables_default():
     assert loss(0.) < loss(None)
 
 
-@pytest.mark.parametrize("unified", [True, False])
-def test_time_bank_checkpoint_gradients(unified):
-    cfg = (config(**local.ARMS["v4_time96"]) if unified else
-           Config(allocation="time", reference="persistence", width=16))
+def test_time_bank_checkpoint_gradients():
+    cfg = config(**dict(local.MULTI_RATE, allocation="time", cap_only=True, bits=64.))
     m = WorldModel(cfg)
     x = torch.randn(2, 8, 125, 2, 44)
 
@@ -188,7 +184,8 @@ def test_material_and_sliced_hold(tmp_path):
 @torch.no_grad()
 def test_rotation_price_and_grants(conditional, innovation):
     _, rotation = rotations()
-    cfg = config(**dict(local.ARMS["v4_space16"], innovation=innovation,
+    cfg = config(**dict(local.MULTI_RATE, allocation="space", bits=16., cap_only=True,
+                        innovation=innovation,
                         conditional_prior=conditional))
     op = WorldModel(cfg).operator
     pitch = torch.tensor([1.51, 1.65])
@@ -229,7 +226,7 @@ def test_rotation_price_and_grants(conditional, innovation):
         alloc = op.allocation
         center = op.reference(z, env, geo)[0]
         if not innovation:
-            mu, log, _ = alloc.coordinates(mu, log, geo, center, ls)
+            mu, log = alloc.coordinates(mu, log, geo, center, ls)
         _, ratio = alloc.limit(mu, log, grants)
         mean = geo.whiten(y - op.keep*z) / op.log_reference_std.exp()
         log_var = 2 * (ls + ratio @ alloc.blocks.T - op.log_reference_std)
@@ -287,7 +284,7 @@ def test_weighted_gradients_and_causal_prefix():
 
 
 def test_chunked_gradients_and_weighted_objective():
-    m = WorldModel(config(**local.ARMS["v4_space16"]))
+    m = WorldModel(config(**dict(local.MULTI_RATE, allocation="space", bits=16., cap_only=True)))
     x = torch.randn(2, 32, 125, 2, 44)
     pitch, weights = torch.tensor([1.52, 1.61]), torch.tensor([.1, 1.9])
 
@@ -350,6 +347,11 @@ def test_sampling_without_labels_and_curriculum():
             assert [s[0] for s in stages] == sorted({s[0] for s in stages})
 
 
+def _top_fraction(scores, site):
+    ranks = rankdata(-scores.numpy())
+    return float(ranks[site] <= round(.1 * len(scores)))
+
+
 def test_audit_definitions():
     q = torch.randn(2, 45, 512, 13)
     y = q[0, 1:].numpy()
@@ -368,9 +370,8 @@ def test_audit_definitions():
     alive[4, 11] = 40
     hits = {"MD": local._onsets(truth, 2048), "graph": local._onsets(graph[..., :3], 2048)}
     geo = local_audit._geography(q, graph, hits, alive)
-    ref = events.spatial(graph.numpy(), 11, 5, q[0, 0].numpy(), np.ones(512))
-    assert geo["graph_core30_top10"] == ref["location10"] == 1
-    assert geo["initial_Q6_top10"] == ref["q610"]
+    assert geo["graph_core30_top10"] == 1
+    assert geo["initial_Q6_top10"] == _top_fraction(q[0, 0].norm(dim=-1), 11)
     info = local_audit._bitrate(q, torch.ones(2, 44, 512))
     assert all(v.item() == pytest.approx(1.) for v in info.values())
 
@@ -401,13 +402,18 @@ def test_local_curriculum_and_audit(tmp_path):
     assert len(report["spatial_bitrate"]) == 4 and len(report["spatial_geography"]) == 5
     # Simulate interruption between the last stage and reader publication.
     (out/"done.json").rename(out/"previous.json")
+    resume = torch.load(out/"resume.pt", weights_only=True)
+    old = resume["meta"]["config"]
+    old.update(unified=True, memory=False, memory_ps=4., motion="none", forcing_share=0.)
+    old.pop("velocity")
+    torch.save(resume, out/"resume.pt")
     local.main(["run", "--raw", str(raw), *args])
     _, again = restore(out/"v4_full96.pt")
     torch.testing.assert_close(ck["graph"], again["graph"])
     assert len((out/"metrics.jsonl").read_text().splitlines()) == 2
 
 
-def test_local_time_and_uncapped(tmp_path):
+def test_local_uncapped(tmp_path):
     raw, extra, out = tmp_path / "raw", tmp_path / "extra", tmp_path / "out"
     raw.mkdir()
     extra.mkdir()
@@ -417,7 +423,7 @@ def test_local_time_and_uncapped(tmp_path):
     rows = local.prepare(raw, out, forecast=3, device="cpu", extra_train=[extra])
     assert sum(r["split"] == "train" for r in rows) == 2 and sum(r["split"] == "test" for r in rows) == 1
     assert any(r.get("extra_train") and r["parent"] == 99 and r["split"] == "train" for r in rows)
-    for arm in ("base96", "v4_time96", "v4_nocap96"):
+    for arm in ("base96", "v4_full96", "v4_nocap96"):
         local.main(["train", "--out", str(out), "--arm", arm, "--device", "cpu",
                     "--lr", ".0007", "--correlation-weight", "0", "--updates", "1",
                     "--reader-updates", "1"])
