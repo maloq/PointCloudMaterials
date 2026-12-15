@@ -177,6 +177,7 @@ def objective(
     coherence_weight: float | None = None,
     trajectory_weight: float | None = None,
     atoms=None,
+    history_velocity=None,
 ):
     """No teacher forcing. Every future observation is scored after simulation."""
     steps = x.shape[1] - h
@@ -194,6 +195,10 @@ def objective(
     if torch.is_tensor(atoms):
         atoms = atoms.repeat(2)
     kwargs = {} if atoms is None else {"atoms": atoms}
+    if history_velocity is not None:
+        if history_velocity.shape[:2] != (len(x), h):
+            raise ValueError("Velocity input must cover exactly the observed prefix")
+        kwargs["velocity"] = history_velocity.repeat(2, 1, 1, 1, 1)
     start, r0, env = model.initialize(history, pitch.repeat(2), **kwargs)
     driving = None
     slow_error = price_state = price_env = x.new_zeros(())

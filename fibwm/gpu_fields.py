@@ -9,6 +9,7 @@ from functools import lru_cache
 import torch
 
 from .fields import PITCH, SH_NORMS, SIGMA
+from . import velocity
 
 
 def _double(x, device=None):
@@ -178,12 +179,15 @@ def _aggregate(x, b, obs, g, r0, sigma):
     den = sums[:, 1:2]
     avg = sums[:, 2:] / torch.where(den > 0, den, 1.)
     rho = sums[:, 0].view(frames, -1) * ((g*r0)**3 / b.prod(1))[:, None]
-    coord, msd, second, other = avg.split((1, 1, 1, 40), -1)
-    return torch.cat((coord-3, rho.reshape(-1, 1), msd.log1p(),
-                      (second-coord.square()).clamp_min_(0), 3*other), -1)
+    coord, msd, second, other = avg[:, :43].split((1, 1, 1, 40), -1)
+    obs = torch.cat((coord-3, rho.reshape(-1, 1), msd.log1p(),
+                     (second-coord.square()).clamp_min_(0), 3*other), -1)
+    if avg.size(-1) > 43:
+        obs = torch.cat((obs, velocity.moments(avg[:, 43:])), -1)
+    return obs
 
 
-def _project(x, prev, b, r0, g):
+def _project(x, prev, b, r0, g, velocities=None):
     if g < 3 or not math.isfinite(r0) or r0 <= 0:
         raise ValueError("Invalid grid or bond scale")
     x = x % b[:, None]
@@ -193,8 +197,10 @@ def _project(x, prev, b, r0, g):
     coord = degree * float(SH_NORMS[0, 0])
     obs = torch.cat((coord, dx.square().sum(1, keepdim=True), coord.square(), q,
                      -dx[:, 1:2], dx[:, 2:], -dx[:, :1]), 1)
+    if velocities is not None:
+        obs = torch.cat((obs, velocity.products(velocities).flatten(0, 1)), 1)
     values = [_aggregate(x, b, obs, g, r0, s) for s in (None, SIGMA*r0)]
-    return torch.stack(values, 1).view(len(x), g**3, 2, 44).float()
+    return torch.stack(values, 1).view(len(x), g**3, 2, -1).float()
 
 
 def project(pos, prev, box, r0, g, *, device=None):
@@ -205,11 +211,12 @@ def project(pos, prev, box, r0, g, *, device=None):
 
 
 def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
-                       batch_frames=64, device="cuda", frames=None):
+                       batch_frames=64, device="cuda", frames=None, velocities=None):
     """Return [T-1,side**3,2,44] on device. Default reference is frame zero.
 
     Optionally select raw frame IDs, each paired with its actual predecessor.
     data.prepare supplies the last observed history frame's scale and grid.
+    With velocities, append nine aligned input-only features after the usual 44.
     """
     x = _double(positions, device)
     b = boxes_for(boxes, x)
@@ -224,8 +231,14 @@ def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
     if not len(ids) or ids.min() < 1 or ids.max() >= len(x):
         raise ValueError("Invalid raw frame selection")
     size = min(batch_frames, max(1, 8192 // x.size(1)))
-    out = x.new_empty((len(ids), side**3, 2, 44), dtype=torch.float32)
+    if velocities is not None:
+        velocities = _double(velocities, device)
+        if velocities.shape != x.shape:
+            raise ValueError("Velocities must match raw positions")
+    width = 44 + (velocity.WIDTH if velocities is not None else 0)
+    out = x.new_empty((len(ids), side**3, 2, width), dtype=torch.float32)
     for k, idx in enumerate(ids.split(size)):
         prev = x[idx-1] / b[idx-1, None] * b[idx, None]
-        out[k*size:k*size+len(idx)] = _project(x[idx], prev, b[idx], r0, side)
+        v = None if velocities is None else velocities[idx]
+        out[k*size:k*size+len(idx)] = _project(x[idx], prev, b[idx], r0, side, v)
     return out

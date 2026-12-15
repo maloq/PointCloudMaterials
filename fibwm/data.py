@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import STEP_PS, timing
+from . import velocity
 from .fields import PITCH, SCALES, WIDTH, estimate_r0, grid, project
 
 FORMAT = "fibwm.spheres.1"
@@ -103,7 +104,7 @@ def read_segments(source, start, count):
 
 
 def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PITCH,
-            device=None, batch_frames=64):
+            device=None, batch_frames=64, velocities=None):
     """Store each selected field once and index causal windows into that sequence."""
     clock = timing(history, forecast)
     q, boxes, ticks = md["positions"], md["box"], md["timesteps"]
@@ -141,6 +142,12 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
     rows = np.linspace(start, last, windows, dtype=int)[:, None] + np.arange(width + 1)
     frames, indices = np.unique(rows[:, 1:].ravel(), return_inverse=True)
     fields = np.empty((len(frames), side**3, SCALES, WIDTH), np.float16)
+    extra = {}
+    if velocities is not None:
+        if device is None or velocities.shape != q.shape or not np.isfinite(velocities).all():
+            raise ValueError("Expected finite aligned velocities and a tensor projection device")
+        extra["velocity_format"] = velocity.FORMAT
+        extra["velocity"] = np.empty((*fields.shape[:-1], velocity.WIDTH), np.float16)
     if device is None:
         for i, k in enumerate(frames):
             prev = q[k - 1].astype(float) / boxes[k - 1] * boxes[k]
@@ -152,9 +159,13 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
             selected = np.union1d(ids-1, ids)
             values = gpu_fields.project_trajectory(
                 q[selected], boxes[selected], r0=r0, side=side, device=device,
-                frames=np.searchsorted(selected, ids), batch_frames=batch_frames)
-            fields[i:i+len(ids)] = values.half().cpu().numpy()
-    if not np.isfinite(fields).all():
+                frames=np.searchsorted(selected, ids), batch_frames=batch_frames,
+                velocities=None if velocities is None else velocities[selected])
+            values = values.half().cpu().numpy()
+            fields[i:i+len(ids)] = values[..., :WIDTH]
+            if velocities is not None:
+                extra["velocity"][i:i+len(ids)] = values[..., WIDTH:]
+    if not np.isfinite(fields).all() or (extra and not np.isfinite(extra["velocity"]).all()):
         raise FloatingPointError(md["source"])
     dest = Path(output)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -176,6 +187,7 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
             r0_A=r0,
             pitch_r0=spacing,
             target_pitch=pitch,
+            **extra,
             **clock,
         )
 
@@ -239,3 +251,18 @@ def load(path, *, training=False):
         ):
             raise ValueError("Invalid geometry")
         return x[idx], meta, ticks
+
+
+def load_velocity(path, meta):
+    """Use the field packet's validated index and clock, never a second file/clock."""
+    with np.load(path, allow_pickle=False) as a:
+        if ("velocity_format" not in a or str(a["velocity_format"]) != velocity.FORMAT
+                or any(a[k].item() != meta[k] for k in ("seed", "side", "split", "md_step_ps"))):
+            raise ValueError(f"Missing or mismatched velocity payload in {path}")
+        check_clock(a["md_steps"], meta["md_step_ps"])
+        idx = a["indices"]
+        v = a["velocity"]
+        if (v.shape != (len(a["frame_ids"]), meta["side"]**3, SCALES, velocity.WIDTH)
+                or not np.isfinite(v).all() or not np.array_equal(a["frame_ids"][idx], a["rows"][:, 1:])):
+            raise ValueError(f"Invalid instantaneous velocity mapping in {path}")
+        return v[idx]

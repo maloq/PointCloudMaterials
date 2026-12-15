@@ -233,3 +233,12 @@ def test_local_run(tmp_path, device):
     for record in (out/"metrics.jsonl").read_text().splitlines():
         val = json.loads(record)["op_bpc_step"]
         assert np.isfinite(val) and val > 0
+
+    # Verify dual Steinhardt + PTM evaluation on the exact same checkpoint & rollouts
+    import shutil
+    shutil.copytree(out / "labels", out / "labels_ptm")
+    local.evaluate(out, arm="v4_full96", draws=1, device=device, labels="both", reader_updates=2)
+    assert (out / "v4_full96_ptm_readers.pt").is_file()
+    ptm_scores = pd.read_csv(out / "ptm" / "scores.csv")
+    assert len(ptm_scores) and (ptm_scores.label_source == "ptm").all()
+    assert (out / "ptm" / "eval" / "audit_summary.json").is_file()

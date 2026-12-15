@@ -261,13 +261,26 @@ def _manifest(out):
     return rows, n
 
 
-def _panel(out, row):
+def _ptm_dir(out):
+    direct = out / "labels_ptm"
+    if direct.is_dir():
+        return direct
+    labels = out / "labels"
+    if labels.exists():
+        sibling = labels.resolve().parent / "labels_ptm"
+        if sibling.is_dir():
+            return sibling
+    return None
+
+
+def _panel(out, row, label_dir="labels"):
     name = f"{row['parent']}.npz"
     x, meta, steps = data.load(out/"fields"/name, training=row["split"] == "train")
     if (meta["seed"] != row["parent"] or meta["split"] != row["split"]
             or meta["n_atoms"] != row["n_atoms"] or meta["side"] != row["side"]):
         raise ValueError("Mismatched field parent")
-    with np.load(out/"labels"/name) as a:
+    base = Path(label_dir) if Path(label_dir).is_absolute() else out / label_dir
+    with np.load(base/name) as a:
         if (any(a[k] != v for k, v in row.items()) or tuple(a["columns"]) != COLUMNS
                 or not np.array_equal(steps[0, 1:], a["ticks"])):
             raise ValueError("Mismatched field and label packet")
@@ -280,13 +293,13 @@ def _stage(x, device):
     return x.to(device, dtype=torch.float32)
 
 
-def _fit_readers(out, rows, updates, device, rng):
+def _fit_readers(out, rows, updates, device, rng, label_dir="labels"):
     graph = meter.Meter().to(device)
     global_head = readout.GrowthMeter().to(device)
     bank = []
     with torch.no_grad():
         for row in rows:
-            x, meta, targets, local = _panel(out, row)
+            x, meta, targets, local = _panel(out, row, label_dir=label_dir)
             # Sample complete five-frame histories, with equal weight per parent.
             idx = rng.integers(4, x.shape[1], size=8)
             signals = _stage(torch.from_numpy(x[0, idx[:, None]+np.arange(-4, 1)]), device)
@@ -550,83 +563,26 @@ def _onsets(curves, atoms):
     return events
 
 
-@torch.inference_mode()
-def evaluate(out, *, arm="v4_full96", draws=4, device="cuda"):
-    out = Path(out)
-    rows, steps = _manifest(out)
-    model, ck = restore(out/f"{arm}.pt", device)
-    train_rows = [r for r in rows if r["split"] == "train"]
-    if (ck["train_rows"] != train_rows or ck["forecast_steps"] != steps or draws < 1
-            or {s["seed"] for s in ck["sources"]} != {r["parent"] for r in train_rows}):
-        raise ValueError("Incompatible checkpoint or draw count")
-    graph = meter.Meter().to(device).eval()
-    structural = readout.GrowthMeter().to(device).eval()
-    graph.load_state_dict(ck["graph"])
-    structural.load_state_dict(ck["structural"])
-    torch.manual_seed(ck["seed"])
-    records, audit = [], []
-    summary = dict(arm=arm, seed=ck["seed"], draws=draws, split="test", **timing(HISTORY, steps))
-    for row in rows:
-        if row["split"] != "test":
-            continue
-        x, meta, targets, local = _panel(out, row)
-        atoms = meta["n_atoms"]
-        hist = _stage(torch.from_numpy(x[:, :HISTORY]), device).expand(draws, -1, -1, -1, -1)
-        pitch = hist.new_full((draws,), meta["pitch_r0"])
-        state, _, _ = model.initialize(hist, pitch, atoms=atoms)
-        past = hist[:, -4:]
-        rates, counts, links, compact = [], [], [], []
-        for start in range(0, steps, 16):
-            latent = []
-            for state, cost in model.rollout(state, min(16, steps-start)):
-                latent.append(state.z)
-                rates.append(cost.total)
-            # Decoder randomness is independent of the transition RNG stream.
-            with torch.random.fork_rng(devices=[hist.device] if hist.is_cuda else []):
-                torch.manual_seed(ck["seed"]+100000+start+row["parent"])
-                obs = model.decode(state._replace(z=torch.stack(latent, 1)))
-            compact.append(obs[..., 0, 28:41].contiguous())
-            signal = torch.cat((past, obs), 1)
-            past = signal[:, -4:]
-            features = graph.inputs(signal, state.geometry)
-            counts.append(structural(features[..., :22]) * (atoms/readout.N))
-            links.append(graph.observe_features(features)[1].half())
-        bits = torch.stack(rates, 1)
-        rate = _peak_rate(model.cfg, bits)
-        pred = torch.cat(counts, 1)
-        connected = meter.components_gpu(torch.cat(links, 1), row["side"])
-        if (not np.isfinite(rate) or _exceeds_budget(model.cfg, rate) or not torch.isfinite(pred).all()
-                or not torch.isfinite(connected).all()):
-            raise FloatingPointError("Invalid simulation or rate")
-        truth = hist.new_tensor(targets[HISTORY:, [0, 4, 6]])
-        if truth.size(0) != steps:
-            raise ValueError("Incorrect test horizon")
-        ref = _onsets(truth, atoms)
-        all_hits = {"MD": ref}
-        for reader, values in (("structural", pred[..., [0, 4, 6]]), ("graph", connected[..., :3])):
-            hits = _onsets(values, atoms)
-            all_hits[reader] = hits
-            # Retain framewise errors even on smoke horizons shorter than confirmation.
-            error = (values.mean(0)-truth).abs().mean(0).cpu().tolist()
-            for event, times in hits.items():
-                actual = int(ref[event])
-                probs = times.cpu().numpy()
-                probability = float((probs > 0).mean())
-                censor = max(1, steps-4)
-                records.append(dict(**summary, parent=row["parent"], material=row["material"],
-                    temperature=row["T"], n_atoms=atoms, side=row["side"], meter=reader,
-                    event=event, truth=int(actual > 0), pred=probability, max_bits=rate,
-                    truth_ps=STEP_PS*(actual if actual > 0 else censor),
-                    estimate_ps=STEP_PS*np.where(probs > 0, probs, censor).mean(),
-                    first=(probs == 1).mean(), fp=probability*(actual < 0),
-                    miss=(1-probability)*(actual > 0), total_mae=error[0],
-                    largest_mae=error[1], core5_mae=error[2]))
-        md = _stage(torch.from_numpy(x[0, HISTORY-1:, :, 0, 28:41]), device)
-        alive = torch.as_tensor(local[HISTORY:, :, 1], device=device)
-        audit.extend(local_audit.measure(row, md, torch.cat(compact, 1), connected,
-                                         all_hits, alive, bits))
+def _load_or_fit_ptm_readers(out, arm, ck, train_rows, reader_updates, device, ptm_dir):
+    path = out / f"{arm}_ptm_readers.pt"
+    if path.is_file():
+        saved = torch.load(path, map_location=device, weights_only=True)
+        if saved.get("train_rows") == train_rows and saved.get("seed") == ck["seed"]:
+            return saved["graph"], saved["structural"]
+    updates = reader_updates or ck.get("reader_updates", 200)
+    torch.manual_seed(ck["seed"] + 1)
+    graph, structural = _fit_readers(
+        out, train_rows, updates, device, np.random.default_rng(ck["seed"] + 1), label_dir=ptm_dir
+    )
+    _save(path, dict(seed=ck["seed"], train_rows=train_rows, reader_updates=updates,
+                     graph=graph, structural=structural))
+    return graph, structural
+
+
+def _write_eval_outputs(dest, records, audit, summary):
+    dest.mkdir(parents=True, exist_ok=True)
     parents = pd.DataFrame(records)
-    parents.to_csv(out/"parents.csv", index=False)
+    parents.to_csv(dest / "parents.csv", index=False)
     points, scores = [], []
     for (n, side), frame in parents.groupby(["n_atoms", "side"]):
         p, s = temperature_table(frame)
@@ -634,24 +590,140 @@ def evaluate(out, *, arm="v4_full96", draws=4, device="cuda"):
             ["total_mae", "largest_mae", "core5_mae"]].mean()
         points.append(p.assign(n_atoms=n, side=side, **summary))
         scores.append(s.merge(stats).assign(n_atoms=n, side=side, **summary))
-    pd.concat(points).to_csv(out/"points.csv", index=False)
-    pd.concat(scores).to_csv(out/"scores.csv", index=False)
-    local_audit.write(out/"eval", audit, summary)
+    pd.concat(points).to_csv(dest / "points.csv", index=False)
+    pd.concat(scores).to_csv(dest / "scores.csv", index=False)
+    local_audit.write(dest / "eval", audit, summary)
+
+
+def evaluate(out, *, arm="v4_full96", draws=4, device="cuda", labels="auto", reader_updates=None):
+    out = Path(out)
+    if labels not in ("auto", "steinhardt", "ptm", "both"):
+        raise ValueError(f"Unsupported labels mode: {labels}")
+    rows, steps = _manifest(out)
+    model, ck = restore(out/f"{arm}.pt", device)
+    train_rows = [r for r in rows if r["split"] == "train"]
+    if (ck["train_rows"] != train_rows or ck["forecast_steps"] != steps or draws < 1
+            or {s["seed"] for s in ck["sources"]} != {r["parent"] for r in train_rows}):
+        raise ValueError("Incompatible checkpoint or draw count")
+
+    ptm_dir = _ptm_dir(out)
+    if labels == "auto":
+        modes = ("steinhardt", "ptm") if ptm_dir is not None else ("steinhardt",)
+    else:
+        modes = ("steinhardt", "ptm") if labels == "both" else (labels,)
+    readers = {}
+    for mode in modes:
+        g_mod = meter.Meter().to(device).eval()
+        s_mod = readout.GrowthMeter().to(device).eval()
+        if mode == "steinhardt":
+            g_sd, s_sd = ck["graph"], ck["structural"]
+            label_dir, dest = "labels", out
+        else:
+            if ptm_dir is None:
+                raise FileNotFoundError(f"Missing PTM labels directory for {out}")
+            g_sd, s_sd = _load_or_fit_ptm_readers(out, arm, ck, train_rows, reader_updates, device, ptm_dir)
+            label_dir, dest = ptm_dir, out / "ptm"
+        g_mod.load_state_dict(g_sd)
+        s_mod.load_state_dict(s_sd)
+        readers[mode] = (g_mod, s_mod, label_dir, dest, [], [])
+
+    primary_graph = next(iter(readers.values()))[0]
+    with torch.inference_mode():
+        torch.manual_seed(ck["seed"])
+        for row in rows:
+            if row["split"] != "test":
+                continue
+            panels = {mode: _panel(out, row, label_dir=info[2]) for mode, info in readers.items()}
+            x, meta, _, _ = next(iter(panels.values()))
+            atoms = meta["n_atoms"]
+            hist = _stage(torch.from_numpy(x[:, :HISTORY]), device).expand(draws, -1, -1, -1, -1)
+            pitch = hist.new_full((draws,), meta["pitch_r0"])
+            state, _, _ = model.initialize(hist, pitch, atoms=atoms)
+            past = hist[:, -4:]
+            rates, compact = [], []
+            per_mode = {mode: ([], []) for mode in modes}
+            for start in range(0, steps, 16):
+                latent = []
+                for state, cost in model.rollout(state, min(16, steps-start)):
+                    latent.append(state.z)
+                    rates.append(cost.total)
+                # Decoder randomness is independent of the transition RNG stream.
+                with torch.random.fork_rng(devices=[hist.device] if hist.is_cuda else []):
+                    torch.manual_seed(ck["seed"]+100000+start+row["parent"])
+                    obs = model.decode(state._replace(z=torch.stack(latent, 1)))
+                compact.append(obs[..., 0, 28:41].contiguous())
+                signal = torch.cat((past, obs), 1)
+                past = signal[:, -4:]
+                features = primary_graph.inputs(signal, state.geometry)
+                for mode in modes:
+                    g_mod, s_mod = readers[mode][0], readers[mode][1]
+                    per_mode[mode][0].append(s_mod(features[..., :22]) * (atoms/readout.N))
+                    per_mode[mode][1].append(g_mod.observe_features(features)[1].half())
+            bits = torch.stack(rates, 1)
+            rate = _peak_rate(model.cfg, bits)
+            compact_cat = torch.cat(compact, 1)
+            md = _stage(torch.from_numpy(x[0, HISTORY-1:, :, 0, 28:41]), device)
+            if not np.isfinite(rate) or _exceeds_budget(model.cfg, rate):
+                raise FloatingPointError("Invalid simulation or rate")
+            for mode in modes:
+                _, _, _, _, records, audit = readers[mode]
+                _, _, targets, local = panels[mode]
+                pred = torch.cat(per_mode[mode][0], 1)
+                connected = meter.components_gpu(torch.cat(per_mode[mode][1], 1), row["side"])
+                if not torch.isfinite(pred).all() or not torch.isfinite(connected).all():
+                    raise FloatingPointError("Invalid simulation readout")
+                truth = hist.new_tensor(targets[HISTORY:, [0, 4, 6]])
+                if truth.size(0) != steps:
+                    raise ValueError("Incorrect test horizon")
+                ref = _onsets(truth, atoms)
+                all_hits = {"MD": ref}
+                summary = dict(arm=arm, seed=ck["seed"], draws=draws, split="test",
+                               label_source=mode, **timing(HISTORY, steps))
+                for reader, values in (("structural", pred[..., [0, 4, 6]]), ("graph", connected[..., :3])):
+                    hits = _onsets(values, atoms)
+                    all_hits[reader] = hits
+                    # Retain framewise errors even on smoke horizons shorter than confirmation.
+                    error = (values.mean(0)-truth).abs().mean(0).cpu().tolist()
+                    for event, times in hits.items():
+                        actual = int(ref[event])
+                        probs = times.cpu().numpy()
+                        probability = float((probs > 0).mean())
+                        censor = max(1, steps-4)
+                        records.append(dict(**summary, parent=row["parent"], material=row["material"],
+                            temperature=row["T"], n_atoms=atoms, side=row["side"], meter=reader,
+                            event=event, truth=int(actual > 0), pred=probability, max_bits=rate,
+                            truth_ps=STEP_PS*(actual if actual > 0 else censor),
+                            estimate_ps=STEP_PS*np.where(probs > 0, probs, censor).mean(),
+                            first=(probs == 1).mean(), fp=probability*(actual < 0),
+                            miss=(1-probability)*(actual > 0), total_mae=error[0],
+                            largest_mae=error[1], core5_mae=error[2]))
+                alive = torch.as_tensor(local[HISTORY:, :, 1], device=device)
+                audit.extend(local_audit.measure(row, md, compact_cat, connected,
+                                                 all_hits, alive, bits))
+    for mode in modes:
+        _, _, _, dest, records, audit = readers[mode]
+        summary = dict(arm=arm, seed=ck["seed"], draws=draws, split="test",
+                       label_source=mode, **timing(HISTORY, steps))
+        _write_eval_outputs(dest, records, audit, summary)
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "train", "eval", "run"):
+    for name in ("prepare", "label-ptm", "train", "eval", "run"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--out", type=Path, required=True)
         cmd.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-        if name in ("prepare", "run"):
+        if name in ("prepare", "label-ptm", "run"):
             cmd.add_argument("--raw", type=Path, required=True)
+        if name in ("prepare", "run"):
             cmd.add_argument("--extra-train", type=Path, action="append", default=[])
             cmd.add_argument("--forecast", "--steps", type=int, default=16)
             cmd.add_argument("--batch-frames", type=int, default=64)
-        if name != "prepare":
+        if name in ("label-ptm", "prepare", "run"):
+            cmd.add_argument("--ptm-packets", type=Path)
+            cmd.add_argument("--ptm-workers", type=int, default=8)
+        if name not in ("prepare", "label-ptm"):
             cmd.add_argument("--arm", choices=ARMS, default="v4_full96")
         if name in ("train", "run"):
             cmd.add_argument("--updates", type=int, default=100)
@@ -664,7 +736,13 @@ def main(argv=None):
             cmd.add_argument("--lr", type=float)
         if name in ("eval", "run"):
             cmd.add_argument("--draws", type=int, default=4)
+            cmd.add_argument("--labels", choices=("auto", "steinhardt", "ptm", "both"), default="auto")
+            cmd.add_argument("--ptm-reader-updates", type=int)
     args = cli.parse_args(argv)
+    if args.command == "label-ptm":
+        from tools.liquid.ptm_labels import prepare_ptm_labels
+        prepare_ptm_labels(args.raw, args.out, packet_dir=args.ptm_packets, workers=args.ptm_workers)
+        return
     if args.command == "run" and args.curriculum and (args.out/"manifest.json").is_file():
         rows, steps = _manifest(args.out)
         if steps != args.forecast:
@@ -677,13 +755,17 @@ def main(argv=None):
     elif args.command in ("prepare", "run"):
         prepare(args.raw, args.out, forecast=args.forecast, device=args.device,
                 batch_frames=args.batch_frames, extra_train=args.extra_train)
+    if args.command == "run" and args.labels in ("ptm", "both"):
+        from tools.liquid.ptm_labels import prepare_ptm_labels
+        prepare_ptm_labels(args.raw, args.out, packet_dir=args.ptm_packets, workers=args.ptm_workers)
     if args.command in ("train", "run"):
         train(args.out, arm=args.arm, seed=args.seed, updates=args.updates, batch=args.batch,
               reader_updates=args.reader_updates, device=args.device,
               curriculum=args.curriculum, operator_beta=args.operator_beta,
               correlation_weight=args.correlation_weight, lr=args.lr)
     if args.command in ("eval", "run"):
-        evaluate(args.out, arm=args.arm, draws=args.draws, device=args.device)
+        evaluate(args.out, arm=args.arm, draws=args.draws, device=args.device,
+                 labels=args.labels, reader_updates=args.ptm_reader_updates)
 
 
 if __name__ == "__main__":

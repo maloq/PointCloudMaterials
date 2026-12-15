@@ -12,6 +12,7 @@ from .geometry import Geometry, geometry
 from .operator import Operator
 from .budget import HARD
 from .motion import SCALARS, increment_variance, increment_scale
+from .velocity import MODES, VelocityLift
 
 
 @dataclass(frozen=True)
@@ -51,8 +52,11 @@ class Config:
     coherence_loss: bool = False
     trajectory_loss: bool = False
     multi_rate: bool = False
+    velocity: str = "none"
 
     def __post_init__(self):
+        if self.velocity not in MODES or (self.velocity != "none" and not self.unified):
+            raise ValueError("Instantaneous velocities require a unified encoder and a known mode")
         if self.conserve_mass and not self.physical:
             raise ValueError("Mass conservation requires a physical decoder")
         if self.unified and (
@@ -153,6 +157,7 @@ class WorldModel(nn.Module):
             self.decoder = Decoder(cfg)
         self.register_buffer("center", torch.zeros(SCALES, WIDTH))
         self.register_buffer("scale", torch.ones(SCALES, WIDTH))
+        self.velocity_lift = VelocityLift(cfg.velocity) if cfg.velocity != "none" else None
 
     @torch.no_grad()
     def calibrate(self, sources, *, increments=False):
@@ -187,7 +192,7 @@ class WorldModel(nn.Module):
     def normalize(self, x):
         return (x.float() - self.center) / self.scale
 
-    def initialize(self, history, pitch_r0, *, sample=True, atoms=None):
+    def initialize(self, history, pitch_r0, *, sample=True, atoms=None, velocity=None):
         if history.ndim != 5 or history.shape[-2:] != (SCALES, WIDTH) or not history.shape[1]:
             raise ValueError("Expected [batch, history, centers, scales, channels]")
         g = round(history.shape[2] ** (1 / 3))
@@ -198,7 +203,12 @@ class WorldModel(nn.Module):
         if cfg.conserve_mass:
             from .liquid import density_kernel
             geo = geo._replace(density_kernel=density_kernel(geo))
-        z, c, r, b = self.encoder(self.normalize(history), sample)
+        observed = self.normalize(history)
+        if self.velocity_lift is not None:
+            observed = self.velocity_lift(observed, velocity)
+        elif velocity is not None:
+            raise ValueError("Unexpected velocities in a baseline model")
+        z, c, r, b = self.encoder(observed, sample)
         if cfg.forcing_share:
             # Stationary, public random field. Never updated from the encoded input.
             field = torch.randn_like(z) if sample else torch.zeros_like(z)
