@@ -19,6 +19,7 @@ from fibwm.model import WorldModel
 from fibwm.train import Beta, METRICS, clip_gradients, objective, restore, training_panels
 from tools.liquid import curriculum, evaluate as evaluation, meter
 from tools.liquid.full import COMBINED
+from tools.liquid.local_70_30 import BASE
 from tools.liquid.pilot import config
 
 P = Path("liquid")
@@ -30,13 +31,10 @@ BASE_COUNT = 406
 HISTORY, STEPS = 16, 960
 CLOCK = timing(HISTORY, STEPS)
 SEEDS = (777, 137)
-FULL = dict(COMBINED, coherence_loss=True, kinetic_gate=True, cage_env=True, bistable=True)
 ARMS = {
-    "v3_full96": FULL,
-    "v3_coh_kin96": dict(COMBINED, coherence_loss=True, kinetic_gate=True, cage_env=True),
+    "base96": BASE,
     "v3_coherence96": dict(COMBINED, coherence_loss=True),
-    "v3_kinetic96": dict(COMBINED, kinetic_gate=True, cage_env=True),
-    "v3_quench96": FULL,
+    "base_quench96": BASE,
 }
 
 
@@ -446,12 +444,12 @@ def jobs():
     names = list(ARMS)
     panel = P / "v3_quench_data.json"
     if not panel.is_file() or {r["split"] for r in read(panel)} != {"train", "test"}:
-        names.remove("v3_quench96")
+        names.remove("base_quench96")
     return [(name, STEPS, ARMS[name]) for name in names]
 
 
 def arm(name, seed):
-    quench = name == "v3_quench96"
+    quench = name == "base_quench96"
     rows = read(P / ("v3_quench_data.json" if quench else "v3_data.json"))
     check_parents(rows)
     train = [r for r in rows if r["split"] == "train"]

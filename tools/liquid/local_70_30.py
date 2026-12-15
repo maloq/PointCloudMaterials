@@ -5,6 +5,7 @@ Use prepare, train and eval with the same --out to run stages separately.
 """
 import argparse
 from collections import defaultdict
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -16,25 +17,31 @@ import pandas as pd
 import torch
 
 from fibwm import data, STEP_PS, timing
+from fibwm.budget import HARD
 from fibwm.geometry import geometry
 from fibwm.graph import GraphStep
 from fibwm.model import WorldModel
 from fibwm.train import Beta, METRICS, clip_gradients, objective, restore, training_panels
 from tools.growth import readout
 from tools.growth.report import temperature_table
-from tools.liquid import curriculum as curriculum_plan, local_audit, meter
-from tools.liquid.full import COMBINED
+from tools.liquid import local_audit, meter
 from tools.liquid.gpu_labels import COLUMNS, label_trajectory
 from tools.liquid.pilot import config
-from tools.liquid.v3_suite import ARMS as V3_ARMS
 
 HISTORY = 16
-TRAJECTORY = dict(COMBINED, cage_env=True, coherence_loss=True, trajectory_loss=True)
+BASE = dict(cap_only=True, lagged_env=True, conditional_prior=True, cage_env=True,
+            coherence_loss=True, products=True, directed=True, physical=True,
+            conserve_mass=True, micro_noise=True, bits=64., allocation="channel")
+TRAJECTORY = dict(BASE, trajectory_loss=True)
+MULTI_RATE = dict(TRAJECTORY, multi_rate=True)
 ARMS = {
-    **V3_ARMS,
+    "base96": BASE,
     "v4_traj96": TRAJECTORY,
-    "v4_channel96": dict(TRAJECTORY, multi_rate=True, allocation="channel"),
-    "v4_full96": dict(TRAJECTORY, multi_rate=True, allocation="space"),
+    "v4_channel96": MULTI_RATE,
+    "v4_full96": dict(MULTI_RATE, allocation="space"),
+    "v4_time96": dict(MULTI_RATE, allocation="time"),
+    "v4_nocap96": dict(MULTI_RATE, cap_only=False, conditional_prior=False,
+                       allocation="none", bits=None),
 }
 
 
@@ -115,13 +122,13 @@ def read_raw(path):
         micro = float(micro)
         data.check_clock(ticks, micro)
         seed = int(get("parent", "parent_seed", "seed"))
-        material = get("material")
-        if material is None:
-            match = re.match(r"(ni|al|fe)\d", path.stem, re.I)
-            material = match.group(1) if match else ""
-        material = str(material).capitalize()
+        material = str(get("material") or "").strip()
+        if not material:
+            material = re.split(r"[0-9_.-]", path.stem, maxsplit=1)[0].strip()
+        if len(material) <= 2:
+            material = material.capitalize()
         temp = float(get("T", "temperature_K", "temperature"))
-        if material not in ("Al", "Ni", "Fe") or not np.isfinite(temp):
+        if not material or not np.isfinite(temp):
             raise ValueError(f"Invalid material or temperature in {path}")
         hold = get("hold_index")
         if hold is None:
@@ -318,15 +325,44 @@ class PrefixSampler:
 
 
 def _stages(steps, updates, batch, curriculum):
-    if not curriculum or steps == 1:
+    """Double the warm-up horizon, allocating more updates to shorter stages."""
+    if min(steps, updates, batch) < 1:
+        raise ValueError("Positive horizon, updates and batch required")
+    if not curriculum or steps == 1 or updates == 1:
         return [(steps, updates, batch, "origin")]
-    if steps in (80, 240, 480, 960):
-        return [(n, u, min(batch, b), kind)
-                for n, u, b, kind in curriculum_plan.schedule(steps, updates=updates)]
-    # Small local jobs get a short warm-up and a full-horizon stage.
-    warm = max(1, updates // 4)
-    return [(min(16, steps // 2), warm, batch, "local"),
-            (steps, max(1, updates - warm), batch, "origin")]
+    n = min(HISTORY, steps // 2)
+    horizons = []
+    while n < steps and len(horizons) < updates - 1:
+        horizons.append(n)
+        n *= 2
+    all_h = [*horizons, steps]
+    weights = [h ** -0.5 for h in all_h]
+    total_w = sum(weights)
+    counts = [1] * len(all_h)
+    extra = updates - len(all_h)
+    if extra > 0:
+        raw = [extra * w / total_w for w in weights]
+        add = [int(v) for v in raw]
+        for i in sorted(range(len(all_h)), key=lambda i: raw[i] - add[i], reverse=True)[:extra - sum(add)]:
+            add[i] += 1
+        counts = [c + a for c, a in zip(counts, add)]
+    def cap(h):
+        return min(batch, 8 if h <= 32 else (4 if h <= 128 else 2))
+    return [(h, u, cap(h), "origin" if i == len(all_h) - 1 else "local")
+            for i, (h, u) in enumerate(zip(all_h, counts))]
+
+
+def _exceeds_budget(cfg, rate):
+    return cfg.allocation in HARD and rate > cfg.bits + .002
+
+
+def _peak_rate(cfg, bits):
+    """Check time budgets at every prefix, spatial budgets at every step."""
+    rates = bits.mean(-1)
+    if cfg.allocation == "time":
+        lengths = torch.arange(1, rates.size(1) + 1, device=rates.device)
+        rates = rates.cumsum(1) / lengths
+    return rates.amax().item()
 
 
 def _save(path, state):
@@ -335,13 +371,18 @@ def _save(path, state):
     tmp.replace(path)
 
 
-def train(out, *, arm="v3_full96", seed=777, updates=100, batch=1,
-          reader_updates=200, device="cuda", curriculum=False, operator_beta=None):
+def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
+          reader_updates=200, device="cuda", curriculum=False, operator_beta=.002,
+          correlation_weight=.3, lr=None):
     out = Path(out)
     rows, steps = _manifest(out)
     train_rows = [r for r in rows if r["split"] == "train"]
     if min(updates, reader_updates, batch) < 1:
         raise ValueError("Positive training budgets required")
+    if lr is not None and not (np.isfinite(lr) and lr > 0):
+        raise ValueError("Expected a positive learning rate")
+    if not np.isfinite(correlation_weight) or correlation_weight < 0:
+        raise ValueError("Invalid correlation weight")
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     paths = [out/"fields"/f"{r['parent']}.npz" for r in train_rows]
@@ -358,17 +399,15 @@ def train(out, *, arm="v3_full96", seed=777, updates=100, batch=1,
         sources[sp["side"]].append(row)
     cfg = config(**ARMS[arm])
     samplers = {side: PrefixSampler(items, sources[side], rng) for side, items in groups.items()}
-    if operator_beta is None:
-        operator_beta = .002 if cfg.trajectory_loss else 0.
     beta = Beta(operator=operator_beta)
     stages = _stages(steps, updates, batch, curriculum)
     clock = timing(HISTORY, steps)
     plan = [dict(updates=u, batch=b, sampling=kind, **timing(HISTORY, n))
             for n, u, b, kind in stages]
-    meta = dict(format=data.FORMAT, time_unit="ps", config=vars(cfg), sources=specs,
+    meta = dict(format=data.FORMAT, time_unit="ps", config=asdict(cfg), sources=specs,
                 seed=seed, arm=arm, train_rows=train_rows, reader_updates=reader_updates,
-                curriculum=curriculum, plan=plan, loss_all_steps=True, beta=vars(beta),
-                correlation_weight=.3, **clock)
+                curriculum=curriculum, plan=plan, loss_all_steps=True, beta=asdict(beta),
+                correlation_weight=correlation_weight, lr=lr, **clock)
     weights, resume, done = out/f"{arm}.pt", out/"resume.pt", out/"done.json"
     last = None
     completed = json.loads(done.read_text()) if done.exists() else None
@@ -381,7 +420,7 @@ def train(out, *, arm="v3_full96", seed=777, updates=100, batch=1,
     if last and completed == meta and weights.exists():
         return weights
     model = WorldModel(cfg).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=.001, weight_decay=.0001)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr if lr is not None else .001, weight_decay=.0001)
     sides = sorted(groups)
     first = update = 0
     metrics = out/"metrics.jsonl"
@@ -409,12 +448,12 @@ def train(out, *, arm="v3_full96", seed=777, updates=100, batch=1,
             def backward(packed, warm):
                 x = packed[:, :-2].view(len(packed), HISTORY+n, -1, 2, 44)
                 stats = objective(model, x, packed[:, -1], HISTORY, beta, warm=warm,
-                                  correlation_weight=.3, atoms=packed[:, -2],
+                                  correlation_weight=correlation_weight, atoms=packed[:, -2],
                                   checkpoint_steps=16 if n > 80 or x.size(2) >= 12**3 else 0)
                 stats[0].backward()
                 return stats.detach()
 
-            runners = {side: GraphStep(model, backward, supported=n <= 80 and side < 12)
+            runners = {side: GraphStep(model, backward, supported=n <= 80)
                        for side in sides}
             for _ in range(count):
                 side = sides[update % len(sides)]
@@ -428,19 +467,21 @@ def train(out, *, arm="v3_full96", seed=777, updates=100, batch=1,
                 tail = x.new_tensor([[sources[side][i]["n_atoms"], items[i][1]] for i in ids])
                 packed = torch.cat((x.flatten(1), tail), 1)
                 warm = min(1., (update+1)/50) if curriculum else 1.
-                lr = (.0015, .0004, .00014)[min(index, 2)] * warm if curriculum else .001
-                opt.param_groups[0]["lr"] = lr
+                step_lr = lr
+                if step_lr is None:
+                    step_lr = (.0015, .0004, .00014)[min(index, 2)] * warm if curriculum else .001
+                opt.param_groups[0]["lr"] = step_lr
                 opt.zero_grad(set_to_none=True)
                 stats = runners[side](packed, warm, n)
                 norm = clip_gradients(model.parameters())
                 values = stats.tolist()
-                if not np.isfinite(values).all() or values[5] > cfg.bits + .002:
+                if not np.isfinite(values).all() or _exceeds_budget(cfg, values[5]):
                     raise FloatingPointError("Invalid training loss or rate")
                 opt.step()
                 update += 1
                 entry = dict(update=update, stage=index+1, sampling=kind, batch=size,
                              parents=[sources[side][i]["parent"] for i in ids],
-                             side=side, grad=float(norm), lr=lr, graph=runners[side].active,
+                             side=side, grad=float(norm), lr=step_lr, graph=runners[side].active,
                              **timing(HISTORY, n), **dict(zip(METRICS, values)))
                 print(json.dumps(entry, allow_nan=False), file=log, flush=True)
                 del x, packed
@@ -481,7 +522,7 @@ def _onsets(curves, atoms):
 
 
 @torch.inference_mode()
-def evaluate(out, *, arm="v3_full96", draws=4, device="cuda"):
+def evaluate(out, *, arm="v4_full96", draws=4, device="cuda"):
     out = Path(out)
     rows, steps = _manifest(out)
     model, ck = restore(out/f"{arm}.pt", device)
@@ -522,11 +563,10 @@ def evaluate(out, *, arm="v3_full96", draws=4, device="cuda"):
             counts.append(structural(features[..., :22]) * (atoms/readout.N))
             links.append(graph.observe_features(features)[1].half())
         bits = torch.stack(rates, 1)
-        # Spatial allocation caps each draw and step averaged across sites.
-        rate = bits.mean(-1).amax().item()
+        rate = _peak_rate(model.cfg, bits)
         pred = torch.cat(counts, 1)
         connected = meter.components_gpu(torch.cat(links, 1), row["side"])
-        if (not np.isfinite(rate) or rate > model.cfg.bits+.002 or not torch.isfinite(pred).all()
+        if (not np.isfinite(rate) or _exceeds_budget(model.cfg, rate) or not torch.isfinite(pred).all()
                 or not torch.isfinite(connected).all()):
             raise FloatingPointError("Invalid simulation or rate")
         truth = hist.new_tensor(targets[HISTORY:, [0, 4, 6]])
@@ -582,14 +622,16 @@ def main(argv=None):
             cmd.add_argument("--forecast", "--steps", type=int, default=16)
             cmd.add_argument("--batch-frames", type=int, default=64)
         if name != "prepare":
-            cmd.add_argument("--arm", choices=ARMS, default="v3_full96")
+            cmd.add_argument("--arm", choices=ARMS, default="v4_full96")
         if name in ("train", "run"):
             cmd.add_argument("--updates", type=int, default=100)
             cmd.add_argument("--reader-updates", type=int, default=200)
             cmd.add_argument("--batch", type=int, default=1)
             cmd.add_argument("--seed", type=int, default=777)
             cmd.add_argument("--curriculum", action="store_true")
-            cmd.add_argument("--operator-beta", type=float)
+            cmd.add_argument("--operator-beta", type=float, default=.002)
+            cmd.add_argument("--correlation-weight", type=float, default=.3)
+            cmd.add_argument("--lr", type=float)
         if name in ("eval", "run"):
             cmd.add_argument("--draws", type=int, default=4)
     args = cli.parse_args(argv)
@@ -607,7 +649,8 @@ def main(argv=None):
     if args.command in ("train", "run"):
         train(args.out, arm=args.arm, seed=args.seed, updates=args.updates, batch=args.batch,
               reader_updates=args.reader_updates, device=args.device,
-              curriculum=args.curriculum, operator_beta=args.operator_beta)
+              curriculum=args.curriculum, operator_beta=args.operator_beta,
+              correlation_weight=args.correlation_weight, lr=args.lr)
     if args.command in ("eval", "run"):
         evaluate(args.out, arm=args.arm, draws=args.draws, device=args.device)
 

@@ -7,7 +7,7 @@ from tools.liquid.curriculum import fit, P
 from tools.liquid.evaluate import evaluate
 
 BASE=dict(cap_only=True,lagged_env=True,conditional_prior=True,bits=64)
-COMBINED=dict(BASE,products=True,directed=True,physical=True,conserved_atoms=2048,micro_noise=True)
+COMBINED=dict(BASE,products=True,directed=True,physical=True,conserve_mass=True,micro_noise=True)
 
 
 def jobs():
@@ -21,7 +21,7 @@ def jobs():
         ("liquid96",960,BASE),
         ("micro96",960,dict(BASE,micro_noise=True)),
         ("geometry96",960,dict(BASE,products=True,directed=True)),
-        ("moments96",960,dict(BASE,physical=True,conserved_atoms=2048)),
+        ("moments96",960,dict(BASE,physical=True,conserve_mass=True)),
     ]
 
 

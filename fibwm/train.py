@@ -134,23 +134,23 @@ def decode_training(model, latent, geo, block=0):
 def chunk_rollout(model, start, steps, block):
     """Full BPTT. Replay transition noise and decoder activations inside each block."""
     from torch.utils.checkpoint import checkpoint
-    if not model.cfg.unified or block < 1:
-        raise ValueError("Block recomputation requires a unified field and a positive length")
+    if block < 1:
+        raise ValueError("Block length must be positive")
 
-    def run(z, env, n):
-        state = start._replace(z=z, env=env)
+    def run(state, n):
         seq, rates = zip(*model.rollout(state, n))
-        return (torch.stack([s.z for s in seq], 1),
+        return (seq[-1], torch.stack([s.z for s in seq], 1),
                 torch.stack([r.total for r in rates], 1),
                 torch.stack([r.memory for r in rates], 1))
 
-    z = start.z
+    # Non-reentrant checkpointing tracks tensors inside named tuples, including
+    # the time bank. Each replay receives the exact state at its own boundary.
+    state = start
     pieces = []
     for k in range(0, steps, block):
-        out = checkpoint(run, z, start.env, min(block, steps-k), use_reentrant=False,
-                         preserve_rng_state=True)
-        pieces.append(out)
-        z = out[0][:, -1]
+        state, *piece = checkpoint(run, state, min(block, steps - k), use_reentrant=False,
+                                   preserve_rng_state=True)
+        pieces.append(piece)
     states, total, memory = zip(*pieces)
     latent = torch.cat((start.z[:, None], *states), 1)
     decoded = decode_training(model, latent, start.geometry, block)
@@ -174,7 +174,7 @@ def objective(
     slow=None,
     slow_weight=0.0,
     checkpoint_steps=0,
-    coherence_weight: float = 0.0,
+    coherence_weight: float | None = None,
     trajectory_weight: float | None = None,
     atoms=None,
 ):
@@ -202,8 +202,8 @@ def objective(
         price_state, price_env = reduce(state_bits), reduce(env_bits)
         slow_error = collective_loss(slow, moments, x[:, h:], reduce)
     if checkpoint_steps:
-        if driving is not None:
-            raise ValueError("External driver incompatible with unified recomputation")
+        if driving is not None or model.cfg.motion_size:
+            raise ValueError("Chunked rollout requires a self-contained field without motion codes")
         latent, decoded, operator_rates, memory_rates = chunk_rollout(
             model, start, steps, checkpoint_steps)
     else:
@@ -258,9 +258,10 @@ def objective(
         + shell_weight * spatial
         + slow_weight * slow_error
     )
-    eff_coh = coherence_weight if coherence_weight > 0 else (0.35 if model.cfg.coherence_loss else 0.0)
-    if eff_coh:
-        loss = loss + eff_coh * spatial_coherence_score(target, decoded, start.geometry, reduce)
+    if coherence_weight is None:
+        coherence_weight = 0.35 if model.cfg.coherence_loss else 0.0
+    if coherence_weight:
+        loss = loss + coherence_weight * spatial_coherence_score(target, decoded, start.geometry, reduce)
     if trajectory_weight is None:
         trajectory_weight = float(model.cfg.trajectory_loss)
     if trajectory_weight:
@@ -343,10 +344,6 @@ def train(
         raise ValueError("The unified field evolves without a separate slow model")
     if mixed and not epoch_steps or balanced and not mixed:
         raise ValueError("Mixed training requires full epoch passes, balancing requires mixing")
-    if coupling is not None and (
-        any(asdict(beta).values()) or cfg.allocation != "none" or not epoch_steps
-    ):
-        raise ValueError("Joint experiments require unrestricted training and full passes")
     if len(change_weights) != 3 or any(not math.isfinite(a) or a < 0 for a in change_weights):
         raise ValueError("Invalid change weights")
     if not math.isfinite(correlation_weight) or correlation_weight < 0:
@@ -359,9 +356,9 @@ def train(
     rng = np.random.default_rng(seed)
     specs, groups = training_panels(paths, device, loader)
     atom_counts = {}
-    if cfg.conserved_atoms:
+    if cfg.conserve_mass:
         for spec in specs:
-            atom_counts.setdefault(spec["side"], []).append(spec["n_atoms"])
+            atom_counts.setdefault(spec["side"], []).append(spec.get("n_atoms") or 0)
     h = specs[0]["history_fields"]
     if epoch_steps:
         layouts = {k: epoch_windows(groups, h, k) for k in set(epoch_steps)}
@@ -428,7 +425,7 @@ def train(
     meta = dict(
         format=FORMAT if unit == "ps" else FORMAT + ".tau",
         time_unit=unit,
-        config=vars(cfg).copy(),
+        config=asdict(cfg),
         beta=asdict(beta),
         distribution_weight=distribution_weight,
         trace_weight=0.1 if cfg.adaptive_memory else 0.0,

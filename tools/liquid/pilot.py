@@ -16,9 +16,10 @@ ARMS = {
 }
 
 
-def config(**kwargs):
-    return Config(unified=True, memory=False, reference="persistence",
-                  **{"allocation": "channel", "bits": 64.0, **kwargs})
+def config(*, allocation="channel", **kwargs):
+    kwargs.setdefault("reference", "persistence")
+    kwargs.setdefault("bits", None if allocation == "none" else 64.0)
+    return Config(unified=True, memory=False, allocation=allocation, **kwargs)
 
 
 def pilot(tag, cfg, seed):

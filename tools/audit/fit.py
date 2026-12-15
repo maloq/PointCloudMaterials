@@ -63,7 +63,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--train", action="store_true")
     p.add_argument("--seed", type=int, default=777)
-    p.add_argument("--arm", choices=[s for s in v3.ARMS if s != "v3_quench96"], default="v3_full96")
+    p.add_argument("--arm", choices=[s for s in v3.ARMS if s != "base_quench96"], default="base96")
     args = p.parse_args()
     base = Path("pooled70")
     train = make_view(json.loads(DEST.read_text()), base)

@@ -46,41 +46,21 @@ class Config:
     directed: bool = False
     physical: bool = False
     micro_noise: bool = False
-    conserved_atoms: int = 0
+    conserve_mass: bool = False
     cage_env: bool = False
-    kinetic_gate: bool = False
-    bistable: bool = False
     coherence_loss: bool = False
     trajectory_loss: bool = False
     multi_rate: bool = False
 
     def __post_init__(self):
-        if self.conserved_atoms < 0 or (self.conserved_atoms and not self.physical):
-            raise ValueError("Mass projection requires a physical decoder and a positive atom count")
-        if any((self.cap_only, self.innovation, self.lagged_env, self.conditional_prior,
-                self.products, self.directed, self.physical, self.micro_noise,
-                self.cage_env, self.kinetic_gate, self.bistable, self.coherence_loss,
-                self.trajectory_loss, self.multi_rate)):
-            if (not self.unified or self.allocation not in ("channel", "space")
-                    or self.reference != "persistence"):
-                raise ValueError("Liquid variants require the unified conditional Gaussian transition")
-        if self.multi_rate and (self.kinetic_gate or self.bistable):
-            raise ValueError("Multi-rate dynamics use an environment-only or fixed reference and no order heads")
-        if (self.innovation or self.conditional_prior or self.kinetic_gate) and not self.cap_only:
-            raise ValueError("Normalized innovations and conditional priors need an upper limit")
+        if self.conserve_mass and not self.physical:
+            raise ValueError("Mass conservation requires a physical decoder")
         if self.unified and (
-            self.memory
-            or self.scalars != 8
-            or self.local_clock
-            or self.adaptive_memory
-            or self.motion != "none"
-            or self.forcing_share
-            or self.spatial_decode
-            or self.emphasis != "none"
-            or self.thermal
-            or self.allocation == "time"
+            self.motion != "none" or self.local_clock or self.adaptive_memory or self.forcing_share
         ):
-            raise ValueError("The unified field has no dedicated trace, driver or external bank")
+            raise ValueError("The unified field has no motion code, local clock, trace or driver")
+        if self.micro_noise and not self.unified:
+            raise ValueError("Observation noise requires the unified readout")
         if self.motion not in ("none", "control", "signed", "equivariant"):
             raise ValueError("Invalid motion memory")
         if self.motion != "none" and self.allocation in HARD:
@@ -98,7 +78,8 @@ class Config:
         if self.adaptive_memory and not self.memory:
             raise ValueError("Adaptive orientation requires a memory code")
         scales = (self.interaction_r0, self.noise_r0, self.rate_ps, self.memory_ps)
-        if self.scalars < 8 or min(self.environment, self.width) < 1 or not 0 <= self.noise_mix < 1:
+        dims = (self.scalars, self.environment, self.width)
+        if not all(isinstance(d, int) and d > 0 for d in dims) or not 0 <= self.noise_mix < 1:
             raise ValueError("Invalid dimensions or noise mix")
         if not all(math.isfinite(x) and x > 0 for x in scales):
             raise ValueError("Invalid time or distance scale")
@@ -118,14 +99,6 @@ class Config:
             raise ValueError("Invalid fixed block emphasis")
         if not 0 <= self.thermal < 1 or (self.thermal and self.allocation not in HARD):
             raise ValueError("Invalid thermal fraction")
-        # Older curricula compare vars(cfg) verbatim with their resume metadata.
-        if not (self.trajectory_loss or self.multi_rate):
-            for name in ("trajectory_loss", "multi_rate"):
-                object.__delattr__(self, name)
-        if not (self.cage_env or self.kinetic_gate or self.bistable or self.coherence_loss
-                or self.trajectory_loss or self.multi_rate):
-            for name in ("cage_env", "kinetic_gate", "bistable", "coherence_loss"):
-                object.__delattr__(self, name)
 
     @property
     def motion_size(self):
@@ -222,7 +195,7 @@ class WorldModel(nn.Module):
             raise ValueError("Inconsistent cube geometry")
         cfg = self.cfg
         geo = geometry(g, pitch_r0, cfg.interaction_r0, cfg.noise_r0, cfg.noise_mix, atoms=atoms)
-        if cfg.conserved_atoms:
+        if cfg.conserve_mass:
             from .liquid import density_kernel
             geo = geo._replace(density_kernel=density_kernel(geo))
         z, c, r, b = self.encoder(self.normalize(history), sample)
@@ -268,15 +241,8 @@ class WorldModel(nn.Module):
             x = self.decoder.observe(x, z)
         if self.cfg.physical:
             from .liquid import physical_moments
-            atoms = self.cfg.conserved_atoms
-            if atoms:
-                # Grid rounding loses the true volume and NPT changes density.
-                # Only use a constant occupancy estimate for unknown counts.
-                if geometry.atoms is not None:
-                    atoms = geometry.atoms
-                elif geometry.side != 8:
-                    atoms = round(atoms * (geometry.side / 8) ** 3)
-            x = self.normalize(physical_moments(x * self.scale + self.center, geometry, atoms))
+            geo = geometry if self.cfg.conserve_mass else None
+            x = self.normalize(physical_moments(x * self.scale + self.center, geo))
         return x
 
     def decode(self, state):

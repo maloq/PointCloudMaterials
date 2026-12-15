@@ -42,7 +42,8 @@ class HistoryEncoder(Irreps):
         )
         d = self.cfg.scalars
         s, ls, le = self.initial(pooled).split([d, d, GROUPS * (1 + int(self.cfg.memory))], -1)
-        s = torch.cat((s[..., :8] + scalars[:, -1], s[..., 8:]), -1)
+        # The observed residual has eight scalar channels, independent of latent width.
+        s = s + torch.nn.functional.pad(scalars[:, -1], (0, d - 8))
         parts = [s, e[:, -1]]
         if self.cfg.memory:
             parts.append(e.mean(1))
@@ -84,7 +85,7 @@ class Decoder(Irreps):
             scalars = (s, near_s)
         h = torch.cat((*scalars, self.invariants(terms)), -1)
         out = self.net(h)
-        scalars = out[..., :8] + s[..., :8]
+        scalars = out[..., :8] + torch.nn.functional.pad(s, (0, 8 - self.cfg.scalars))
         short, wide = out[..., 8:].chunk(2, -1)
         a = e + self.combine(short, terms)
         b = 0.5 * (e + near_e) + self.combine(wide, terms)

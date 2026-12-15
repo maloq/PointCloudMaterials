@@ -14,7 +14,6 @@ from fibwm.train import restore
 from tools.liquid import gpu_labels, local_70_30 as local, meter
 from tools.liquid.pack import local_targets
 from tools.liquid.pilot import config
-from tools.liquid.v3_suite import FULL
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
@@ -75,10 +74,13 @@ def test_large_projection(n, side, device):
     np.testing.assert_allclose(y[..., 1].astype(float).sum(0)*(b[0]/(side*r))**3, n)
 
 
-def test_disjoint_windows_and_npt(tmp_path):
+@pytest.mark.parametrize("stretch", [(1., 1., 1.), (1., 1.15, 1.25)])
+def test_disjoint_windows_and_npt(tmp_path, stretch):
     b = np.repeat(np.linspace(5, 5.2, 12)[:, None], 3, 1)
     rng = np.random.default_rng(17)
     x = (lattice(5)[None]+rng.normal(0, .01, (12, 500, 3))).astype("f2")
+    b *= stretch
+    x = x.astype(float) * stretch
     md = dict(positions=x, box=b, timesteps=np.arange(12)*10, md_step_ps=.01,
               split="train", seed=1, source="npt")
     for path, dev in (("ref", None), ("torch", "cpu")):
@@ -86,6 +88,7 @@ def test_disjoint_windows_and_npt(tmp_path):
     ref, meta, _ = data.load(tmp_path/"ref")
     y, current, _ = data.load(tmp_path/"torch")
     assert current["pitch_r0"] == pytest.approx(meta["pitch_r0"])
+    assert meta["pitch_r0"] == pytest.approx(np.cbrt(b[2].prod()) / (meta["side"] * meta["r0_A"]))
     np.testing.assert_array_equal(ref, y)
 
 
@@ -112,7 +115,7 @@ def test_components_and_meter(side, device):
 @pytest.mark.parametrize("device", DEVICES)
 @torch.no_grad()
 def test_density_and_fft(device):
-    m = WorldModel(config(**FULL)).to(device)
+    m = WorldModel(config(**local.ARMS["v4_full96"])).to(device)
     for side, n in [(8, 2048), (12, 8192), (13, 8192), (16, 16384)]:
         pitch = torch.tensor([1.49, 1.55], device=device)
         atoms = pitch.new_tensor([n, n+16])
@@ -125,18 +128,17 @@ def test_density_and_fft(device):
         for v in (decoded, physical_moments(decoded, geo)):
             mass = v[..., 1].sum(-2)*pitch[:, None, None]**3
             torch.testing.assert_close(mass, atoms[:, None, None].expand_as(mass))
-        old = geo._replace(atoms=None)
-        y = m.decode_latent(z, old, noise=False)
-        if side == 8:
-            assert torch.equal(y, physical_moments(m.decoder(z, old), old, 2048))
-        torch.testing.assert_close(y[..., 1].sum(-2)*pitch[:, None, None]**3,
-                                   torch.full_like(mass, 4*side**3))
+        unknown = geo._replace(atoms=None)
+        y = m.decode_latent(z, unknown, noise=False)
+        compact = physical_moments(m.decoder(z, unknown))[..., 0, 1]
+        torch.testing.assert_close(y[..., 0, 1], compact)
+        torch.testing.assert_close(y[..., 1, 1].sum(-1), compact.sum(-1))
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("material", ["Ni", "Al", "Fe"])
+@pytest.mark.parametrize("material", ["Ni", "Al", "Cu", "Fe", "Ta"])
 def test_crystal_and_causality(device, material):
-    x = lattice(6, material == "Fe")
+    x = lattice(6, material in ("Fe", "Ta"))
     rng = np.random.default_rng(24)
     q = x[None]+rng.normal(0, .008, (7, len(x), 3))
     b = np.full((7, 3), 6.)
@@ -146,7 +148,7 @@ def test_crystal_and_causality(device, material):
     assert y.shape == (7, len(gpu_labels.COLUMNS))
     assert cells.shape == (7, 512, 3)
     assert (y[:6, 0] > .95*len(x)).all() and y[-1, 0] < .01*len(x)
-    assert ((phase[:6] == (3 if material == "Fe" else 1)).float().mean() > .95)
+    assert ((phase[:6] == (3 if material in ("Fe", "Ta") else 1)).float().mean() > .95)
     assert torch.equal(y[:, 0], y[:, 2]+y[:, 3])
     assert torch.equal(y[:, 0], cells[..., 0].sum(1))
     assert torch.equal(y[:, 5], cells[..., 1].sum(1))
@@ -219,7 +221,7 @@ def test_local_run(tmp_path, device):
         write_raw(raw/f"{i}.npz", i, 5+i%2)
     local.main(["run", "--raw", str(raw), "--out", str(out), "--forecast", "16",
                 "--updates", "2", "--reader-updates", "2", "--device", device, "--draws", "1"])
-    _, ck = restore(out/"v3_full96.pt")
+    _, ck = restore(out/"v4_full96.pt")
     assert {s["seed"] for s in ck["sources"]} == {1, 2, 3}
     assert len({s["side"] for s in ck["sources"]}) == 2
     assert ck["step_ps"] == .1 and ck["trained_steps"] == 16 and ck["loss_all_steps"]

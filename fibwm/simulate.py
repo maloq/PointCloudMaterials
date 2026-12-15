@@ -124,7 +124,7 @@ def predict(
         collective=collective,
         collective_rates=global_rates,
         collective_seed=seed ^ 0x5854,
-        atoms=a["n_atoms"] if model.cfg.conserved_atoms else None,
+        atoms=a["n_atoms"] if model.cfg.conserve_mass else None,
     ):
         if not (torch.isfinite(y).all() and torch.isfinite(bits).all()):
             raise FloatingPointError("Nonfinite simulation")

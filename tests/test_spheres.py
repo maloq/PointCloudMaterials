@@ -102,6 +102,14 @@ class SphereTests(unittest.TestCase):
             i += 2 * ell + 1
         np.testing.assert_allclose(result, expected, atol=2.0e-5)
 
+    def test_custom_clock(self):
+        ticks = [0, 20, 40, 60]
+        check_clock(ticks, .01, step_ps=.2)
+        with self.assertRaises(ValueError):
+            check_clock(ticks, .01)
+        with self.assertRaises(ValueError):
+            check_clock([0, 20, 41, 61], .01, step_ps=.2)
+
     def test_segments(self):
         with tempfile.TemporaryDirectory() as d:
             parts = []

@@ -31,11 +31,6 @@ class Meter(nn.Module):
         self.mass=nn.Linear(16,3)
         self.edge=nn.Sequential(nn.Linear(33,16),nn.SiLU(),nn.Linear(16,1))
 
-    @property
-    def nbr(self):
-        """Legacy eight-cube table for callers that inspect the original meter."""
-        return device_neighbors(8, self.center.device)
-
     def forward(self,features):
         h=self.node(((features[...,:22]-self.center)/self.scale).clamp(-8,8))
         occupancy,count,survive=self.mass(h).unbind(-1)

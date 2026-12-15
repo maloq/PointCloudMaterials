@@ -58,7 +58,7 @@ class Allocation(nn.Module):
             logits = 2.5 * self.policy(features).tanh()
             mass = mass * torch.exp(logits[..., 2:])
             if level == "time":
-                available = budget + bank
+                available = budget if bank is None else budget + bank
                 carry = (
                     available * torch.sigmoid(logits[..., 0].mean(1, keepdim=True) - 1.0)
                 ).clamp_max(8 * budget)
@@ -68,20 +68,25 @@ class Allocation(nn.Module):
                 budget = budget * shares
         return budget * (mass / mass.sum(-1, keepdim=True)), carry
 
-    def coordinates(self, mu, log_std, geo, center, ls):
+    def coordinates(self, mu, log_std, geo, center, ls, *, innovation=False):
         """White mean and one shared amplitude per irrep, before projection."""
         # Both posterior and reference include the same public thermal noise.
         # Charge the conditional KL before adding that noise. The prior after
         # convolution still has the original persistence covariance.
         log_ref = ls + 0.5 * math.log1p(-self.cfg.thermal)
+        if innovation:
+            # The proposal is already whitened against the full reference.
+            return mu / math.sqrt(1 - self.cfg.thermal), log_std, log_ref
         residual = geo.whiten(mu - center) * torch.exp(-log_ref)
         amp = math.sqrt(2.0) * ((log_std - ls) @ self.blocks / self.size)
         return residual, amp, log_ref
 
-    def forward(self, mu, log_std, features, geo, prior, bank, sample):
+    def forward(self, mu, log_std, features, geo, prior, bank, sample, *, innovation=False):
         grant, carry = self.grants(features, bank)
         center, ls = prior
-        residual, amp, log_ref = self.coordinates(mu, log_std, geo, center, ls)
+        residual, amp, log_ref = self.coordinates(
+            mu, log_std, geo, center, ls, innovation=innovation
+        )
         return self.project(residual, amp, grant, carry, geo, center, ls, log_ref, sample)
 
     def limit(self, residual, amp, grant):

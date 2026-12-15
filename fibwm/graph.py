@@ -29,7 +29,7 @@ class GraphStep:
             self.key = key
             self._release()
             self.warmups = 0
-            self.skip = not (self.enabled and window.is_cuda and (steps >= 80 or self.mode == "on"))
+            self.skip = not (self.enabled and window.is_cuda and (steps >= 16 or self.mode == "on"))
         if self.skip:
             return self.backward(window, warm)
         if self.graph is not None:

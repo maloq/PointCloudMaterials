@@ -1,4 +1,4 @@
-"""Compatibility, symmetry, proper scores, and the standalone v4 workflow."""
+"""General dynamics, symmetry, proper scores, and the standalone v4 workflow."""
 import json
 
 import numpy as np
@@ -10,16 +10,38 @@ from scipy.stats import rankdata
 from fibwm import data, timing
 from fibwm.budget import NATS
 from fibwm.correlation import horizon_weights, trajectory_scores
+from fibwm.fields import pair_harmonics, SH_NORMS
 from fibwm.geometry import geometry
-from fibwm.model import Config, WorldModel
+from fibwm.liquid import history_features, LAGS
+from fibwm.model import Config, TimeState, WorldModel
 from fibwm.recurrent import BLOCKS
-from fibwm.train import METRICS, energy, objective, restore
-from tools.audit import events, fieldscore
-from tools.liquid import curriculum, local_70_30 as local, local_audit, v3_suite
-from tools.liquid.full import COMBINED
+from fibwm.train import energy, objective, restore
+from tools.audit import events
+from tools.liquid import local_70_30 as local, local_audit
 from tools.liquid.pilot import config
 from test_gpu_pipeline import write_raw
-from test_liquid_v3 import rotations
+
+
+def rotations():
+    """Recover real irrep matrices from rotated unit bonds in the project's basis."""
+    rng = np.random.default_rng(42)
+    xyz = rng.normal(size=(64, 3))
+    xyz /= np.linalg.norm(xyz, axis=1, keepdims=True)
+    rot, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    rot[:, 0] *= np.linalg.det(rot)
+    pairs = np.column_stack((np.zeros(len(xyz), dtype=int), np.arange(1, len(xyz)+1)))
+
+    def bonds(x):
+        return pair_harmonics(np.vstack((np.zeros(3), x)), np.full(3, 10.), pairs, SH_NORMS)[1:]
+
+    a, b = bonds(xyz), bonds(xyz @ rot)
+    blocks = []
+    for ell in (1, 2, 3, 4, 6, 1):
+        block = slice(ell**2, (ell+1)**2)
+        blocks.append(torch.tensor(np.linalg.lstsq(a[:, block], b[:, block], rcond=None)[0],
+                                   dtype=torch.float))
+    return (torch.block_diag(torch.eye(4), *blocks),
+            torch.block_diag(torch.eye(8), *blocks, *blocks))
 
 
 @pytest.fixture(autouse=True)
@@ -35,35 +57,131 @@ def full():
     return config(**local.ARMS["v4_full96"])
 
 
-def test_metadata_and_checkpoints(tmp_path):
-    flags = {"cage_env", "kinetic_gate", "bistable", "coherence_loss"}
-    new = {"multi_rate", "trajectory_loss"}
-    for cfg in (Config(), config(), config(**COMBINED)):
-        assert not (flags | new) & vars(cfg).keys()
-        assert not any(getattr(cfg, name) for name in flags | new)
-    assert Config().allocation == "none" and config().allocation == "channel"
-    assert not new & vars(config(**v3_suite.FULL)).keys()
-    assert METRICS == tuple(("loss reconstruction energy state_bpc env_bits op_bpc_step "
-        "state_memory_bpc op_memory_bpc_step trace_error tempo_error correlation distribution "
-        "increment_score increment_corr increment_cross initial_motion_bpc op_motion_bpc_step "
-        "shell_error collective_error global_state_bits global_env_bits").split())
-    assert local.ARMS.keys() >= v3_suite.ARMS.keys()
-    for options in (COMBINED, v3_suite.FULL, *(local.ARMS[k] for k in local.ARMS if k.startswith("v4"))):
-        cfg = config(**options)
-        m = WorldModel(cfg)
-        path = tmp_path/"weights.pt"
-        torch.save(dict(format=data.FORMAT, config=vars(cfg), model=m.state_dict(),
-                        **timing(16, 960)), path)
-        loaded, ck = restore(path)
-        assert ck["config"] == vars(loaded.cfg) == vars(cfg)
-        torch.testing.assert_close(loaded.state_dict(), m.state_dict())
-    for key in new:
+@pytest.mark.parametrize("arm", local.ARMS)
+def test_metadata_and_checkpoints(tmp_path, arm):
+    cfg = config(**local.ARMS[arm])
+    assert cfg.trajectory_loss == (arm != "base96")
+    assert cfg.multi_rate == (arm not in ("base96", "v4_traj96"))
+    assert cfg.conserve_mass and cfg.physical
+    assert cfg.bits == (None if arm == "v4_nocap96" else 64.)
+    model = WorldModel(cfg)
+    path = tmp_path / "weights.pt"
+    torch.save(dict(format=data.FORMAT, config=vars(cfg), model=model.state_dict(),
+                    **timing(16, 960)), path)
+    loaded, ck = restore(path)
+    assert loaded.cfg == cfg and ck["step_ps"] == .1
+    torch.testing.assert_close(loaded.state_dict(), model.state_dict())
+
+
+def test_config_validation():
+    assert config(allocation="none").bits is None
+    assert config().bits == 64.
+    for invalid in (dict(conserve_mass=True), dict(width=0), dict(scalars=0),
+                    dict(rate_ps=float("inf")), dict(noise_mix=1), dict(bits=-1),
+                    dict(allocation="space", reference="independent")):
         with pytest.raises(ValueError):
-            Config(**{key: True})
-    for invalid in (dict(kinetic_gate=True), dict(conserved_atoms=10),
-                    dict(cap_only=True, kinetic_gate=True, multi_rate=True)):
-        with pytest.raises(ValueError):
-            config(allocation="space", **invalid)
+            Config(**invalid)
+
+
+@pytest.mark.parametrize("length", [2, 4, 8, 15, 16, 19])
+def test_history_features(length):
+    x = torch.randn(2, length, 125, 2, 44)
+    lag = history_features(x, cage=False)
+    cage = history_features(x, cage=True)
+    assert lag.shape == (2, 8 * 20) and cage.shape == (2, 3 * 20)
+    assert lag.isfinite().all() and cage.isfinite().all()
+    for k, values in zip(LAGS, lag.reshape(2, 10, 4, 4).unbind(2)):
+        if k >= length:
+            assert not values.count_nonzero()
+        else:
+            assert values.count_nonzero()
+    torch.testing.assert_close(lag, history_features(x[:, -16:], cage=False))
+    torch.testing.assert_close(cage, history_features(x[:, -16:], cage=True))
+
+
+@pytest.mark.parametrize("allocation", ["none", "dual", "flat", "channel", "space", "time"])
+@pytest.mark.parametrize("multi_rate,scalars", [(False, 5), (True, 12)])
+def test_latent_width_and_allocations(allocation, multi_rate, scalars):
+    cfg = config(allocation=allocation, multi_rate=multi_rate, scalars=scalars,
+                 thermal=.25 if allocation == "time" else 0.,
+                 reference="independent" if allocation == "none" else "persistence",
+                 trajectory_loss=True, lagged_env=True, cage_env=True, micro_noise=True,
+                 innovation=allocation in ("time", "none"), products=True, directed=True)
+    m = WorldModel(cfg)
+    x = torch.randn(2, 3, 125, 2, 44)
+    state, _, _ = m.initialize(x, torch.tensor([1.5, 1.6]))
+    assert state.z.shape == (2, 125, scalars + 80)
+    after, rate = m.step(state)
+    y = m.decode(after)
+    assert y.shape == x[:, -1].shape and y.isfinite().all()
+    assert rate.total.isfinite().all()
+    if allocation == "time":
+        assert isinstance(after, TimeState) and after.bank.shape == (2, 1)
+        assert (after.bank[:, 0] + rate.total.mean(1) <= cfg.bits + .002).all()
+        torch.testing.assert_close(m.operator.fixed_price(*state), rate.total)
+    (y.square().mean() + rate.total.mean()).backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in m.parameters())
+
+
+def test_mass_with_and_without_counts():
+    m = WorldModel(full())
+    pitch = torch.tensor([1.4, 1.7])
+    h = torch.randn(2, 3, 125, 2, 44)
+    for atoms in (None, 0, 211, torch.tensor([0, 347])):
+        state, _, _ = m.initialize(h, pitch, sample=False, atoms=atoms)
+        raw = m.decoder(state.z, state.geometry)
+        compact = torch.nn.functional.softplus(raw[..., 0, 1], beta=20)
+        counts = torch.as_tensor(0 if atoms is None else atoms)
+        expected = torch.where(counts > 0, counts / pitch**3, compact.sum(1))
+        rho = m.decode_latent(state.z, state.geometry, noise=False)[..., 1]
+        torch.testing.assert_close(rho.sum(1), expected[:, None].expand(-1, 2))
+
+
+def test_coherence_zero_disables_default():
+    m = WorldModel(config(**local.ARMS["base96"]))
+    x = torch.randn(1, 7, 125, 2, 44)
+
+    def loss(weight):
+        torch.manual_seed(19)
+        return objective(m, x, torch.tensor([1.5]), 3, coherence_weight=weight)[0]
+
+    torch.testing.assert_close(loss(None), loss(.35))
+    assert loss(0.) < loss(None)
+
+
+@pytest.mark.parametrize("unified", [True, False])
+def test_time_bank_checkpoint_gradients(unified):
+    cfg = (config(**local.ARMS["v4_time96"]) if unified else
+           Config(allocation="time", reference="persistence", width=16))
+    m = WorldModel(cfg)
+    x = torch.randn(2, 8, 125, 2, 44)
+
+    def run(block):
+        m.zero_grad(set_to_none=True)
+        torch.manual_seed(110)
+        stats = objective(m, x, torch.tensor([1.5, 1.6]), 3, checkpoint_steps=block)
+        stats[0].backward()
+        assert m.operator.allocation.policy.weight.grad[0].norm() > 0
+        return stats.detach(), [p.grad.clone() for p in m.parameters()]
+
+    eager, grads = run(0)
+    chunked, replay = run(2)
+    torch.testing.assert_close(chunked, eager)
+    torch.testing.assert_close(replay, grads)
+    bits = torch.tensor([[[32.], [96.]]])
+    assert local._peak_rate(cfg, bits) == 64.
+    assert local._peak_rate(cfg, bits.flip(1)) == 96.
+
+
+def test_material_and_sliced_hold(tmp_path):
+    path = tmp_path / "Cu600_1.npz"
+    packet = dict(positions=np.zeros((3, 2, 3)), box=np.ones(3), timesteps=[500, 600, 700],
+                  dt=.001, seed=7, T=600, hold_index=5)
+    np.savez(path, **packet)
+    row, _ = local.read_raw(path)
+    assert row["material"] == "Cu" and row["hold_index"] == 0
+    np.savez(path, material="CuZr", **packet)
+    assert local.read_raw(path)[0]["material"] == "CuZr"
 
 
 @pytest.mark.parametrize("conditional,innovation", [(False, False), (True, False), (True, True)])
@@ -73,7 +191,6 @@ def test_rotation_price_and_grants(conditional, innovation):
     cfg = config(**dict(local.ARMS["v4_full96"], innovation=innovation,
                         conditional_prior=conditional))
     op = WorldModel(cfg).operator
-    assert not hasattr(op, "solid_head") and not hasattr(op, "couplings")
     pitch = torch.tensor([1.51, 1.65])
     geo = geometry(5, pitch, 3.6, 2.8, .75)
     env, z = torch.randn(2, 8), torch.randn(2, 125, 88)
@@ -224,15 +341,21 @@ def test_sampling_without_labels_and_curriculum():
         x[:, 16:] = torch.nan
         row["label"] = 9999
     assert (groups, ids) == sample()
-    for n in (80, 240, 480, 960):
-        assert local._stages(n, 2, 8, True) == curriculum.schedule(n, updates=2)
+    for steps in (1, 7, 17, 73, 240, 971):
+        for updates in (1, 3, 50):
+            stages = local._stages(steps, updates, 8, True)
+            assert stages[-1][0] == steps and stages[-1][-1] == "origin"
+            assert sum(s[1] for s in stages) == updates
+            assert all(u > 0 and b <= 8 for _, u, b, _ in stages)
+            assert [s[0] for s in stages] == sorted({s[0] for s in stages})
 
 
 def test_audit_definitions():
     q = torch.randn(2, 45, 512, 13)
     y = q[0, 1:].numpy()
     for k in (1, 4, 16):
-        ref = fieldscore.correlation(y[:-k:32], y[k::32])[0]
+        a, b = (v - v.mean(1, keepdims=True) for v in (y[:-k:32], y[k::32]))
+        ref = (a * b).sum() / (np.linalg.norm(a) * np.linalg.norm(b))
         assert local_audit._memory(q, k)[0].item() == pytest.approx(ref, abs=1e-6)
     scores = torch.randint(0, 8, (2, 512)).float()
     np.testing.assert_array_equal(local_audit._ranks(scores).numpy()+1, rankdata(scores, axis=-1))
@@ -282,3 +405,24 @@ def test_local_curriculum_and_audit(tmp_path):
     _, again = restore(out/"v4_full96.pt")
     torch.testing.assert_close(ck["graph"], again["graph"])
     assert len((out/"metrics.jsonl").read_text().splitlines()) == 2
+
+
+def test_local_time_and_uncapped(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "out"
+    raw.mkdir()
+    for seed in (1, 2):
+        write_raw(raw / f"{seed}.npz", seed, 5)
+    local.prepare(raw, out, forecast=3, device="cpu")
+    for arm in ("base96", "v4_time96", "v4_nocap96"):
+        local.main(["train", "--out", str(out), "--arm", arm, "--device", "cpu",
+                    "--lr", ".0007", "--correlation-weight", "0", "--updates", "1",
+                    "--reader-updates", "1"])
+        model, ck = restore(out / f"{arm}.pt")
+        assert ck["beta"]["operator"] == .002 and ck["correlation_weight"] == 0
+        entry = json.loads((out / "metrics.jsonl").read_text())
+        assert entry["lr"] == .0007 and entry["correlation"] == 0
+        assert np.isfinite(entry["op_bpc_step"])
+        if arm == "v4_nocap96":
+            assert model.cfg.bits is None and entry["op_bpc_step"] > 64
+        local.evaluate(out, arm=arm, device="cpu", draws=1)
+        assert np.isfinite(pd.read_csv(out / "parents.csv").max_bits).all()

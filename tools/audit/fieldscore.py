@@ -1,5 +1,6 @@
 """Direct field/reader diagnostics on preselected melts and one unselected draw per melt."""
 
+from functools import lru_cache
 import math
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from scipy.spatial.distance import cdist
 from scipy.stats import rankdata
 
 from fibwm import data
-from fibwm.liquid import gaunt
+from fibwm.fields import pair_harmonics, SH_NORMS
 from tools.liquid import v3_suite as v3
 
 from .events import DIST, D, first
@@ -36,11 +37,25 @@ def unit(q):
     return q / np.maximum(np.linalg.norm(q, axis=-1, keepdims=True), 1e-8)
 
 
+@lru_cache(maxsize=None)
+def _cubic_tensor(l):
+    """Integrate one observed degree for the passive W_l diagnostic."""
+    z, weights = np.polynomial.legendre.leggauss(3 * l // 2 + 1)
+    n = 3 * l + 1
+    phi = np.tile(np.arange(n) * (2 * np.pi / n), len(z))
+    z = np.repeat(z, n)
+    r = np.sqrt(1 - z**2)
+    xyz = np.column_stack((r * np.cos(phi), r * np.sin(phi), z))
+    pairs = np.column_stack((np.zeros(len(z), int), np.arange(1, len(z) + 1)))
+    y = pair_harmonics(np.vstack((np.zeros(3), xyz)), np.full(3, 10.), pairs, SH_NORMS)
+    y = y[1:, l**2:(l + 1)**2]
+    w = np.repeat(weights * (2 * np.pi / n), n)
+    return np.einsum("ni,nj,nk,n->ijk", y, y, y, w, optimize=True)
+
+
 def cubic(q, l):
-    # Normalized third order invariant using the real Gaunt tensor and 3j(0,0,0).
     u = unit(q)
-    ix = slice(None, 9) if l == 4 else slice(9, None)
-    a = gaunt().numpy()[ix, ix, ix]
+    a = _cubic_tensor(l)
     f = math.factorial
     s = 3 * l // 2
     j = (-1) ** s * f(s) / f(s - l) ** 3 * math.sqrt(f(l) ** 3 / f(3 * l + 1))

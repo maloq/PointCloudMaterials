@@ -11,17 +11,18 @@ from .fields import PITCH, SCALES, WIDTH, estimate_r0, grid, project
 FORMAT = "fibwm.spheres.1"
 
 
-def check_clock(steps, md_step_ps):
+def check_clock(steps, md_step_ps, step_ps=STEP_PS):
     steps = np.asarray(steps)
     if (
         steps.ndim < 1
         or steps.shape[-1] < 2
+        or not (np.isfinite(step_ps) and step_ps > 0)
         or not (np.isfinite(steps).all() and np.isfinite(md_step_ps) and md_step_ps > 0)
     ):
         raise ValueError("Missing or invalid timestamps")
     intervals = np.diff(steps.astype(np.float64), axis=-1) * md_step_ps
-    if not np.allclose(intervals, STEP_PS, atol=1e-10, rtol=0):
-        raise ValueError(f"Expected consecutive {STEP_PS} ps MD frames, including segment joins")
+    if not np.allclose(intervals, step_ps, atol=1e-10, rtol=0):
+        raise ValueError(f"Expected consecutive {step_ps} ps MD frames, including segment joins")
 
 
 def read_md(path):
@@ -110,11 +111,11 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
         from . import gpu_fields
         if batch_frames < 1:
             raise ValueError("Expected positive batch_frames")
-        if boxes.ndim == 3:
-            diagonal = boxes.diagonal(axis1=1, axis2=2)
-            if not np.array_equal(boxes, diagonal[:, None] * np.eye(3)):
-                raise ValueError("Triclinic boxes are unsupported")
-            boxes = diagonal.copy()
+    if boxes.ndim == 3:
+        diagonal = boxes.diagonal(axis1=1, axis2=2)
+        if not np.array_equal(boxes, diagonal[:, None] * np.eye(3)):
+            raise ValueError("Triclinic boxes are unsupported")
+        boxes = diagonal.copy()
     check_clock(ticks, md["md_step_ps"])
     if md["split"] not in ("train", "test"):
         raise ValueError("Invalid split")
@@ -123,9 +124,8 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
         or len(ticks) != len(q)
         or not np.isfinite(boxes).all()
         or (boxes <= 0).any()
-        or (device is None and not np.allclose(boxes, boxes[:, :1]))
     ):
-        raise ValueError("Expected isotropic cubic boxes")
+        raise ValueError("Expected positive orthorhombic box lengths")
     width = history + forecast
     last = len(q) - width - 1
     if start < 0 or windows < 1 or start + windows - 1 > last:
@@ -133,13 +133,11 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
     origin = start + history
     if device is None:
         r0 = estimate_r0(q[origin], boxes[origin])
-        side, spacing = grid(boxes[origin], r0, pitch)
     else:
         r0 = gpu_fields.estimate_r0(q[origin], boxes[origin], device=device)
-        # A scalar pitch represents the volume-equivalent cube for orthorhombic MD.
-        length = (float(boxes[origin, 0]) if np.all(boxes[origin] == boxes[origin, 0])
-                  else np.cbrt(boxes[origin].astype(float).prod()))
-        side, spacing = grid(np.full(3, length), r0, pitch)
+    # Both projectors use the MD box, with one volume-equivalent grid pitch.
+    length = np.cbrt(boxes[origin].astype(float).prod())
+    side, spacing = grid(np.full(3, length), r0, pitch)
     rows = np.linspace(start, last, windows, dtype=int)[:, None] + np.arange(width + 1)
     frames, indices = np.unique(rows[:, 1:].ravel(), return_inverse=True)
     fields = np.empty((len(frames), side**3, SCALES, WIDTH), np.float16)

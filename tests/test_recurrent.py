@@ -64,7 +64,6 @@ class RecurrentField(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.step(s, driving=s.env)
         for kw in [
-            dict(memory=True),
             dict(memory=False, motion="signed"),
             dict(memory=False, local_clock=True),
             dict(memory=False, forcing_share=0.1),

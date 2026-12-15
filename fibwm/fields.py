@@ -1,4 +1,4 @@
-"""Two overlapping radial measurements on a periodic cubic box."""
+"""Two overlapping radial measurements on a periodic orthorhombic box."""
 
 import math
 
@@ -124,20 +124,21 @@ def compact(d_over_radius):
 def weights(pos, box, g, *, sigma=None, support=SUPPORT, shift=(0.0, 0.0, 0.0)):
     """Sparse center x atom weights. Distances use the minimum periodic image."""
     box = np.asarray(box, dtype=float)
-    if (
-        box.shape != (3,)
-        or not np.allclose(box, box[0])
-        or not np.isfinite(box).all()
-        or box.min() <= 0
-    ):
-        raise ValueError("Invalid periodic cube")
+    if box.shape != (3,) or not np.isfinite(box).all() or box.min() <= 0:
+        raise ValueError("Invalid periodic box")
     if g < 3 or not np.sqrt(0.75) < support < g / 2:
         raise ValueError("Compact radius must cover cell corners without duplicate images")
     sites = (centers(g) + np.asarray(shift) / g) % 1.0
     x = np.mod(np.asarray(pos, dtype=float), box)
     x = np.where(x == box, 0.0, x)
+    if sigma is None:
+        # Compact support spans one voxel per axis, even in an elongated box.
+        x = x / box
+        box = np.ones(3)
+        radius = support / g
+    else:
+        radius = min(2.75 * sigma, 0.49 * box.min())
     tree = cKDTree(x, boxsize=box)
-    radius = support * box[0] / g if sigma is None else min(2.75 * sigma, 0.49 * box[0])
     pairs = cKDTree(sites * box, boxsize=box).sparse_distance_matrix(
         tree, radius, output_type="coo_matrix"
     )
@@ -175,7 +176,7 @@ def project(pos, prev, box, r0, g):
         # Number density in r0 units uses mass-conserving weights. Angular
         # and kinematic averages are intensive, normalized within each sphere.
         counts = np.asarray(partition(w).sum(axis=1)).ravel()
-        rho = counts * (g * r0 / box[0]) ** 3
+        rho = counts * ((g * r0) ** 3 / box.prod())
         var = np.maximum(avg[:, 50] - avg[:, 0] ** 2, 0)
         values.append(
             np.column_stack(

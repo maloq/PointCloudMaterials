@@ -19,9 +19,9 @@ def crystal_components(x, box, material):
     (next shell at sqrt(2) r_nn). BCC: first 8+6 (second at 1.155 r_nn).
     q4 is weak in BCC, so q6 carries most of the coherence threshold.
     """
-    if material not in ("Al", "Ni", "Fe"):
-        raise ValueError("Expected Al, Ni or Fe")
-    bcc = material == "Fe"
+    if not material or not material.strip():
+        raise ValueError("Expected a material name")
+    bcc = material in ("Fe", "Ta", "W", "V", "Cr", "Mo", "Nb")
     frames, n, _ = x.shape
     size = frames*n
     spacing = (box.prod(1) / n).pow(1/3)

@@ -49,6 +49,21 @@ class BudgetTests(unittest.TestCase):
                         )
                 self.assertGreater(float(total.mean().detach()), 0.7 * k * budget)
 
+    def test_time_grants_with_per_sample_bank(self):
+        for unified in (True, False):
+            m = self.model("time", unified=unified, memory=not unified)
+            a = m.operator.allocation
+            features = torch.randn(2, 125, a.policy.in_features)
+            bank = torch.tensor([[1.], [7.]], requires_grad=True)
+            grant, carry = a.grants(features, bank)
+            self.assertEqual(carry.shape, bank.shape)
+            spent = grant.sum(-1).mean(1, keepdim=True)
+            torch.testing.assert_close(spent + carry, bank + m.cfg.bits)
+            spent.sum().backward()
+            self.assertTrue((bank.grad > 0).all())
+            torch.testing.assert_close(a.grants(features, None),
+                                       a.grants(features, torch.zeros_like(bank)))
+
     def test_gaussian_cost_in_white_coordinates(self):
         m = self.model("space")
         z = m.initialize(self.x, self.pitch)[0]

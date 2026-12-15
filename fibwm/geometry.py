@@ -60,8 +60,8 @@ def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None):
         if torch.is_tensor(atoms):
             if atoms.shape != pitch.shape or atoms.device != pitch.device:
                 raise ValueError("Expected one atom count per history on the pitch device")
-        elif atoms <= 0:
-            raise ValueError("Expected positive atom count")
+        elif atoms < 0:
+            raise ValueError("Expected nonnegative atom count")
     axis = torch.arange(side, device=pitch.device, dtype=torch.float32)
     axis = torch.minimum(axis, side - axis).square()
     d2 = (axis[:, None, None] + axis[None, :, None] + axis[None, None, :]) * pitch[
