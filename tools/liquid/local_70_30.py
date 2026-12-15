@@ -29,22 +29,20 @@ from tools.liquid.gpu_labels import COLUMNS, label_trajectory
 from tools.liquid.pilot import config
 
 HISTORY = 16
-BASE = dict(cap_only=True, lagged_env=True, conditional_prior=True, cage_env=True,
+BASE = dict(cap_only=False, lagged_env=True, conditional_prior=True, cage_env=True,
             coherence_loss=True, products=True, directed=True, physical=True,
-            conserve_mass=True, micro_noise=True, bits=64., allocation="channel")
+            conserve_mass=True, micro_noise=True, bits=None, allocation="none")
 TRAJECTORY = dict(BASE, trajectory_loss=True)
 MULTI_RATE = dict(TRAJECTORY, multi_rate=True)
 ARMS = {
-    "base96": dict(BASE, bits=16.),
-    "v4_traj96": dict(TRAJECTORY, bits=16.),
-    "v4_channel16": dict(MULTI_RATE, bits=16.),
-    "v4_channel96": MULTI_RATE,
-    "v4_space64": dict(MULTI_RATE, allocation="space"),
-    "v4_full96": dict(MULTI_RATE, allocation="space", bits=16.),
-    "v4_tight12": dict(MULTI_RATE, allocation="space", bits=12.),
-    "v4_time96": dict(MULTI_RATE, allocation="time"),
-    "v4_nocap96": dict(MULTI_RATE, cap_only=False, conditional_prior=False,
-                       allocation="none", bits=None),
+    "base96": BASE,
+    "v4_traj96": TRAJECTORY,
+    "v4_full96": MULTI_RATE,
+    "v4_nocap96": dict(MULTI_RATE, conditional_prior=False),
+    "v4_channel16": dict(MULTI_RATE, cap_only=True, allocation="channel", bits=16.),
+    "v4_space16": dict(MULTI_RATE, cap_only=True, allocation="space", bits=16.),
+    "v4_space64": dict(MULTI_RATE, cap_only=True, allocation="space", bits=64.),
+    "v4_time96": dict(MULTI_RATE, cap_only=True, allocation="time", bits=64.),
 }
 
 
@@ -403,7 +401,7 @@ def _save(path, state):
 
 
 def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
-          reader_updates=200, device="cuda", curriculum=False, operator_beta=.002,
+          reader_updates=200, device="cuda", curriculum=False, operator_beta=.015,
           correlation_weight=.3, lr=None):
     out = Path(out)
     rows, steps = _manifest(out)
@@ -661,7 +659,7 @@ def main(argv=None):
             cmd.add_argument("--batch", type=int, default=1)
             cmd.add_argument("--seed", type=int, default=777)
             cmd.add_argument("--curriculum", action="store_true")
-            cmd.add_argument("--operator-beta", type=float, default=.002)
+            cmd.add_argument("--operator-beta", type=float, default=.015)
             cmd.add_argument("--correlation-weight", type=float, default=.3)
             cmd.add_argument("--lr", type=float)
         if name in ("eval", "run"):
