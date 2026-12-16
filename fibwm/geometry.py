@@ -8,6 +8,7 @@ class Geometry(NamedTuple):
     side: int
     radial: torch.Tensor
     color: torch.Tensor
+    inverse_color: torch.Tensor
     inner: torch.Tensor
     pitch: torch.Tensor
     atoms: int | torch.Tensor | None = None
@@ -47,7 +48,7 @@ class Geometry(NamedTuple):
         return self.apply(x, self.color)
 
     def whiten(self, x):
-        return self.apply(x, self.color.reciprocal())
+        return self.apply(x, self.inverse_color)
 
 
 def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None):
@@ -80,10 +81,12 @@ def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None):
 
     w = shell(noise_radius)
     scale = (1 + mix**2 * w.square().sum((1, 2, 3), keepdim=True)).sqrt()
+    color = (1 + mix * spectrum(w)) / scale[..., None]
     return Geometry(
         side,
         spectrum(shell(interaction)),
-        (1 + mix * spectrum(w)) / scale[..., None],
+        color,
+        color.reciprocal(),
         spectrum(shell(interaction * 2 / 3)),
         pitch,
         atoms,

@@ -7,29 +7,34 @@ from torch.nn import functional as F
 from tools.growth.reference import N
 
 
-def descriptors(x, geo):
+def descriptors(x, geo, *, return_q6=False):
     """Rotation invariants of the two l=4,6 fields, with a causal five-frame window.
 
     x includes four context fields. There is no temperature, phase label, elapsed
     time, velocity, system identifier or measured cluster input.
     """
-    assert x.ndim == 5 and x.shape[1] >= 5 and x.shape[-2:] == (2, 44)
+    if x.size(-1) == 44:
+        x = x[..., 19:41]
+    assert x.ndim == 5 and x.shape[1] >= 5 and x.shape[-2:] == (2, 22)
+    angular = x.split((9, 13), -1)
+    norms = [q.norm(dim=-1) for q in angular]
+    unit = [q / n.clamp_min(1e-6).unsqueeze(-1) for q, n in zip(angular, norms)]
+    current_pair = torch.cat([u[:, 4:] for u in unit], -1)
+    rings = geo.inner_neighbors(current_pair.flatten(-2)).unflatten(-1, (2, 22))
     parts = []
-    for q in (x[..., 19:28], x[..., 28:41]):
-        norms = q.norm(dim=-1)
-        u = F.normalize(q, dim=-1, eps=1e-6)
-        ring = geo.inner_neighbors(u[:, 4:].flatten(-2)).unflatten(-1, q.shape[-2:])
+    for n, u, ring in zip(norms, unit, rings.split((9, 13), -1)):
         mean = u.unfold(1, 5, 1).mean(-1)
         current = u[:, 4:]
         parts.extend([
-            norms[:, 4:],
+            n[:, 4:],
             (current * ring).sum(-1),
             ring.norm(dim=-1),
             (current[..., 0, :] * current[..., 1, :]).sum(-1, keepdim=True),
             mean.norm(dim=-1),
             (current * mean).sum(-1),
         ])
-    return torch.cat(parts, dim=-1)
+    features = torch.cat(parts, dim=-1)
+    return (features, unit[1][:, 4:, :, 0].contiguous()) if return_q6 else features
 
 
 class GrowthMeter(nn.Module):

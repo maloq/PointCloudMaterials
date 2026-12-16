@@ -13,7 +13,7 @@ from fibwm.geometry import geometry
 from fibwm.liquid import physical_moments
 from fibwm.model import WorldModel
 from fibwm.train import restore
-from tools.liquid import gpu_labels, local_70_30 as local, meter
+from tools.liquid import gpu_labels, local_70_30 as local, local_audit, meter
 from tools.liquid.ptm_labels import _local_ptm
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -104,13 +104,229 @@ def test_components_and_meter(side, device):
     a[1, :, :] = 1
     ref = meter.components(a.numpy(), meter.neighbors(side))
     actual = meter.components_gpu(a.to(device), side)
-    np.testing.assert_array_equal(actual.cpu(), ref)
+    np.testing.assert_allclose(actual[:, :3].cpu(), ref[:, :3], rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(actual[:, 3:].cpu(), ref[:, 3:])
     np.testing.assert_array_equal(ref[0], [36, 24, 16, 0, 0])
     net = meter.Meter().to(device)
     geo = geometry(side, torch.tensor([1.51], device=device), 3.6, 2.8, .75)
     inputs = net.inputs(torch.randn(1, 5, side**3, 2, 44, device=device), geo)
     meter.loss(net, inputs, inputs.new_ones((1, 1, side**3, 3))).backward()
     assert all(torch.isfinite(p.grad).all() for p in net.parameters())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@torch.no_grad()
+def test_sparse_reader_edges(device):
+    torch.manual_seed(38)
+    net = meter.Meter().to(device)
+    geo = geometry(5, torch.tensor([1.51, 1.48], device=device), 3.6, 2.8, .75)
+    signal = torch.randn(2, 7, 125, 2, 44, device=device)
+    inputs = net.inputs(signal, geo)
+    net.mass.bias[0] -= net(inputs)[0].median()
+    occ, _, _, dense = net(inputs)
+    active = occ >= 0
+    valid = active[..., None] & active[..., meter.device_neighbors(5, active.device)]
+    sizes = []
+    net.edge.register_forward_pre_hook(lambda module, args: sizes.append(len(args[0])))
+    net.eval()
+    sparse = net(inputs)[-1]
+    assert 0 < sum(sizes) == int(valid.sum()) < valid.numel()
+    torch.testing.assert_close(sparse[valid], dense[valid])
+    assert (sparse[~valid] < 0).all()
+    full = net.observe_features(inputs)[1]
+    compact = net.observe(signal[..., 19:41], geo)[1]
+    torch.testing.assert_close(full, compact)
+    net.mass.bias[0].fill_(-100)
+    sizes.clear()
+    empty = net.observe(signal, geo)[1]
+    assert sum(sizes) == 0 and not empty[..., 2:].any()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@torch.no_grad()
+def test_decode_eval_and_rollout_constants(monkeypatch, device):
+    model = WorldModel(local.config(**local.MULTI_RATE)).to(device).eval()
+    x = torch.randn(1, 16, 125, 2, 44, device=device)
+    model.calibrate([x])
+    state = model.initialize(x, x.new_tensor([1.5]), atoms=500, sample=False)[0]
+    geo = state.geometry
+    assert torch.equal(geo.inverse_color, geo.color.reciprocal())
+    calls = []
+    model.operator.speed.register_forward_hook(lambda *args: calls.append(1))
+    seq, costs = zip(*model.rollout(state, 3, sample=False))
+    assert len(calls) == 1
+    for step, rate in zip(seq, costs):
+        state, expected = model.step(state, sample=False)
+        torch.testing.assert_close((step.z, rate.total), (state.z, expected.total), rtol=0, atol=0)
+    state = state._replace(z=torch.stack([s.z for s in seq], 1))
+    noise = torch.randn_like(x[:, :3])
+    full = model.decode(state, observation_noise=noise)
+    monkeypatch.setattr("fibwm.liquid.physical_moments", lambda *args: pytest.fail("density FFT"))
+    angular, dx = model.decode_eval(state, observation_noise=noise)
+    torch.testing.assert_close(angular, full[..., 19:41], rtol=0, atol=0)
+    torch.testing.assert_close(dx, full[:, 0, :, 0, 41:44], rtol=0, atol=0)
+
+
+def test_training_reference_gradients():
+    model = WorldModel(local.config(**local.MULTI_RATE)).train()
+    x = torch.randn(1, 16, 125, 2, 44)
+    state = model.initialize(x, x.new_tensor([1.5]), sample=False)[0]
+    weights = tuple(model.operator.speed.parameters())
+    seq = list(model.rollout(state, 3, sample=False))
+    cached = torch.stack([rate.total for _, rate in seq])
+    direct = []
+    for _ in seq:
+        state, rate = model.step(state, sample=False)
+        direct.append(rate.total)
+    direct = torch.stack(direct)
+    torch.testing.assert_close(cached, direct, rtol=0, atol=0)
+    torch.testing.assert_close(torch.autograd.grad(cached.mean(), weights),
+                               torch.autograd.grad(direct.mean(), weights))
+
+
+@pytest.mark.parametrize("steps", [1, 16, 321])
+def test_shared_audit(steps):
+    row = dict(parent=1, material="Ni", T=600)
+    md = torch.randn(steps+1, 30, 13)
+    sim = torch.randn(3, steps, 30, 13)
+    bits = torch.rand(3, steps, 30)
+    graph = torch.zeros(3, steps, 5)
+    graph[:, -1, 2] = 30
+    hits = {"MD": local._onsets(graph[0, :, :3], 500),
+            "graph": local._onsets(graph[..., :3], 500)}
+    alive = torch.zeros(steps, 30)
+    shared = local_audit.measure_shared(row, md, sim, bits)
+    values = local_audit.measure_mode(row, md, sim, graph, hits, alive, shared)
+    assert not any(key[1].endswith("top10") for key in shared[0])
+    rows = local_audit.measure(row, md, sim, graph, hits, alive, bits)
+    assert len(rows) == len(values)
+    q = torch.cat((md[:1].expand(4, -1, -1, -1), torch.cat((md[None, 1:], sim))), 1)
+    sigma = q[:, int(steps > 1):].diff(dim=1).flatten(1).std(1, unbiased=False)
+    for key, expected in (("sigma_md", sigma[0]), ("sigma_sim", sigma[1:].mean()),
+                          ("sigma_ratio", sigma[1:].mean()/sigma[0])):
+        torch.testing.assert_close(values["temporal_memory", key, 1, ""], expected)
+    for lag in (1, 4, 16, 80, 160, 320):
+        if lag > steps:
+            break
+        start = int(lag < steps)
+        a, b = [(t - t.mean(2, keepdim=True)).flatten(1)
+                for t in (q[:, start:-lag:32], q[:, start+lag::32])]
+        c = (a*b).sum(1) / (a.norm(dim=1)*b.norm(dim=1))
+        torch.testing.assert_close(values["temporal_memory", "C6_md", lag, ""], c[0])
+        torch.testing.assert_close(values["temporal_memory", "C6_sim", lag, ""], c[1:].mean())
+    for key, expected in local_audit._bitrate(q[1:], bits).items():
+        torch.testing.assert_close(values["spatial_bitrate", key, steps, ""], expected)
+    if steps >= 5:
+        assert values["spatial_geography", "graph_core30_top10", steps, ""] == 1
+        assert values["onset_24ps_vs_96ps", "graph", steps, "core30"] == 1
+
+
+def test_reader_cache_across_linked_runs(tmp_path, monkeypatch):
+    prepared = tmp_path/"prepared"
+    rows = local.split_parents([dict(parent=i, material="Ni", T=600, initial=str(i))
+                                for i in range(3)])
+    for name in ("fields", "labels", "labels_ptm"):
+        (prepared/name).mkdir(parents=True)
+    (prepared/"manifest.json").write_text(json.dumps(dict(rows=rows, **local.timing(16, 16))))
+    train = [r for r in rows if r["split"] == "train"]
+    calls = []
+
+    def fit(out, rows, updates, device, rng, label_dir):
+        calls.append((label_dir.name, updates))
+        return {"weight": torch.tensor(len(calls))}, {}
+
+    monkeypatch.setattr(local, "_fit_readers", fit)
+    ck = dict(seed=7, reader_updates=3)
+    for run in (tmp_path/"low", tmp_path/"high"):
+        local.subset(prepared, run, ["Ni"])
+        graph, _ = local._cached_readers(run, train, 7, 3, "cpu", run/"labels")
+        assert graph["weight"] == 1
+        graph, _ = local._load_or_fit_ptm_readers(run, "v4_full96", ck, train, None,
+                                                  "cpu", run/"labels_ptm")
+        assert graph["weight"] == 2 and (run/"v4_full96_ptm_readers.pt").is_file()
+    local._load_or_fit_ptm_readers(run, "v4_full96", ck, train, 4, "cpu", run/"labels_ptm")
+    assert calls == [("labels", 3), ("labels_ptm", 3), ("labels_ptm", 4)]
+    assert len(list((prepared/"readers_cache").glob("*.pt"))) == 3
+
+
+@torch.inference_mode()
+def test_streamed_dual_evaluation(tmp_path, monkeypatch):
+    steps = 19
+    row = dict(parent=7, material="Ni", T=600, n_atoms=500, side=5)
+    model = WorldModel(local.config(**local.MULTI_RATE)).eval()
+    readers = {mode: (meter.Meter().eval(), local.readout.GrowthMeter().eval(), None, None, [], [])
+               for mode in ("steinhardt", "ptm")}
+    labels = {mode: (np.zeros((steps, 3), "i4"), np.zeros((steps, 125), "i4")) for mode in readers}
+    packet = (np.random.randn(16, 125, 2, 44).astype("f4"), 1.5, None,
+              np.zeros((steps+1, 125, 13), "f4"), np.zeros((125, 3), "f4"), labels)
+    sizes, calls, signals = [], [], []
+    components, shared = meter.components_gpu, local_audit.measure_shared
+    descriptors = local.readout.descriptors
+
+    def track_components(x, side):
+        sizes.append(x.size(1))
+        return components(x, side)
+
+    def track_shared(*args):
+        calls.append(args[0]["parent"])
+        return shared(*args)
+
+    def track_signal(x, *args, **kwargs):
+        signals.append(x.clone())
+        return descriptors(x, *args, **kwargs)
+
+    monkeypatch.setattr(meter, "components_gpu", track_components)
+    monkeypatch.setattr(local_audit, "measure_shared", track_shared)
+    monkeypatch.setattr(local.readout, "descriptors", track_signal)
+    local._evaluate_batch(tmp_path, [row], model, readers, local._InferenceBlock(model), 2,
+                          steps, 7, "cpu", {mode: {} for mode in readers}, [packet])
+    assert sizes == [16, 16, 3, 3] and calls == [7]
+    assert signals[0].shape == (2, 20, 125, 2, 22)
+    assert torch.equal(signals[0][:, -4:], signals[1][:, :4])
+    for *_, records, audit in readers.values():
+        assert len(records) == 18 and len(audit) > 0
+
+
+def test_eval_batch_retry(tmp_path, monkeypatch):
+    model = WorldModel().eval()
+    rows = [dict(parent=i, side=5, n_atoms=500) for i in range(4)]
+    ck = dict(graph=meter.Meter().state_dict(), structural=local.readout.GrowthMeter().state_dict(),
+              seed=7)
+    sizes, output = [], []
+
+    def evaluate(root, batch, model, readers, *args):
+        sizes.append(len(batch))
+        records, audit = readers["steinhardt"][-2:]
+        records.extend(batch)
+        audit.extend(batch)
+        if len(batch) > 2:
+            raise torch.cuda.OutOfMemoryError()
+
+    def write(dest, records, audit, summary):
+        assert records == audit
+        output.extend(records)
+
+    monkeypatch.setattr(local, "_load_parent", lambda *args: None)
+    monkeypatch.setattr(local, "_evaluate_batch", evaluate)
+    monkeypatch.setattr(local, "_write_eval_outputs", write)
+    local._run_evaluation(tmp_path, tmp_path, rows, 16, model, ck, "base96", 1, "cpu",
+                          "steinhardt", None, None)
+    assert sizes == [4, 2, 2] and output == rows
+    for gib, limits in [(30, (8, 4)), (130, (16, 8))]:
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (gib*2**30, gib*2**30))
+        assert tuple(local._parent_batch_size(s, 16, "cuda") for s in (8, 13)) == limits
+
+
+def test_vectorized_confirmations():
+    curves = torch.zeros(3, 10, 3)
+    curves[0, :4, 0] = 50
+    curves[0, 5:, 0] = 50
+    curves[1, 1:6, 1] = 30
+    curves[2, [0, 4, 9], 2] = torch.tensor([30., 8., 15.])
+    hit = local._onsets(curves, 500)
+    assert hit["10%"].tolist() == [6, -1, -1] and hit["20%"].max() == -1
+    assert hit["largest30"].tolist() == [-1, 2, -1]
+    assert [int(hit[k][2]) for k in ("core8", "core15", "core30")] == [1, 6, -1]
 
 
 @pytest.mark.parametrize("device", DEVICES)

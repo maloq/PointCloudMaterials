@@ -7,7 +7,7 @@ import math
 import torch
 from torch.nn.functional import normalize
 
-from fibwm.gpu_fields import bond_order, boxes_for, cell_id, pairs
+from fibwm.gpu_fields import bond_order, boxes_for, cell_id, frame_batch, pairs
 from tools.growth.reference import COLUMNS
 from tools.liquid.edges import OFFSETS, device_neighbors, roots
 
@@ -84,13 +84,13 @@ def _local(x, box, side, ids, alive):
 
 @torch.no_grad()
 def label_trajectory(positions, boxes, material, side, *, batch_frames=64, device=None,
-                     return_phase=False, atom_budget=8192):
+                     return_phase=False, atom_budget=None):
     """One COLUMNS row and one [side**3,3] local map per supplied raw frame."""
     xyz = torch.as_tensor(positions, device=device, dtype=torch.float64)
     b = boxes_for(boxes, xyz)
     if side < 3 or batch_frames < 1 or not len(xyz):
         raise ValueError("Invalid label geometry or batch size")
-    block = min(batch_frames, max(1, atom_budget // xyz.size(1)))
+    block = frame_batch(xyz, batch_frames, atom_budget)
     past = torch.zeros(4, xyz.size(1), dtype=torch.long, device=xyz.device)
     targets, local, phases = [], [], []
     for x, box in zip(xyz.split(block), b.split(block)):

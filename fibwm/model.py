@@ -77,6 +77,9 @@ class TimeState(NamedTuple):
 
 
 class WorldModel(nn.Module):
+    center: torch.Tensor
+    scale: torch.Tensor
+
     def __init__(self, cfg=Config()):
         super().__init__()
         self.cfg = cfg
@@ -133,22 +136,44 @@ class WorldModel(nn.Module):
             return TimeState(z, c, geo, z.new_zeros(len(z), 1)), r, b
         return State(z, c, geo), r, b
 
-    def step(self, state, *, sample=True):
+    def step(self, state, *, sample=True, constants=None):
         if isinstance(state, TimeState):
-            z, rate, bank = self.operator(state.z, state.env, state.geometry, sample, bank=state.bank)
+            z, rate, bank = self.operator(state.z, state.env, state.geometry, sample,
+                                          bank=state.bank, constants=constants)
             return state._replace(z=z, bank=bank), rate
-        z, rate = self.operator(*state, sample=sample)
+        z, rate = self.operator(*state, sample=sample, constants=constants)
         return state._replace(z=z), rate
 
     def rollout(self, state, steps, *, sample=True):
+        constants = self.operator.reference_constants(state.env)
         for _ in range(steps):
-            state, rate = self.step(state, sample=sample)
+            state, rate = self.step(state, sample=sample, constants=constants)
             yield state, rate
 
-    def decode_latent(self, z, geometry, *, noise=True, observation_noise=None):
+    def _observation(self, z, geometry, noise, observation_noise):
         x = self.decoder(z, geometry).float()
         if self.cfg.micro_noise and noise:
             x = self.decoder.observe(x, z, observation_noise)
+        return x
+
+    def decode_eval(self, state, *, observation_noise=None):
+        """Return angular fields and first-frame compact displacement for a rollout block."""
+        x = self._observation(state.z, state.geometry, True, observation_noise)
+
+        def physical(v, scale, center):
+            y = v * scale + center
+            # physical_moments only changes channels 0:4. Preserve decode's
+            # normalization round trip on the untouched channels as well.
+            if self.cfg.physical:
+                y = ((y - center) / scale) * scale + center
+            return y
+
+        first = x[:, 0] if x.ndim == 5 else x
+        return (physical(x[..., 19:41], self.scale[:, 19:41], self.center[:, 19:41]),
+                physical(first[..., 0, 41:44], self.scale[0, 41:44], self.center[0, 41:44]))
+
+    def decode_latent(self, z, geometry, *, noise=True, observation_noise=None):
+        x = self._observation(z, geometry, noise, observation_noise)
         if self.cfg.physical:
             from .liquid import physical_moments
             geo = geometry if self.cfg.conserve_mass else None

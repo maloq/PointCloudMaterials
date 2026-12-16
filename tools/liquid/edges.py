@@ -31,10 +31,13 @@ def roots(size, src, dst):
         return p
     # Hook larger roots to smaller roots and shortcut paths. Check convergence
     # periodically instead of synchronizing after every scatter on CUDA.
+    interval = 5
     while True:
-        for _ in range(5):
+        for _ in range(interval):
             a, b = p[src], p[dst]
             p.scatter_reduce_(0, torch.maximum(a, b), torch.minimum(a, b), reduce="amin")
             p = p[p]
         if torch.equal(p[src], p[dst]):
             return p
+        if src.is_cuda:
+            interval = min(16, 2 * interval)

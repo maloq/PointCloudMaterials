@@ -21,25 +21,52 @@ def _ranks(x):
 
 
 def _top10(scores, target):
-    value = scores[:, target, None]
+    value = scores.index_select(1, target.reshape(1))
     slots = round(.1 * scores.size(-1)) - (scores > value).sum(-1)
     return (slots / (scores == value).sum(-1)).clamp(0, 1)
 
 
+def _memories(frames, initial, lags):
+    """Cache only the stride-32 origins and endpoints used by at least one lag."""
+    steps = frames.size(1)
+    # Offsets differing by a multiple of 32 use the same centered frames.
+    cache = {}
+
+    def series(offset):
+        key = offset % 32
+        if key not in cache:
+            x = frames[:, key::32]
+            centered = x - x.mean(2, keepdim=True)
+            cache[key] = centered, centered.square().sum((2, 3))
+        return (v[:, offset//32:] for v in cache[key])
+
+    for lag in lags:
+        if lag == steps:
+            a = initial - initial.mean(1, keepdim=True)
+            aa = a.square().sum((1, 2))
+            b, bb = series(steps - 1)
+            product = (a * b[:, 0]).sum((1, 2))
+        else:
+            b, bb = series(lag)
+            a, aa = series(0)
+            product = (a[:, :b.size(1)] * b).sum((1, 2, 3))
+            aa = aa[:, :b.size(1)].sum(1)
+        yield product / (aa.sqrt() * bb.sum(1).sqrt()).clamp_min(1e-10)
+
+
 def _memory(q, lag):
-    # As in audit.fieldscore, center every frame and pool products over sites,
-    # components and temporal origins (stride 32). Use the prefix for lag == T.
-    start = int(lag < q.size(1) - 1)
-    a, b = q[:, start:-lag:32], q[:, start+lag::32]
-    a = (a - a.mean(2, keepdim=True)).flatten(1)
-    b = (b - b.mean(2, keepdim=True)).flatten(1)
-    return (a * b).sum(1) / (a.norm(dim=1) * b.norm(dim=1)).clamp_min(1e-10)
+    return next(_memories(q[:, 1:], q[:, 0], [lag]))
 
 
-def _bitrate(sim, bits):
-    # Define activity by the realized same-site compact vector increment per draw.
+def _bitrate(sim, bits, *, initial=None, increments=None):
+    # Include the observed prefix in activity even when sigma excludes it.
     n = bits.size(-1)
-    activity = sim.diff(dim=1).square().sum(-1)
+    if increments is None:
+        increments = sim.diff(dim=1)
+    activity = increments.square().sum(-1)
+    if initial is not None:
+        first = (sim[:, :1] - initial).square().sum(-1)
+        activity = torch.cat((first, activity), 1)
     ranked = bits.gather(-1, activity.argsort(-1))
     p = bits / bits.sum(-1, keepdim=True).clamp_min(1e-20)
     entropy = -torch.special.xlogy(p, p).sum(-1) / math.log(n)
@@ -48,64 +75,95 @@ def _bitrate(sim, bits):
                 normalized_entropy=entropy.mean(), step_bits=bits.mean())
 
 
-def _geography(q, graph, hits, alive):
-    md, sim = q[0], q[1:]
+def _field_geography(md, sim):
     lag = min(16, len(md) - 1)
-    magnitude = sim[:, lag].norm(dim=-1)
+    magnitude = sim[:, lag-1].norm(dim=-1)
     maps = torch.stack((md[lag].norm(dim=-1), md[0].norm(dim=-1),
                         magnitude[0], magnitude.mean(0)))
     ranks = _ranks(maps)
     ranks = ranks - ranks.mean(-1, keepdim=True)
     rho = torch.nn.functional.cosine_similarity(ranks[:1], ranks[1:], dim=-1)
+    return maps[1], dict(persistence_copy=rho[0], single_draw=rho[1], ensemble_mean=rho[2])
+
+
+def _event_geography(initial, graph, hits, alive):
     # Local onset times are one-based starts. Confirmations occur four steps later.
     t = hits["graph"]["core30"]
     peak = graph[..., 4].gather(1, (t+3).clamp(0, graph.size(1)-1)[:, None]).flatten().long()
     valid = (t > 0) & (peak >= 0)
-    density = torch.zeros_like(maps[0]).scatter_add_(0, peak.clamp_min(0), valid.float())
+    density = torch.zeros_like(initial).scatter_add_(0, peak.clamp_min(0), valid.float())
     actual = hits["MD"]["core30"]
-    target = alive[(actual+3).clamp(0, len(alive)-1)].argmax()
-    scores = _top10(torch.stack((density, maps[1])), target)
+    frame = (actual+3).clamp(0, len(alive)-1).reshape(1)
+    target = alive.index_select(0, frame).argmax()
+    scores = _top10(torch.stack((density, initial)), target)
     scores = torch.where(actual > 0, scores, torch.nan)
-    return dict(persistence_copy=rho[0], single_draw=rho[1], ensemble_mean=rho[2],
-                graph_core30_top10=scores[0], initial_Q6_top10=scores[1])
+    return dict(graph_core30_top10=scores[0], initial_Q6_top10=scores[1])
 
 
-def measure(row, md, sim, graph, hits, alive, bits):
-    """Only compact q6 and actual per-site costs are retained from free simulation."""
+def _geography(q, graph, hits, alive):
+    initial, fields = _field_geography(q[0], q[1:, 1:])
+    return {**fields, **_event_geography(initial, graph, hits, alive)}
+
+
+def measure_shared(row, md, sim, bits):
+    """Compute field diagnostics once per parent, keeping scalar results on device."""
     steps = sim.size(1)
-    q = torch.cat((md[:1].expand(len(sim)+1, -1, -1, -1),
-                   torch.cat((md[None, 1:], sim), 0)), 1)
     values = {}
+    lag_list = [lag for lag in (1, 4, 16, 80, 160, 320) if lag <= steps]
+    correlations = _memories(md[None, 1:], md[None, 0], lag_list)
+    for lag, c in zip(lag_list, correlations):
+        values["temporal_memory", "C6_md", lag, ""] = c[0]
+    sd_md = md[int(steps > 1):].diff(dim=0).std(unbiased=False)
+    sd_sim = sim.new_zeros(())
+    # Bound temporary increments and centered fields independently of draw count.
+    chunk = max(1, 2**26 // sim[0].numel())
+    for x, rates in zip(sim.split(chunk), bits.split(chunk)):
+        weight = len(x) / len(sim)
+        for lag, c in zip(lag_list, _memories(x, md[None, 0], lag_list)):
+            key = ("temporal_memory", "C6_sim", lag, "")
+            values[key] = values.get(key, 0.) + weight * c.mean()
+        increments = x.diff(dim=1)
+        delta = increments if steps > 1 else x - md[0]
+        sd_sim += weight * delta.flatten(1).std(1, unbiased=False).mean()
+        for metric, value in _bitrate(x, rates, initial=md[0], increments=increments).items():
+            key = ("spatial_bitrate", metric, steps, "")
+            values[key] = values.get(key, 0.) + weight * value
+        del delta, increments
+    values["temporal_memory", "sigma_md", 1, ""] = sd_md
+    values["temporal_memory", "sigma_sim", 1, ""] = sd_sim
+    values["temporal_memory", "sigma_ratio", 1, ""] = torch.where(sd_md > 0, sd_sim / sd_md, torch.nan)
+    initial, fields = _field_geography(md, sim)
+    for metric, value in fields.items():
+        values["spatial_geography", metric, min(16, steps), ""] = value
+    return values, initial
 
-    def add(section, key, n, value, event=""):
-        values[section, key, n, event] = value
 
+def measure_mode(row, md, sim, graph, hits, alive, shared_state):
+    shared, initial = shared_state
+    values = shared.copy()
+    steps = sim.size(1)
     horizons = sorted({240, 960, steps} if steps >= 960 else {max(1, steps//4), steps})
     for n in horizons:
         for event in ("5%", "core30"):
             for name, times in hits.items():
                 t = times[event]
                 rate = ((t > 0) & (t+4 <= n)).float().mean()
-                add("onset_24ps_vs_96ps", name, n, rate, event)
-    # Compare within-rollout increments. Only the one-step smoke case needs t=0.
-    sd = q[:, int(steps > 1):].diff(dim=1).flatten(1).std(1, unbiased=False)
-    add("temporal_memory", "sigma_md", 1, sd[0])
-    add("temporal_memory", "sigma_sim", 1, sd[1:].mean())
-    add("temporal_memory", "sigma_ratio", 1,
-        torch.where(sd[0] > 0, sd[1:].mean() / sd[0], torch.nan))
-    for lag in (1, 4, 16, 80, 160, 320):
-        if lag <= steps:
-            c = _memory(q, lag)
-            add("temporal_memory", "C6_md", lag, c[0])
-            add("temporal_memory", "C6_sim", lag, c[1:].mean())
-    for key, value in _geography(q, graph, hits, alive).items():
-        add("spatial_geography", key, steps if key.endswith("top10") else min(16, steps), value)
-    for key, value in _bitrate(q[1:], bits).items():
-        add("spatial_bitrate", key, steps, value)
-    # One small host transfer per parent for aggregation and sibling comparisons.
+                values["onset_24ps_vs_96ps", name, n, event] = rate
+    for metric, value in _event_geography(initial, graph, hits, alive).items():
+        values["spatial_geography", metric, steps, ""] = value
+    return values
+
+
+def records(row, keys, numbers):
     return [dict(parent=row["parent"], material=row["material"], T=row["T"],
                  section=section, metric=key, steps=n, event=event, value=value)
-            for (section, key, n, event), value in zip(values, torch.stack(list(values.values())).tolist())]
+            for (section, key, n, event), value in zip(keys, numbers, strict=True)]
+
+
+def measure(row, md, sim, graph, hits, alive, bits):
+    shared = measure_shared(row, md, sim, bits)
+    values = measure_mode(row, md, sim, graph, hits, alive, shared)
+    return records(row, values, torch.stack(list(values.values())).tolist())
 
 
 def write(out, records, summary):

@@ -210,8 +210,15 @@ def project(pos, prev, box, r0, g, *, device=None):
     return _project(x, _double(prev, x.device)[None], b, r0, g)[0]
 
 
+def frame_batch(x, batch_frames, atom_budget):
+    if atom_budget is None:
+        large = x.is_cuda and torch.cuda.get_device_properties(x.device).total_memory >= 16 * 2**30
+        atom_budget = 65536 if large else 8192
+    return min(batch_frames, max(1, atom_budget // x.size(1)))
+
+
 def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
-                       batch_frames=64, device="cuda", frames=None, velocities=None):
+                       batch_frames=64, device="cuda", frames=None, velocities=None, atom_budget=None):
     """Return [T-1,side**3,2,44] on device. Default reference is frame zero.
 
     Optionally select raw frame IDs, each paired with its actual predecessor.
@@ -230,8 +237,7 @@ def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
            else torch.as_tensor(frames, device=x.device, dtype=torch.long))
     if not len(ids) or ids.min() < 1 or ids.max() >= len(x):
         raise ValueError("Invalid raw frame selection")
-    cap = 32768 if velocities is not None and x.is_cuda else 8192
-    size = min(batch_frames, max(1, cap // x.size(1)))
+    size = frame_batch(x, batch_frames, atom_budget)
     if velocities is not None:
         velocities = _double(velocities, device)
         if velocities.shape != x.shape:

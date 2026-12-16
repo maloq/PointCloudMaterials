@@ -10,5 +10,5 @@ def group_skill(y, p, m):
     y, p = np.asarray(y, dtype=float), np.asarray(p, dtype=float)
     ref = (y.sum() - y + 0.5) / len(y)
     bs = (p - y) ** 2
-    perm = ((p[None, :] - y[:, None]) ** 2).mean(1)
+    perm = p.var() + (p.mean() - y) ** 2
     return dict(bs=bs, baseline=(ref - y) ** 2, gain=perm - bs)

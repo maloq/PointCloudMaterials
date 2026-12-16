@@ -218,15 +218,19 @@ class Transition(nn.Module):
         if not cfg.multi_rate:
             self.update.init_interactions(cfg)
 
-    def reference(self, z, env, geo=None):
+    def reference_constants(self, env):
         if self.cfg.reference == "independent":
-            return torch.zeros_like(z), z.new_zeros(())
+            return None, env.new_zeros(())
         if not self.cfg.conditional_prior:
-            return self.keep * z, self.log_reference_std
+            return self.keep, self.log_reference_std
         # One positive rate per irrep, shared across space. Same F for q and p.
         rate = self.cfg.rate_ps * torch.exp(4.0 * (self.speed(env).float() / 2).tanh())
         dt = STEP_PS * self.update.lift(rate)[:, None]
-        return torch.exp(-dt) * z, 0.5 * torch.log(-torch.expm1(-2 * dt))
+        return torch.exp(-dt), 0.5 * torch.log(-torch.expm1(-2 * dt))
+
+    def reference(self, z, env, geo=None, *, constants=None):
+        decay, log_std = self.reference_constants(env) if constants is None else constants
+        return (torch.zeros_like(z) if decay is None else decay * z), log_std
 
     def parameters_at(self, z, env, geo, prior=None):
         if self.cfg.multi_rate:
@@ -277,8 +281,8 @@ class Transition(nn.Module):
         log_ratio = diff + ratio @ a.blocks.T
         return (delta.square() + torch.expm1(2 * log_ratio) - 2 * log_ratio).sum(-1) / NATS
 
-    def forward(self, z, env, geo, sample, bank=None):
-        prior = self.reference(z, env, geo)
+    def forward(self, z, env, geo, sample, bank=None, *, constants=None):
+        prior = self.reference(z, env, geo, constants=constants)
         mu, log, features = self.parameters_at(z, env, geo, prior)
         if self.allocation is None:
             return gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior)
