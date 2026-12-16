@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, fields
 import math
 import os
 from pathlib import Path
+import warnings
 
 import torch
 
@@ -198,12 +199,15 @@ def objective(
     return torch.stack((loss, rec, score, rs, rc, ro, corr))
 
 
-def training_panels(paths, device, loader=load, *, executor=None):
+def training_panels(paths, device, loader=load, *, executor=None, mmap=False):
     groups = {}
     specs = []
     seen = set()
+    use_mmap = mmap and loader is load and torch.device(device).type == "cpu"
 
     def read(path):
+        if use_mmap:
+            return loader(path, training=True, mmap=True)
         return loader(path, training=True)
 
     ordered = sorted(map(Path, paths))
@@ -214,7 +218,12 @@ def training_panels(paths, device, loader=load, *, executor=None):
         seen.add(a["seed"])
         specs.append(a)
         key = a["side"]
-        tensor = torch.from_numpy(x).to(device)
+        if use_mmap:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+                tensor = torch.from_numpy(x)
+        else:
+            tensor = torch.from_numpy(x).to(device)
         groups.setdefault(key, []).append((tensor, a["pitch_r0"]))
     if not specs or len({(a["history_fields"], a["target_pitch"]) for a in specs}) != 1:
         raise ValueError("Require one history and one resolution policy")

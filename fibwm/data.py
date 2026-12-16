@@ -1,6 +1,8 @@
 """Read saved MD clocks and convert causal windows to a single field format."""
 
 from pathlib import Path
+import struct
+import zipfile
 
 import numpy as np
 
@@ -177,12 +179,37 @@ def _windows(x, idx):
                 and np.all(np.diff(starts) == stride) and np.all(np.diff(idx, axis=1) == 1)):
             if stride == width:
                 return x[starts[0]:starts[-1]+width].reshape(*idx.shape, *x.shape[1:])
-            windows = np.lib.stride_tricks.sliding_window_view(x, width, axis=0, writeable=True)
+            windows = np.lib.stride_tricks.sliding_window_view(
+                x, width, axis=0, writeable=x.flags.writeable)
             return np.moveaxis(windows[starts[0]:starts[-1]+1:stride], -1, 1)
     return x[idx]
 
 
-def load(path, *, training=False, with_velocity=False):
+def _mmap_member(npz, path, name):
+    """Memory-map an uncompressed .npy member directly inside a ZIP_STORED .npz."""
+    info = npz.zip.getinfo(f"{name}.npy")
+    if info.compress_type != zipfile.ZIP_STORED:
+        return npz[name]
+    with open(path, "rb") as stream:
+        stream.seek(info.header_offset)
+        header = stream.read(30)
+        if len(header) != 30 or header[:4] != b"PK\x03\x04":
+            return npz[name]
+        name_len, extra_len = struct.unpack("<HH", header[26:30])
+        stream.seek(info.header_offset + 30 + name_len + extra_len)
+        version = np.lib.format.read_magic(stream)
+        if version == (1, 0):
+            shape, fortran, dtype = np.lib.format.read_array_header_1_0(stream)
+        elif version == (2, 0):
+            shape, fortran, dtype = np.lib.format.read_array_header_2_0(stream)
+        else:
+            return npz[name]
+        data_offset = stream.tell()
+    return np.memmap(path, dtype=dtype, mode="r", offset=data_offset,
+                     shape=shape, order="F" if fortran else "C")
+
+
+def load(path, *, training=False, with_velocity=False, mmap=False):
     with np.load(path, allow_pickle=False) as a:
         if str(a["format"]) != FORMAT:
             raise ValueError(f"Unknown field format in {path}")
@@ -232,8 +259,9 @@ def load(path, *, training=False, with_velocity=False):
             or not np.array_equal(frames[idx], rows[:, 1:])
         ):
             raise ValueError("Invalid field index")
-        x = a["fields"]
-        if x.shape != (len(frames), meta["side"] ** 3, SCALES, WIDTH) or not _finite_fields(x):
+        x = _mmap_member(a, path, "fields") if mmap else a["fields"]
+        if x.shape != (len(frames), meta["side"] ** 3, SCALES, WIDTH) or (
+                not mmap and not _finite_fields(x)):
             raise ValueError(f"Broken field payload in {path}")
         if not all(
             np.isfinite(meta[k]) and meta[k] > 0
@@ -242,24 +270,25 @@ def load(path, *, training=False, with_velocity=False):
             raise ValueError("Invalid geometry")
         packet = _windows(x, idx), meta, ticks
         if with_velocity:
-            return (*packet, _velocity(a, path, meta))
+            return (*packet, _velocity(a, path, meta, mmap=mmap))
         return packet
 
 
-def load_velocity(path, meta):
+def load_velocity(path, meta, *, mmap=False):
     """Use the field packet's validated index and clock, never a second file/clock."""
     with np.load(path, allow_pickle=False) as a:
-        return _velocity(a, path, meta)
+        return _velocity(a, path, meta, mmap=mmap)
 
 
-def _velocity(a, path, meta):
+def _velocity(a, path, meta, *, mmap=False):
     if ("velocity_format" not in a or str(a["velocity_format"]) != velocity.FORMAT
             or any(a[k].item() != meta[k] for k in ("seed", "side", "split", "md_step_ps"))):
         raise ValueError(f"Missing or mismatched velocity payload in {path}")
     check_clock(a["md_steps"], meta["md_step_ps"])
     idx = a["indices"]
-    v = a["velocity"]
+    v = _mmap_member(a, path, "velocity") if mmap else a["velocity"]
     if (v.shape != (len(a["frame_ids"]), meta["side"]**3, SCALES, velocity.WIDTH)
-            or not _finite_fields(v) or not np.array_equal(a["frame_ids"][idx], a["rows"][:, 1:])):
+            or (not mmap and not _finite_fields(v))
+            or not np.array_equal(a["frame_ids"][idx], a["rows"][:, 1:])):
         raise ValueError(f"Invalid instantaneous velocity mapping in {path}")
     return _windows(v, idx)

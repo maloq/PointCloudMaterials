@@ -333,9 +333,9 @@ def _ptm_dir(out):
     return None
 
 
-def _fields(out, row, *, with_velocity=False):
+def _fields(out, row, *, with_velocity=False, mmap=True):
     packet = data.load(out/"fields"/f"{row['parent']}.npz", training=row["split"] == "train",
-                       with_velocity=with_velocity)
+                       with_velocity=with_velocity, mmap=mmap)
     meta = packet[1]
     if (meta["seed"] != row["parent"] or meta["split"] != row["split"]
             or meta["n_atoms"] != row["n_atoms"] or meta["side"] != row["side"]):
@@ -577,10 +577,12 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
     paths = sorted(out/"fields"/f"{r['parent']}.npz" for r in train_rows)
     velocities = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        specs, groups = training_panels(paths, "cpu", executor=pool)
+        specs, groups = training_panels(paths, "cpu", executor=pool, mmap=True)
         if cfg.velocity != "none":
-            velocities = {sp["seed"]: torch.from_numpy(v) for sp, v in
-                          zip(specs, pool.map(data.load_velocity, paths, specs), strict=True)}
+            def load_v(path, sp):
+                return data.load_velocity(path, sp, mmap=True)
+            velocities = {sp["seed"]: torch.from_numpy(np.array(v, copy=False)) for sp, v in
+                          zip(specs, pool.map(load_v, paths, specs), strict=True)}
     lookup = {row["parent"]: row for row in train_rows}
     sources = defaultdict(list)
     for sp, path in zip(specs, paths, strict=True):
