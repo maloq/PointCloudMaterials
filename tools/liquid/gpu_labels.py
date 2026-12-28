@@ -82,10 +82,49 @@ def _local(x, box, side, ids, alive):
     return torch.stack((count, common, mask), -1)
 
 
+def _targets(sizes, alive, core):
+    tiny = (sizes * ((sizes >= 2) & (sizes < 4))).sum(1)
+    small = (sizes * ((sizes >= 4) & (sizes < 30))).sum(1)
+    large = (sizes * (sizes >= 30)).sum(1)
+    largest = sizes.masked_fill(sizes < 4, 0).amax(1)
+    return torch.stack((small+large, tiny, small, large, largest, alive.sum(1), core), 1)
+
+
+@torch.no_grad()
+def label_trajectories(positions_batch, boxes_batch, material, side, *, batch_frames=256,
+                       atom_budget=1048576, device=None):
+    """Return [replica, time, len(COLUMNS)] labels without voxel maps."""
+    xyz = torch.as_tensor(positions_batch, device=device)
+    boxes = torch.as_tensor(boxes_batch, device=xyz.device)
+    if xyz.ndim != 4 or min(xyz.shape) < 1 or side < 3 or batch_frames < 1:
+        raise ValueError("Invalid label geometry or batch size")
+    replicas, steps, n, _ = xyz.shape
+    if boxes.shape[:2] != (replicas, steps):
+        raise ValueError("Expected one box per replica and frame")
+    block = frame_batch(xyz[0], batch_frames, atom_budget)
+    groups = []
+    for paths, cells in zip(xyz.split(block), boxes.split(block), strict=True):
+        count = len(paths)
+        span = block // count
+        past = torch.zeros(count, 4, n, dtype=torch.long, device=xyz.device)
+        targets = []
+        for x, box in zip(paths.split(span, 1), cells.split(span, 1), strict=True):
+            x = x.flatten(0, 1).double()
+            box = boxes_for(box.flatten(0, 1), x)
+            ids, sizes, _ = crystal_components(x % box[:, None], box, material)
+            # Unfold time before merging frame axes. Each window stays in its own replica.
+            history = torch.cat((past, ids.view(count, -1, n)), 1)
+            alive, core = _survival(history.unfold(1, 5, 1).flatten(0, 1))
+            past = history[:, -4:]
+            targets.append(_targets(sizes, alive, core).view(count, -1, len(COLUMNS)))
+        groups.append(torch.cat(targets, 1))
+    return torch.cat(groups)
+
+
 @torch.no_grad()
 def label_trajectory(positions, boxes, material, side, *, batch_frames=64, device=None,
-                     return_phase=False, atom_budget=None):
-    """One COLUMNS row and one [side**3,3] local map per supplied raw frame."""
+                     return_phase=False, atom_budget=None, return_local=True):
+    """Return COLUMNS rows, optional local maps (None if skipped), and phases if requested."""
     xyz = torch.as_tensor(positions, device=device, dtype=torch.float64)
     b = boxes_for(boxes, xyz)
     if side < 3 or batch_frames < 1 or not len(xyz):
@@ -99,14 +138,10 @@ def label_trajectory(positions, boxes, material, side, *, batch_frames=64, devic
         history = torch.cat((past, ids))
         alive, core = _survival(history.unfold(0, 5, 1))
         past = history[-4:]
-        tiny = (sizes * ((sizes >= 2) & (sizes < 4))).sum(1)
-        small = (sizes * ((sizes >= 4) & (sizes < 30))).sum(1)
-        large = (sizes * (sizes >= 30)).sum(1)
-        largest = sizes.masked_fill(sizes < 4, 0).amax(1)
-        targets.append(torch.stack((small+large, tiny, small, large, largest,
-                                    alive.sum(1), core), 1))
-        local.append(_local(x, box, side, ids, alive))
+        targets.append(_targets(sizes, alive, core))
+        if return_local:
+            local.append(_local(x, box, side, ids, alive))
         if return_phase:
             phases.append(phase)
-    result = torch.cat(targets), torch.cat(local)
+    result = torch.cat(targets), torch.cat(local) if return_local else None
     return (*result, torch.cat(phases)) if return_phase else result

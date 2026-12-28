@@ -3,7 +3,7 @@
 import torch
 from torch.nn import functional as F
 
-from .codes import DIMS
+from .codes import ANGULAR, DIMS
 from .fields import SIGMA
 
 LAGS = (1, 4, 8, 15)
@@ -15,7 +15,8 @@ def history_features(x, *, cage):
         raise ValueError("History descriptors require at least two fields")
     x = x[:, -16:]
     features = []
-    for block in x.split((1,) * 4 + DIMS, -1):
+    obs_scalars = x.size(-1) - ANGULAR
+    for block in x.split((1,) * obs_scalars + DIMS, -1):
         if cage:
             grid = block[:, -1].unflatten(1, (round(x.size(2) ** (1 / 3)),) * 3)
             near = sum(grid.roll(d, axis) for axis in (1, 2, 3) for d in (-1, 1)) / 6
@@ -71,7 +72,7 @@ def density_pair(rho, geo, atoms=None):
 
 
 def physical_moments(x, geo=None, atoms=None):
-    """Enforce intensive constraints. Supplying geometry also couples the densities."""
+    """Constrain the first four moments, leaving chemistry and angular fields intact."""
     coord, rho, msd, var = x[..., :4].split(1, -1)
     first2 = x[..., -3:].square().sum(-1, keepdim=True) / 9
     floor = first2.log1p()

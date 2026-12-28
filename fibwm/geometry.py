@@ -47,6 +47,13 @@ class Geometry(NamedTuple):
     def color_noise(self, x):
         return self.apply(x, self.color)
 
+    def whiten_and_color(self, shift, noise):
+        """Filter the KL displacement and the independent draw in one FFT batch."""
+        pair = torch.stack((shift, noise), 1)
+        masks = torch.stack((self.inverse_color, self.color), 1)
+        shape = masks.shape[:2] + (1,) * (shift.ndim - 3) + masks.shape[2:]
+        return self._inverse(self._spectrum(pair) * masks.view(shape)).unbind(1)
+
     def whiten(self, x):
         return self.apply(x, self.inverse_color)
 

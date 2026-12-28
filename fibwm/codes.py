@@ -73,40 +73,47 @@ class Irreps(nn.Module):
         n = terms.size(-2)
         i, j = gram_indices(n, terms.device)
         with torch.amp.autocast(terms.device.type, enabled=False):
-            # Contract all pairs with the six degree masks in a single GEMM.
+            # Broadcast views save only the original terms for backward, instead
+            # of two full gathers of 21 pairs per site in each MultiRate step.
             terms = terms.to(self.mean.dtype)
-            products = terms.index_select(-2, i) * terms.index_select(-2, j)
-            return (products @ self.mean).flatten(-2)
+            products = terms.unsqueeze(-2) * terms.unsqueeze(-3)
+            return (products @ self.mean)[..., i, j, :].flatten(-2)
 
     def expand(self, w):
         with torch.amp.autocast(w.device.type, enabled=False):
             return w.to(self.blocks.dtype) @ self.blocks.T
 
 
-def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None):
+def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None,
+             cauchy_tau: float | None = None):
     """KL in bits in white coordinates, summed over components.
 
     For a colored code both q and its reference p are pushed through the
     same invertible transform F. The Jacobians cancel. 'sample=False' is a
     diagnostic, not a rate-constrained simulation.
+    cauchy_tau replaces only the quadratic mean cost with a log-Cauchy penalty.
     """
     mu, log_std = mu.float(), log_std.float()
-    std = log_std.exp()
+    noise = log_std.exp() * torch.randn_like(mu) if sample else None
     center, log_scale = (0.0, 0.0) if prior is None else prior
     if prior is not None:
         center, log_scale = center.float(), log_scale.float()
     white = mu - center
     if color is not None:
-        white = color.whiten(white)
+        if sample:
+            white, noise = color.whiten_and_color(white, noise)
+        else:
+            white = color.whiten(white)
     if prior is not None:
         white = white * torch.exp(-log_scale)
     log_ratio = log_std - log_scale
-    kl = (white.square() + torch.expm1(2 * log_ratio) - 2 * log_ratio) * (0.5 / math.log(2.0))
-    if sample:
-        noise = std * torch.randn_like(mu)
-        draw = mu + (noise if color is None else color.color_noise(noise))
+    if cauchy_tau is not None:
+        t2 = float(cauchy_tau) * float(cauchy_tau)
+        drift_term = t2 * torch.log1p(white.square() / t2)
     else:
-        draw = mu
+        drift_term = white.square()
+    kl = (drift_term + torch.expm1(2 * log_ratio) - 2 * log_ratio) * (0.5 / math.log(2.0))
+    draw = mu + noise if sample else mu
     if n_scalar is None:
         return draw, kl.sum(-1)
     return draw, Rate(kl[..., :n_scalar].sum(-1), kl[..., n_scalar:].sum(-1))

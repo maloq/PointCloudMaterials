@@ -71,7 +71,8 @@ def read_segments(source, start, count):
 
 
 def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PITCH,
-            device=None, batch_frames=64, velocities=None):
+            device=None, batch_frames=64, velocities=None, types=None, chem_fields: bool = False,
+            vel_fields: bool = False):
     """Store each selected field once and index causal windows into that sequence."""
     clock = timing(history, forecast)
     q, boxes, ticks = md["positions"], md["box"], md["timesteps"]
@@ -108,17 +109,32 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
     side, spacing = grid(np.full(3, length), r0, pitch)
     rows = np.linspace(start, last, windows, dtype=int)[:, None] + np.arange(width + 1)
     frames, indices = np.unique(rows[:, 1:].ravel(), return_inverse=True)
-    fields = np.empty((len(frames), side**3, SCALES, WIDTH), np.float16)
+    obs_width = WIDTH + 2 * chem_fields + velocity.COLLECTIVE_WIDTH * vel_fields
+    fields = np.empty((len(frames), side**3, SCALES, obs_width), np.float16)
     extra = {}
-    if velocities is not None:
-        if device is None or velocities.shape != q.shape or not np.isfinite(velocities).all():
-            raise ValueError("Expected finite aligned velocities and a tensor projection device")
+    if chem_fields:
+        extra["chem_fields"] = bool(chem_fields)
+        if types is None:
+            types = md.get("atom_types")
+        if types is not None and np.shape(types) == q.shape[:2]:
+            if not (types == types[0]).all():
+                raise ValueError("Atom types changed during trajectory")
+            types = types[0]
+    if vel_fields or velocities is not None:
+        if np.shape(velocities) != q.shape or not np.isfinite(velocities).all():
+            raise ValueError("Expected finite aligned velocities")
+    if vel_fields:
+        extra["vel_fields"] = True
+    elif velocities is not None:
+        if device is None:
+            raise ValueError("Expected a tensor projection device for prefix velocities")
         extra["velocity_format"] = velocity.FORMAT
         extra["velocity"] = np.empty((*fields.shape[:-1], velocity.WIDTH), np.float16)
     if device is None:
         for i, k in enumerate(frames):
             prev = q[k - 1].astype(float) / boxes[k - 1] * boxes[k]
-            fields[i] = project(q[k], prev, boxes[k], r0, side)
+            fields[i] = project(q[k], prev, boxes[k], r0, side, types=types, chem_fields=chem_fields,
+                                vel=velocities[k] if vel_fields else None, vel_fields=vel_fields)
     else:
         # Stream only referenced frames and their true predecessors, including gaps.
         for i in range(0, len(frames), batch_frames):
@@ -127,12 +143,13 @@ def prepare(md, output, *, start=0, history=16, forecast=16, windows=1, pitch=PI
             values = gpu_fields.project_trajectory(
                 q[selected], boxes[selected], r0=r0, side=side, device=device,
                 frames=np.searchsorted(selected, ids), batch_frames=batch_frames,
-                velocities=None if velocities is None else velocities[selected])
+                velocities=None if velocities is None else velocities[selected],
+                types=types, chem_fields=chem_fields, vel_fields=vel_fields)
             values = values.half().cpu().numpy()
-            fields[i:i+len(ids)] = values[..., :WIDTH]
-            if velocities is not None:
-                extra["velocity"][i:i+len(ids)] = values[..., WIDTH:]
-    if not _finite_fields(fields) or (extra and not _finite_fields(extra["velocity"])):
+            fields[i:i+len(ids)] = values[..., :obs_width]
+            if "velocity" in extra:
+                extra["velocity"][i:i+len(ids)] = values[..., obs_width:]
+    if not _finite_fields(fields) or ("velocity" in extra and not _finite_fields(extra["velocity"])):
         raise FloatingPointError(md["source"])
     dest = Path(output)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -209,7 +226,8 @@ def _mmap_member(npz, path, name):
                      shape=shape, order="F" if fortran else "C")
 
 
-def load(path, *, training=False, with_velocity=False, mmap=False):
+def load(path, *, training=False, with_velocity=False, mmap=False, vel_fields: bool = False):
+    """Infer the observation layout from the packet. vel_fields requires a dynamic packet."""
     with np.load(path, allow_pickle=False) as a:
         if str(a["format"]) != FORMAT:
             raise ValueError(f"Unknown field format in {path}")
@@ -260,7 +278,14 @@ def load(path, *, training=False, with_velocity=False, mmap=False):
         ):
             raise ValueError("Invalid field index")
         x = _mmap_member(a, path, "fields") if mmap else a["fields"]
-        if x.shape != (len(frames), meta["side"] ** 3, SCALES, WIDTH) or (
+        for key in ("chem_fields", "vel_fields"):
+            if key in a:
+                meta[key] = bool(a[key].item())
+        if vel_fields and not meta.get("vel_fields"):
+            raise ValueError(f"Missing collective velocity fields in {path}")
+        obs_width = WIDTH + 2 * meta.get("chem_fields", False)
+        obs_width += velocity.COLLECTIVE_WIDTH * meta.get("vel_fields", False)
+        if x.shape != (len(frames), meta["side"] ** 3, SCALES, obs_width) or (
                 not mmap and not _finite_fields(x)):
             raise ValueError(f"Broken field payload in {path}")
         if not all(

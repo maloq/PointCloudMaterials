@@ -174,6 +174,10 @@ def _library():
         + [ptr] * 3
     )
     api.eam_gpu_set_state.argtypes = [ptr] * 5
+    api.eam_gpu_restart_seed.argtypes = [ptr, ct.c_ulonglong]
+    api.eam_gpu_restart_seed.restype = None
+    api.eam_gpu_elapsed_steps.argtypes = [ptr]
+    api.eam_gpu_elapsed_steps.restype = ct.c_longlong
     api.eam_gpu_step_block.argtypes = [ptr, integer, ct.POINTER(_Schedule)]
     api.eam_gpu_eval_forces.argtypes = [ptr] * 6
     api.eam_gpu_get_state.argtypes = [ptr] * 9
@@ -207,6 +211,7 @@ class FastEAMBatchedGPU:
             raise ValueError("invalid batch or atom count")
         if not 0 <= operator.index(seed) < 2**64 or not math.isfinite(skin) or skin <= 0:
             raise ValueError("expected uint64 seed and finite positive skin")
+        self.seed = operator.index(seed)
         if lanes is None:
             # At 2048 atoms retain 512 CTAs. Save shuffles as the batch grows.
             lanes = 32 if n * b < 4096 else 16 if n * b < 16384 else 8 if n * b < 32768 else 4
@@ -265,14 +270,23 @@ class FastEAMBatchedGPU:
     def __exit__(self, *exc):
         self.close()
 
-    def set_state(self, q, v, box, types=None):
-        """Upload state. Alloys require types [N] or [B,N] in zero-based table order."""
+    @property
+    def elapsed_steps(self):
+        """Successful integration steps since the last set_state."""
+        return self._api.eam_gpu_elapsed_steps(self._engine)
+
+    def set_state(self, q, v, box, types=None, *, seed=None):
+        """Restart replicas. By default reset RNGs to the original constructor seed."""
+        restart = self.seed if seed is None else operator.index(seed)
+        if not 0 <= restart < 2**64:
+            raise ValueError("expected uint64 restart seed")
         ids = _atom_types(types, self.batches, self.atoms, self.n_species)
         shape = (self.batches, self.atoms, 3)
         arrays = [
             np.ascontiguousarray(np.broadcast_to(a, dims), dtype=np.float64)
             for a, dims in ((q, shape), (v, shape), (box, (self.batches, 3)))
         ]
+        self._api.eam_gpu_restart_seed(self._engine, restart)
         self._check(self._api.eam_gpu_set_state(self._engine, *_pointers(arrays),
                                                 None if ids is None else ids.ctypes.data))
 

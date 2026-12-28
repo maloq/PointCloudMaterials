@@ -436,3 +436,22 @@ def test_local_uncapped(tmp_path):
             assert model.cfg.bits is None and entry["op_bpc_step"] > 64
         local.evaluate(out, arm=arm, device="cpu", draws=1)
         assert np.isfinite(pd.read_csv(out / "parents.csv").max_bits).all()
+
+
+def test_capped_training_and_detached_run(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "out"
+    raw.mkdir()
+    for seed in (1, 2):
+        write_raw(raw / f"{seed}.npz", seed, 5)
+    common = ["--out", str(out), "--device", "cpu", "--updates", "1", "--reader-updates", "1"]
+    local.main(["run", "--raw", str(raw), "--forecast", "4", "--draws", "1",
+                "--self-rollout-segments", "2", *common])
+    _, ck = restore(out / "v4_full96.pt")
+    assert ck["forecast_steps"] == 4 and ck["self_rollout_segments"] == 2
+    local.main(["train", "--max-horizon", "2", *common])
+    _, ck = restore(out / "v4_full96.pt")
+    assert "self_rollout_segments" not in ck
+    assert ck["forecast_steps"] == 2 and ck["trained_ps"] == .2
+    assert ck["sources"][0]["forecast_steps"] == 4
+    local.evaluate(out, device="cpu", draws=1)
+    assert set(pd.read_csv(out / "parents.csv").forecast_steps) == {4}

@@ -9,13 +9,14 @@ import pandas as pd
 import pytest
 import torch
 
-from fibwm import data, graph, timing, velocity
-from fibwm.codes import ANGULAR, Irreps, gram_indices
+from fibwm import correlation, data, graph, timing, velocity
+from fibwm.codes import ANGULAR, Irreps, gaussian, gram_indices
 from fibwm.correlation import _path_frames
 from fibwm.geometry import geometry
 from fibwm.graph import GraphStep
 from fibwm.model import WorldModel
-from fibwm.train import _checkpoint, amp_context, configure_precision, objective, restore
+from fibwm.train import (amp_context, backward_objective, configure_precision, decode_training,
+                         objective, restore)
 from tools.liquid import local_70_30 as local
 
 
@@ -147,7 +148,7 @@ def test_compiled_v4_checkpoint_and_forward(tmp_path, monkeypatch):
     monkeypatch.setenv("FIBWM_COMPILE", "on")
     graph.compile_hot_paths(model)
     graph.compile_hot_paths(model)
-    assert names == ["Mixing.forward", "MultiRate._relax", "Mixing.forward"]
+    assert names == ["Mixing._mix", "MultiRate._fields", "MultiRate._relax", "Mixing._mix"]
     assert list(model.state_dict()) == list(saved)
     model.load_state_dict(saved, strict=True)
     x = torch.randn(1, 3, 125, 2, 44)
@@ -161,7 +162,8 @@ def test_compiled_v4_checkpoint_and_forward(tmp_path, monkeypatch):
 
     torch.testing.assert_close(run(model), run(reference))
     assert all(getattr(fn, "_fibwm_compiled", False) for fn in (
-        model.encoder.update.forward, model.operator.update._relax, model.decoder.mix.forward))
+        model.encoder.update._mix, model.operator.update._fields,
+        model.operator.update._relax, model.decoder.mix._mix))
     assert list(model.state_dict()) == list(saved)
     WorldModel(cfg).load_state_dict(model.state_dict(), strict=True)
 
@@ -258,9 +260,12 @@ def test_memory_budget(monkeypatch):
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: 0)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (45*gib, 48*gib))
     retained = local._retain_steps("cuda", 8, 2, 960)
-    assert 256 <= retained <= 512
+    assert retained == 720
     assert local._retain_steps("cuda", 8, 2, 7) == 7
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (32*gib, 32*gib))
+    assert local._retain_steps("cuda", 8, 1, 960) == 960
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (30*gib, 32*gib))
+    assert local._retain_steps("cuda", 8, 1, 960) == 960
     assert 0 < local._retain_steps("cuda", 13, 1, 960) < retained
     monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda d: .5)
     assert local._retain_steps("cuda", 13, 1, 960) == 0
@@ -456,3 +461,155 @@ def test_mixed_parent_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(local, "_write_eval_outputs", lambda *args: None)
     local.evaluate(tmp_path, arm="v42_shift", draws=16, device="cpu", labels="both")
     assert groups == [(12, 32), (12, 16), (13, 16)]
+
+
+@pytest.mark.parametrize("side", [5, 8])
+def test_gaussian_single_fft_pair(side, monkeypatch):
+    geo = geometry(side, torch.tensor([1.51, 1.65]), 3.6, 2.8, .75)
+    mu = torch.randn(2, side**3, 88, requires_grad=True)
+    log = torch.randn_like(mu, requires_grad=True)
+    center, prior = torch.randn_like(mu), torch.randn(2, 1, 88)
+    torch.manual_seed(101)
+    draw = mu + geo.color_noise(log.exp() * torch.randn_like(mu))
+    shift = geo.whiten(mu - center) * (-prior).exp()
+    ratio = 2 * (log - prior)
+    bits = (shift.square() + ratio.expm1() - ratio).sum(-1) / (2 * np.log(2.))
+    calls = Counter()
+
+    def track(fn):
+        def apply(*args, **kwargs):
+            calls[fn] += 1
+            return fn(*args, **kwargs)
+        return apply
+
+    for name in ("rfftn", "irfftn"):
+        monkeypatch.setattr(torch.fft, name, track(getattr(torch.fft, name)))
+    torch.manual_seed(101)
+    actual, rate = gaussian(mu, log, True, color=geo, prior=(center, prior))
+    assert list(calls.values()) == [1, 1]
+    torch.testing.assert_close((actual, rate), (draw, bits))
+    torch.testing.assert_close(torch.autograd.grad(actual.mean() + rate.mean(), (mu, log)),
+                               torch.autograd.grad(draw.mean() + bits.mean(), (mu, log)))
+
+
+def test_mixing_fullgraph_ranks():
+    from fibwm.recurrent import Mixing
+
+    cfg = local.config(**local.MULTI_RATE)
+    layer = Mixing(cfg)
+    saved = layer.state_dict()
+    gram_indices(4, torch.device("cpu"))
+    compiled = torch.compile(layer.forward, backend="aot_eager", fullgraph=True)
+    for shape in ((2, 125, 88), (2, 3, 125, 88)):
+        x = torch.randn(shape, requires_grad=True)
+        msg = torch.randn_like(x)
+        actual = compiled(x, msg)
+        assert actual[0].shape == x.shape and actual[1].size(-1) == 0
+        expected = layer(x, msg)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(torch.autograd.grad(actual[0].sum(), x),
+                                   torch.autograd.grad(expected[0].sum(), x))
+    Mixing(cfg).load_state_dict(layer.state_dict(), strict=True)
+    assert saved.keys() == layer.state_dict().keys()
+
+
+@pytest.mark.parametrize("allocation", ["none", "time"])
+def test_detached_self_rollout(monkeypatch, allocation):
+    cfg = local.config(**dict(local.MULTI_RATE, allocation=allocation,
+                              bits=64. if allocation == "time" else None))
+    model = WorldModel(cfg)
+    x = torch.randn(1, 20, 125, 2, 44)
+    pitch = torch.tensor([1.51])
+    starts = []
+    rollout = model.rollout
+
+    def track(state, steps):
+        assert steps == 2
+        if starts:
+            assert all(p.grad is not None for p in model.parameters())
+            assert not state.z.requires_grad and not state.env.requires_grad
+            if allocation == "time":
+                assert not state.bank.requires_grad
+        starts.append(state)
+        return rollout(state, steps)
+
+    monkeypatch.setattr(model, "rollout", track)
+
+    def backward(window, warm):
+        return backward_objective(model, window, pitch, 16, warm=warm, atoms=500,
+                                  correlation_weight=.3, self_rollout_segments=2)
+
+    runner = GraphStep(model, backward)
+    for i in range(2):
+        model.zero_grad(set_to_none=True)
+        starts.clear()
+        torch.manual_seed(97)
+        stats = runner(x, .5, 4)
+        assert not stats.requires_grad and len(starts) == 2
+        assert _grad(model).isfinite().all()
+        if not i:
+            baseline, first = starts[1], stats
+            x[:, 16:] *= 3
+        else:
+            torch.testing.assert_close(starts[1], baseline)
+            torch.testing.assert_close(stats[3:5], first[3:5])
+            assert stats[0] != first[0]
+
+
+def test_segment_metric_and_gradient_scaling():
+    from fibwm.train import _segment
+
+    model = WorldModel(local.config(**local.MULTI_RATE))
+    x, pitch = torch.randn(1, 22, 125, 2, 44), torch.tensor([1.51])
+    opts = dict(atoms=500, warm=.4, correlation_weight=.3)
+    torch.manual_seed(55)
+    end, first = _segment(model, x[:, :19], pitch, 16, **opts)
+    detached = end._replace(z=end.z.detach(), env=end.env.detach())
+    _, second = _segment(model, x[:, 18:], pitch, 1, start=detached, **opts)
+    expected = (first + second) / 2
+    expected[0].backward()
+    grad = _grad(model)
+    model.zero_grad(set_to_none=True)
+    torch.manual_seed(55)
+    result = backward_objective(model, x, pitch, 16, self_rollout_segments=2,
+                                checkpoint_steps=2, **opts)
+    assert torch.equal(second[3:5], torch.zeros(2))
+    torch.testing.assert_close(result[3:5], first[3:5])
+    torch.testing.assert_close(result[[0, 1, 2, 5, 6]], expected[[0, 1, 2, 5, 6]])
+    torch.testing.assert_close(_grad(model), grad)
+
+
+def test_large_decoder_batches_and_cached_truth(monkeypatch):
+    from fibwm.geometry import Geometry
+
+    model = WorldModel(local.config(**local.MULTI_RATE))
+    geo = geometry(5, torch.tensor([1.51, 1.51]), 3.6, 2.8, .75)
+    widths = []
+    model.decoder.register_forward_pre_hook(lambda m, args: widths.append(args[0].size(1)))
+    with torch.no_grad():
+        decode_training(model, torch.randn(2, 258, 125, 88), geo, 16, 257)
+    assert widths == [1, 256, 1]
+    truth = torch.randn(1, 66, 125, 2, 44)
+    pred = torch.randn(2, 66, 125, 2, 44, requires_grad=True)
+    shells, calls = Geometry.shells, []
+
+    def track(self, x):
+        calls.append((len(x), torch.is_grad_enabled()))
+        return shells(self, x)
+
+    monkeypatch.setattr(Geometry, "shells", track)
+    sum(correlation.trajectory_scores(truth, pred, geo)).backward()
+    assert calls == [(1, False), (1, True)]
+    calls.clear()
+    correlation.spatial_coherence_score(truth, pred, geo).backward()
+    assert calls.count((1, False)) == 1
+    assert (2, True) in calls and (1, True) not in calls
+
+
+def test_segment_curriculum():
+    stages = local._stages(1920, 100, 1, True, self_rollout_segments=2)
+    assert [s[0] for s in stages] == [16, 32, 64, 128, 256, 512, 960, 1920]
+    assert sum(s[1] for s in stages) == 100
+    for invalid in (0, -1, 7):
+        with pytest.raises(ValueError):
+            local._stages(1920, 100, 1, True, self_rollout_segments=invalid)

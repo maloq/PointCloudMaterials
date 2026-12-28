@@ -13,8 +13,9 @@ def descriptors(x, geo, *, return_q6=False):
     x includes four context fields. There is no temperature, phase label, elapsed
     time, velocity, system identifier or measured cluster input.
     """
-    if x.size(-1) == 44:
-        x = x[..., 19:41]
+    if x.size(-1) >= 44:
+        off = x.size(-1) - 44
+        x = x[..., 19 + off:41 + off]
     assert x.ndim == 5 and x.shape[1] >= 5 and x.shape[-2:] == (2, 22)
     angular = x.split((9, 13), -1)
     norms = [q.norm(dim=-1) for q in angular]

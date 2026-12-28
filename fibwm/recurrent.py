@@ -4,10 +4,11 @@ import math
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from . import STEP_PS
 from .budget import Allocation, HARD, invert_variance
-from .codes import ANGULAR, DIMS, GROUPS, Irreps, gaussian, network
+from .codes import ANGULAR, DIMS, GROUPS, Irreps, Rate, gaussian, network
 from .liquid import history_features
 
 SCALAR = 8
@@ -68,6 +69,14 @@ class Mixing(FieldBlocks):
         self.register_buffer("expand_mix", groups.T.contiguous(), persistent=False)
 
     def forward(self, h, message, context=None):
+        lead = h.shape[:-1]
+        if context is not None:
+            context = context.flatten(0, -2)
+        out, gates, features = self._mix(h.flatten(0, -2), message.flatten(0, -2), context)
+        return out.view(*lead, -1), gates.view(*lead, self.splits[-1]), features.view(*lead, -1)
+
+    def _mix(self, h, message, context):
+        # Only matrices enter the compiled region, including for time-batched readout.
         s, a, b = h.split(self.layout, -1)
         v, c, d = message.split(self.layout, -1)
         terms = a, b, c, d
@@ -78,9 +87,10 @@ class Mixing(FieldBlocks):
             parts.append(context)
         features = torch.cat(parts, -1)
         raw, w, gates = self.net(features).split(self.splits, -1)
-        w = w.unflatten(-1, (2, 4, GROUPS + 2)).tanh() @ self.expand_mix
+        weights = w.tanh().view(-1, GROUPS + 2) @ self.expand_mix
         inputs = torch.cat((q, last, first), -1)
-        mixed = (w * inputs.unsqueeze(-3)).sum(-2)
+        left, right = weights.view(len(h), 8, -1).chunk(2, 1)
+        mixed = torch.stack(((left * inputs).sum(1), (right * inputs).sum(1)), 1)
         lo, rest, hi, cross_lo, cross_hi = mixed.split((3, ANGULAR - 6, 3, 3, 3), -1)
         angular = torch.cat((lo + cross_lo, rest, hi + cross_hi), -1)
         return torch.cat((raw, angular.flatten(-2)), -1), gates, features
@@ -107,20 +117,27 @@ class MultiRate(FieldBlocks):
 
     def mix(self, raw, angular):
         s, w = raw.split((self.scalars, self.mix_size - self.scalars), -1)
-        w = self.expand(w.unflatten(-1, (2, 6, GROUPS)).tanh())
-        y = (w * angular.unsqueeze(-3)).sum(-2)
-        return torch.cat((s, y.flatten(-2)), -1)
+        weights = self.expand(w.tanh().view(-1, GROUPS))
+        left, right = weights.view(len(raw), 12, ANGULAR).chunk(2, 1)
+        return torch.cat((s, (left * angular).sum(1), (right * angular).sum(1)), -1)
 
-    def forward(self, z, geo, env):
+    def _fields(self, z):
         residual, potential = self.interactions(z)
         fields = [z, self.powers(z)]
         if potential is not None:
             fields.append(potential * z)
+        return residual, potential, torch.cat(fields, -1)
+
+    def forward(self, z, geo, env):
         # Fields, second moments and optional flux share one forward FFT.
-        shells = geo.shells(torch.cat(fields, -1))
+        residual, potential, fields = self._fields(z)
+        shells = geo.shells(fields)
+        widths = [z.size(-1), self.n_blocks]
+        if potential is not None:
+            widths.append(z.size(-1))
         views, variance = [z], []
         for shell in shells:
-            near, second, *flux = shell.split([v.size(-1) for v in fields], -1)
+            near, second, *flux = shell.split(widths, -1)
             views.append(near)
             variance.append((second - self.powers(near)).clamp_min(0))
             if flux:
@@ -130,10 +147,17 @@ class MultiRate(FieldBlocks):
 
     def _relax(self, z, env, views, variance, residual):
         """Deterministic controls and integration, downstream of both FFTs."""
+        lead = z.shape[:-1]
+        env = env[:, None].expand(-1, z.size(1), -1).flatten(0, -2)
+        views = [v.flatten(0, -2) for v in views]
+        variance = [v.flatten(0, -2) for v in variance]
+        z = views[0]
+        if torch.is_tensor(residual):
+            residual = residual.flatten(0, -2)
         terms = [v for field in views for v in field[..., self.scalars:].chunk(2, -1)]
         angular = torch.stack(terms, -2)
         features = torch.cat([*(v[..., :self.scalars] for v in views), self._gram(angular),
-                              *variance, env[:, None].expand(-1, z.size(1), -1)], -1)
+                              *variance, env], -1)
         rates, log, target, drift = self.net(features).split(
             (self.n_blocks, self.n_blocks, self.mix_size, self.mix_size), -1)
         # The projection returns FP32 controls, including the slow rates.
@@ -141,7 +165,150 @@ class MultiRate(FieldBlocks):
         fraction = self.lift(-torch.expm1(-STEP_PS * gamma))
         mu = torch.lerp(z, self.bounded(self.mix(target, angular)), fraction)
         mu = mu + STEP_PS * (0.1 + 0.9 * fraction) * self.bounded(self.mix(drift, angular) + residual)
-        return mu, log, features
+        return mu.view(*lead, -1), log.view(*lead, -1), features.view(*lead, -1)
+
+
+class FreeEnergyLangevin(FieldBlocks):
+    """Local neural potential, isotropic surface tension and stochastic kinetics."""
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.inv_dim = self.scalars + 3 * GROUPS
+        h = cfg.free_energy_width
+        self.w1 = nn.Linear(self.inv_dim + cfg.environment, h)
+        self.w2 = nn.Linear(h, h)
+        self.w3 = nn.Linear(h, 1, bias=False)
+        nn.init.normal_(self.w3.weight, std=.05 / math.sqrt(h))
+        self.kappa_net = network(cfg.environment, cfg.width, 2 * self.n_blocks)
+        self.kin_net = network(self.inv_dim + self.n_blocks + cfg.environment,
+                               cfg.width, 2 * self.n_blocks)
+        self.aux = MultiRate(cfg) if cfg.dynamics == "fe_hybrid" else None
+
+    def _local(self, z):
+        s, a, b = z.split(self.layout, -1)
+        ra = (self.power(a) + 1e-4).sqrt()
+        rb = (self.power(b) + 1e-4).sqrt()
+        return torch.cat((s, ra, rb, (a * b) @ self.mean), -1)
+
+    def _hidden(self, u, env):
+        if env.ndim < u.ndim:
+            env = env.unsqueeze(-2)
+        x = self.w1(torch.cat((u, env.expand(*u.shape[:-1], -1)), -1))
+        return x, self.w2(F.silu(x))
+
+    def local_potential(self, z, env):
+        """Scalar density at each site, excluding the nonlocal shell energy."""
+        with torch.amp.autocast(z.device.type, enabled=False):
+            _, y = self._hidden(self._local(z), env)
+            wall = (.001 / 256) * z.square().sum(-1).square()
+            return self.w3(F.silu(y)).squeeze(-1) + wall
+
+    def _potential_grad(self, z, env, u=None):
+        def dsilu(x):
+            sig = x.sigmoid()
+            return sig * (1 + x * (1 - sig))
+
+        # Keep the analytic derivative and its parameter gradients in FP32.
+        with torch.amp.autocast(z.device.type, enabled=False):
+            if u is None:
+                u = self._local(z)
+            x, y = self._hidden(u, env)
+            gy = dsilu(y) * self.w3.weight[0]
+            gx = dsilu(x) * (gy @ self.w2.weight)
+            gu = gx @ self.w1.weight[:, :self.inv_dim]
+            gs, ga, gb, gc = gu.split((self.scalars, GROUPS, GROUPS, GROUPS), -1)
+            ra, rb, _ = u[..., self.scalars:].chunk(3, -1)
+            _, a, b = z.split(self.layout, -1)
+            # mean.T both broadcasts and divides by 2l+1, unlike expand().
+            cross = gc @ self.mean.T
+            da = a * ((ga / ra) @ self.mean.T) + b * cross
+            db = b * ((gb / rb) @ self.mean.T) + a * cross
+            wall = (.004 / 256) * z.square().sum(-1, keepdim=True) * z
+            return torch.cat((gs, da, db), -1) + wall
+
+    def _limit_force(self, force):
+        # A componentwise nonlinearity would rotate angular blocks incorrectly.
+        def limit(v):
+            r = (self.power(v) / 400).clamp_min(1e-12).sqrt()
+            return v * self.expand(r.tanh() / r)
+
+        s, a, b = force.split(self.layout, -1)
+        return torch.cat((20 * (s / 20).tanh(), limit(a), limit(b)), -1)
+
+    def _step_core(self, z, env, near1, near2):
+        with torch.amp.autocast(z.device.type, enabled=False):
+            u = self._local(z)
+        grad = self._potential_grad(z, env, u)
+        k1, k2 = F.softplus(self.kappa_net(env) - .5).chunk(2, -1)
+        diff = near1 - z
+        surface = self.lift(k1)[:, None] * diff + self.lift(k2)[:, None] * (near2 - z)
+        s, a, b = diff.split(self.layout, -1)
+        features = torch.cat((u, s.abs(), (self.power(a) + 1e-4).sqrt(),
+                              (self.power(b) + 1e-4).sqrt(),
+                              env[:, None].expand(-1, z.size(1), -1)), -1)
+        mob, log = self.kin_net(features).chunk(2, -1)
+        mobility = self.lift((-1.5 + 4 * mob.sigmoid()).exp())
+        delta = self._limit_force(mobility * (surface - grad))
+        return delta, self.lift(-3 + 2.5 * log.tanh()), features
+
+    def forward(self, z, geo, env):
+        delta, log, features = self._step_core(z, env, *geo.shells(z))
+        if self.aux is not None:
+            # MultiRate returns an integrated mean. Convert it back to drift per ps.
+            mu, _, _ = self.aux(z, geo, env)
+            delta = delta + .25 * (mu - z) / STEP_PS
+        return self.bounded(z + STEP_PS * delta), log, features
+
+
+class FlowStepOperator(FieldBlocks):
+    """Conditional rectified flow on one macro interval with frozen context."""
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.steps = cfg.flow_ode_steps
+        inputs = 4 * self.scalars + 36 * GROUPS + 4 + cfg.environment
+        self.net = network(inputs, cfg.width, self.scalars + 2 * 8 * GROUPS)
+
+    def _velocity_core(self, x, tau, z, near1, near2, env):
+        views = (x, z, near1, near2)
+        angular = torch.stack([v for field in views
+                               for v in field[..., self.scalars:].chunk(2, -1)], -2)
+        angle = math.pi * tau
+        time = torch.cat((tau, angle.sin(), angle.cos(), (2 * angle).sin()), -1)
+        features = torch.cat([*(v[..., :self.scalars] for v in views), self._gram(angular),
+                              time.expand(-1, z.size(1), -1),
+                              env[:, None].expand(-1, z.size(1), -1)], -1)
+        raw = self.net(features)
+        weights = self.expand(raw[..., self.scalars:].unflatten(-1, (2, 8, GROUPS)).tanh())
+        mixed = (weights * angular.unsqueeze(-3)).sum(-2).flatten(-2)
+        return self.bounded(torch.cat((raw[..., :self.scalars], mixed), -1))
+
+    def velocity(self, x_tau, tau, z_t, near1, near2, env):
+        if not torch.is_tensor(tau):
+            tau = z_t.new_full((len(z_t), 1, 1), tau)
+        else:
+            tau = tau.reshape(-1, 1, 1).expand(len(z_t), 1, 1)
+        return self._velocity_core(x_tau, tau, z_t, near1, near2, env)
+
+    @staticmethod
+    def _noisy_start(z, geo):
+        return z + geo.color_noise(.35 * torch.randn_like(z))
+
+    def forward(self, z, geo, env, sample=True):
+        near1, near2 = geo.shells(z)
+        x = self._noisy_start(z, geo) if sample else z
+        for k in range(self.steps):
+            x = x + self.velocity(x, k / self.steps, z, near1, near2, env) / self.steps
+        zeros = z.new_zeros(z.shape[:-1])
+        return self.bounded(x), Rate(zeros, zeros)
+
+    def flow_matching_loss(self, z_pairs_start, z_pairs_target, geo, env):
+        z, target = z_pairs_start, z_pairs_target
+        tau = torch.rand(len(z), 1, 1, device=z.device, dtype=z.dtype)
+        x0 = self._noisy_start(z, geo)
+        x = torch.lerp(x0, target, tau)
+        v = self.velocity(x, tau, z, *geo.shells(z), env)
+        return (v - (target - x0)).square().mean()
 
 
 class Prefix(Irreps):
@@ -150,12 +317,13 @@ class Prefix(Irreps):
     def __init__(self, cfg):
         super().__init__()
         self.scalars = cfg.scalars
-        self.encode_scalars = scalar_map(SCALAR, cfg.scalars)
+        self.obs_scalars = cfg.obs_scalars
+        self.encode_scalars = scalar_map(2 * self.obs_scalars, cfg.scalars)
         self.update = Mixing(cfg, gates=cfg.scalars + 2 * GROUPS)
-        summary_size = SCALAR + 3 * GROUPS
+        summary_size = 2 * self.obs_scalars + 3 * GROUPS
         self.noise = network(summary_size, cfg.width, self.update.n_blocks)
         self.environment = network(2 * summary_size, cfg.width, 2 * cfg.environment)
-        observed = 2 * (4 + GROUPS)
+        observed = 2 * (self.obs_scalars + GROUPS)
         if cfg.lagged_env:
             self.lags = nn.Linear(8 * observed, 2 * cfg.environment, bias=False)
             nn.init.zeros_(self.lags.weight)
@@ -163,9 +331,10 @@ class Prefix(Irreps):
             self.cage = nn.Linear(3 * observed, 2 * cfg.environment, bias=False)
             nn.init.zeros_(self.cage.weight)
 
-    def forward(self, x, sample):
-        a, b = x[..., 4:].unbind(-2)
-        summary = torch.cat((x[..., :4].flatten(-2), self.invariants((a, b))), -1)
+    def forward(self, x, sample, *, memory_step=None):
+        a, b = x[..., self.obs_scalars:].unbind(-2)
+        observed = x[..., :self.obs_scalars].flatten(-2)
+        summary = torch.cat((observed, self.invariants((a, b))), -1)
         var, mean = torch.var_mean(summary, dim=(1, 2), unbiased=False)
         stats = torch.cat((mean, (var + 1e-6).sqrt()), -1)
         encoded = self.environment(stats)
@@ -174,16 +343,21 @@ class Prefix(Irreps):
         if hasattr(self, "cage"):
             encoded = encoded + self.cage(history_features(x, cage=True)).float()
         mu, ls = encoded.chunk(2, -1)
-        env, env_cost = gaussian(mu, -1.5 + 2.5 * ls.tanh(), sample)
+        env, env_cost = gaussian(mu, -1.5 + 2.5 * ls.tanh(), sample, cauchy_tau=None)
 
-        scalars = self.encode_scalars(x[..., :4].flatten(-2))
+        scalars = self.encode_scalars(observed)
         obs = torch.cat((scalars, a, b), -1)
         h = torch.zeros_like(obs[:, 0])
+        mz = 0.
         for frame in obs.unbind(1):
             delta, gate, _ = self.update(h, frame)
             h = torch.lerp(h, self.update.bounded(frame + delta), self.update.lift(gate.sigmoid()))
+            if memory_step is not None:
+                mz = memory_step(mz, h)
         log = -2.0 + 2.5 * self.noise(summary[:, -1]).tanh()
-        z, cost = gaussian(h, self.update.lift(log), sample, n_scalar=self.scalars)
+        z, cost = gaussian(h, self.update.lift(log), sample, n_scalar=self.scalars, cauchy_tau=None)
+        if memory_step is not None:
+            return z, env, cost, env_cost, mz
         return z, env, cost, env_cost
 
 
@@ -195,8 +369,14 @@ class Transition(nn.Module):
         self.cfg = cfg
         self.scalars = cfg.scalars
         blocks = cfg.scalars + 2 * GROUPS
-        self.update = (MultiRate(cfg) if cfg.multi_rate else
-                       Mixing(cfg, context=cfg.environment + cfg.scalars, gates=2 * blocks))
+        if cfg.dynamics == "flow_step":
+            self.update = FlowStepOperator(cfg)
+        elif cfg.dynamics in ("free_energy", "fe_hybrid"):
+            self.update = FreeEnergyLangevin(cfg)
+        elif cfg.multi_rate:
+            self.update = MultiRate(cfg)
+        else:
+            self.update = Mixing(cfg, context=cfg.environment + cfg.scalars, gates=2 * blocks)
         self.allocation = (
             Allocation(cfg, self.update.net[0].in_features) if cfg.allocation in HARD else None
         )
@@ -208,20 +388,40 @@ class Transition(nn.Module):
             torch.tensor(0.5 * math.log(-math.expm1(-2 * dt))),
             persistent=False,
         )
-        if cfg.conditional_prior and cfg.reference == "persistence":
+        if cfg.dynamics != "flow_step" and cfg.conditional_prior and cfg.reference == "persistence":
             self.speed = nn.Linear(cfg.environment, blocks)
             nn.init.zeros_(self.speed.weight)
             nn.init.zeros_(self.speed.bias)
             if cfg.multi_rate:
                 with torch.no_grad():
                     self.speed.bias[self.scalars + GROUPS:].fill_(-1.5)
-        if not cfg.multi_rate:
+        if cfg.dynamics == "multirate" and not cfg.multi_rate:
             self.update.init_interactions(cfg)
+        if cfg.quiet_phase_prior and cfg.dynamics == "multirate" and not cfg.drift_free_kl:
+            with torch.random.fork_rng(devices=[]):
+                self.quiet_gate = nn.Linear(blocks, blocks)
+                nn.init.zeros_(self.quiet_gate.weight)
+                nn.init.zeros_(self.quiet_gate.bias)
+        if cfg.mz_modes:
+            # Keep the downstream readout identical for same-seed comparisons.
+            with torch.random.fork_rng(devices=[]):
+                self.mz_out = nn.Linear(4 * cfg.mz_modes, cfg.width)
+                nn.init.zeros_(self.mz_out.weight)
+                nn.init.zeros_(self.mz_out.bias)
+                self.mz_scalar = nn.Linear(cfg.width, cfg.scalars, bias=False)
+
+    def _condition(self, z, mz):
+        if mz is None:
+            return z
+        # Condition the proposal only. The reference law still prices the
+        # full change from the original paid state, including memory effects.
+        delta = self.mz_scalar(self.mz_out(mz)).float()
+        return torch.cat((z[..., :self.scalars] + delta, z[..., self.scalars:]), -1)
 
     def reference_constants(self, env):
         if self.cfg.reference == "independent":
             return None, env.new_zeros(())
-        if not self.cfg.conditional_prior:
+        if not self.cfg.conditional_prior or self.cfg.dynamics == "flow_step":
             return self.keep, self.log_reference_std
         # One positive rate per irrep, shared across space. Same F for q and p.
         rate = self.cfg.rate_ps * torch.exp(4.0 * (self.speed(env).float() / 2).tanh())
@@ -230,9 +430,20 @@ class Transition(nn.Module):
 
     def reference(self, z, env, geo=None, *, constants=None):
         decay, log_std = self.reference_constants(env) if constants is None else constants
+        if self.cfg.drift_free_kl:
+            return z, log_std
+        if hasattr(self, "quiet_gate"):
+            s, a, b = z.detach().split(self.update.layout, -1)
+            act = torch.cat((s.abs(), (self.update.power(a) + 1e-6).sqrt(),
+                             (self.update.power(b) + 1e-6).sqrt()), -1)
+            log_std = log_std + self.update.lift(1.5 * self.quiet_gate(act).float().tanh())
         return (torch.zeros_like(z) if decay is None else decay * z), log_std
 
     def parameters_at(self, z, env, geo, prior=None):
+        if self.cfg.dynamics in ("free_energy", "fe_hybrid"):
+            return self.update(z, geo, env)
+        if self.cfg.dynamics == "flow_step":
+            raise ValueError("A flow transition has no Gaussian proposal parameters")
         if self.cfg.multi_rate:
             mu, log, features = self.update(z, geo, env)
         else:
@@ -265,14 +476,17 @@ class Transition(nn.Module):
         return mu, self.update.lift(-2.0 + 2.5 * log.tanh()), features
 
     @torch.no_grad()
-    def fixed_price(self, z, env, geo, bank=None):
-        """Diagnostic KL per site to the original, environment-independent OU law."""
+    def fixed_price(self, z, env, geo, bank=None, mz=None):
+        """Price the proposal against the original, environment-independent OU law."""
         from .budget import NATS
+        if self.cfg.dynamics == "flow_step":
+            return z.new_zeros(z.shape[:-1])
         a = self.allocation
         center, ls = self.reference(z, env, geo)
-        u, h, features = self.parameters_at(z, env, geo, (center, ls))
+        u, h, features = self.parameters_at(self._condition(z, mz), env, geo, (center, ls))
         if a is None:
-            return gaussian(u, h, False, color=geo, prior=(self.keep * z, self.log_reference_std))[1]
+            return gaussian(u, h, False, color=geo, prior=(self.keep * z, self.log_reference_std),
+                            cauchy_tau=self.cfg.cauchy_tau if self.cfg.drift_free_kl else None)[1]
         u, h = a.coordinates(u, h, geo, center, ls, innovation=self.cfg.innovation)
         shift, ratio = a.limit(u, h, a.grants(features, bank)[0])
         diff = ls - self.log_reference_std
@@ -281,11 +495,14 @@ class Transition(nn.Module):
         log_ratio = diff + ratio @ a.blocks.T
         return (delta.square() + torch.expm1(2 * log_ratio) - 2 * log_ratio).sum(-1) / NATS
 
-    def forward(self, z, env, geo, sample, bank=None, *, constants=None):
+    def forward(self, z, env, geo, sample, bank=None, *, constants=None, mz=None):
+        if self.cfg.dynamics == "flow_step":
+            return self.update(self._condition(z, mz), geo, env, sample)
         prior = self.reference(z, env, geo, constants=constants)
-        mu, log, features = self.parameters_at(z, env, geo, prior)
+        mu, log, features = self.parameters_at(self._condition(z, mz), env, geo, prior)
         if self.allocation is None:
-            return gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior)
+            return gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior,
+                            cauchy_tau=self.cfg.cauchy_tau if self.cfg.drift_free_kl else None)
         # Budget projection and the recomputed KL must share FP32 coordinates.
         with torch.amp.autocast(z.device.type, enabled=False):
             draw, cost, carry = self.allocation(
@@ -298,21 +515,23 @@ class Readout(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.scalars = cfg.scalars
-        self.decode_scalars = scalar_map(cfg.scalars, SCALAR)
+        self.obs_scalars = cfg.obs_scalars
+        self.decode_scalars = scalar_map(cfg.scalars, 2 * self.obs_scalars)
         self.mix = Mixing(cfg)
         if cfg.micro_noise:
             with torch.random.fork_rng(devices=[]):
-                self.micro = nn.Linear(self.scalars, 2 * (4 + GROUPS))
+                self.micro = nn.Linear(self.scalars, 2 * (self.obs_scalars + GROUPS))
                 nn.init.zeros_(self.micro.weight)
                 nn.init.constant_(self.micro.bias, -3.0)
 
     def observe(self, x, z, noise=None):
-        logits = self.micro(z[..., :self.scalars]).float().unflatten(-1, (2, 4 + GROUPS))
-        s = torch.cat((logits[..., :4], self.mix.expand(logits[..., 4:])), -1)
+        n = self.obs_scalars
+        logits = self.micro(z[..., :self.scalars]).float().unflatten(-1, (2, n + GROUPS))
+        s = torch.cat((logits[..., :n], self.mix.expand(logits[..., n:])), -1)
         return x + s.sigmoid() * (torch.randn_like(x) if noise is None else noise)
 
     def forward(self, z, geo):
         delta, _, _ = self.mix(z, geo.neighbors(z))
         s, a, b = (z + delta).split(self.mix.layout, -1)
         s = self.decode_scalars(s)
-        return torch.cat((s.unflatten(-1, (2, 4)), torch.stack((a, b), -2)), -1)
+        return torch.cat((s.unflatten(-1, (2, self.obs_scalars)), torch.stack((a, b), -2)), -1)

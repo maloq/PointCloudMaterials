@@ -39,20 +39,18 @@ class Meter(nn.Module):
             edges = self._edges(h.unsqueeze(-2), h[..., nbr, :], features[..., 22:])
         else:
             active = (occupancy >= 0).reshape(-1, len(nbr))
-            valid = active[..., None] & active[:, nbr]
-            edges = h.new_full(valid.shape, torch.finfo(h.dtype).min)
             nodes = h.reshape(*active.shape, -1)
             source = (features if q6 is None else q6).reshape(*active.shape, -1)
-            # Bound peak scratch space even for a fully occupied crystal.
-            candidates = valid.nonzero()
-            for start in range(0, len(candidates), 262144):
-                k, i, e = candidates[start:start+262144].unbind(-1)
-                j = nbr[i, e]
-                if q6 is None:
-                    cosine = source[k, i, 22 + e]
-                else:
-                    cosine = (source[k, i] * source[k, j]).sum(-1)
-                edges[k, i, e] = self._edges(nodes[k, i], nodes[k, j], cosine)
+            edges = h.new_empty(*active.shape, nbr.size(1))
+            # Fixed-size dense slices avoid a host read of the active edge count.
+            width = max(1, min(256, 131072 // len(nbr)))
+            for start in range(0, len(active), width):
+                sl = slice(start, start + width)
+                valid = active[sl, :, None] & active[sl][:, nbr]
+                u = source[sl]
+                cosine = u[..., 22:] if q6 is None else (u[:, :, None] * u[:, nbr]).sum(-1)
+                logits = self._edges(nodes[sl, :, None], nodes[sl][:, nbr], cosine)
+                edges[sl] = torch.where(valid, logits, torch.finfo(h.dtype).min)
             edges = edges.view(*occupancy.shape, -1)
         return occupancy, 1+F.softplus(count), survive, edges
 
@@ -61,8 +59,12 @@ class Meter(nn.Module):
             f, u = descriptors(x, geo, return_q6=True)
         else:
             f = features
-            u = F.normalize(x[:, 4:, :, 0, 28:41] if x.size(-1) == 44 else x[:, 4:, :, 0, 9:],
-                            dim=-1, eps=1e-6)
+            if x.size(-1) >= 44:
+                off = x.size(-1) - 44
+                x = x[..., 28 + off:41 + off]
+            else:
+                x = x[..., 9:]
+            u = F.normalize(x[:, 4:, :, 0], dim=-1, eps=1e-6)
         nbr=device_neighbors(geo.side, x.device)
         pair=(u.unsqueeze(-2)*u[:,:,nbr]).sum(-1)
         return torch.cat((f,pair),-1)
@@ -199,7 +201,7 @@ if triton is not None:
 def _cuda_components(x, nbr):
     """Optional one-block-per-frame implementation for small CUDA grids."""
     global triton
-    if triton is None or not x.is_cuda or x.size(1) > 16**3 or not x.is_contiguous():
+    if triton is None or not x.is_cuda or x.size(1) > 20**3 or not x.is_contiguous():
         return None
     frames, n, _ = x.shape
     parents = x.new_empty((frames, 2, n), dtype=torch.int32)

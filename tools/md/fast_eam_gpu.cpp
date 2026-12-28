@@ -174,7 +174,11 @@ struct Engine {
             throw;
         }
         check(cuStreamEndCapture(stream, &captured));
+#if CUDA_VERSION >= 12000
         CUresult status = cuGraphInstantiate(&graph, captured, 0);
+#else
+        CUresult status = cuGraphInstantiate(&graph, captured, nullptr, nullptr, 0);
+#endif
         cuGraphDestroy(captured);
         check(status);
     }
@@ -227,6 +231,10 @@ extern "C" int eam_gpu_create(Engine **out, const char *source, int device, int 
         return 0;
     });
 }
+
+// Only the eager initialization kernel reads this seed. Graph replays use each cell's RNG.
+extern "C" void eam_gpu_restart_seed(Engine *e, U64 seed) { e->s.seed = seed; }
+extern "C" long long eam_gpu_elapsed_steps(const Engine *e) { return e->steps; }
 
 extern "C" int eam_gpu_set_state(Engine *e, const double *q, const double *v, const double *box,
                                  const unsigned char *types) {

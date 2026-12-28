@@ -8,7 +8,7 @@ from functools import lru_cache
 
 import torch
 
-from .fields import PITCH, SH_NORMS, SIGMA
+from .fields import PITCH, SH_NORMS, SIGMA, WIDTH
 from . import velocity
 
 
@@ -140,7 +140,30 @@ def bond_order(size, i, j, d, degrees=(1, 2, 3, 4, 6)):
     return q / degree.clamp_min(1), degree
 
 
-def _aggregate(x, b, obs, g, r0, sigma):
+def _chemistry(types, x, i, j, d, cutoff):
+    frames, n = x.shape[:2]
+    chem = x.new_zeros(frames * n, 2)
+    if types is None:
+        return chem
+    types = torch.as_tensor(types, device=x.device)
+    if types.shape != (n,):
+        raise ValueError("Expected one type per atom")
+    low, high = torch.aminmax(types)
+    if low == high:
+        return chem
+    chem[:, 0] = (2 * (types.float() / high.long().clamp_min(1)) - 1).repeat(frames)
+    d2 = d.square().sum(-1)
+    valid = (d2 > 1e-16) & (d2 < cutoff**2)
+    unlike = valid & (types[i % n] != types[j % n])
+    counts = x.new_zeros(frames * n, 2)
+    edges = torch.stack((valid, unlike), 1).to(x.dtype)
+    counts.index_add_(0, i, edges)
+    counts.index_add_(0, j, edges)
+    chem[:, 1] = counts[:, 1] / counts[:, 0].clamp_min(1)
+    return chem
+
+
+def _aggregate(x, b, obs, g, r0, sigma, chem_fields=False, vel_fields: bool = False):
     frames, n, _ = x.shape
     length = b.amin(1)
     radius = length/g if sigma is None else (.49 * length).clamp_max(2.75*sigma)
@@ -180,50 +203,67 @@ def _aggregate(x, b, obs, g, r0, sigma):
     avg = sums[:, 2:] / torch.where(den > 0, den, 1.)
     rho = sums[:, 0].view(frames, -1) * ((g*r0)**3 / b.prod(1))[:, None]
     coord, msd, second, other = avg[:, :43].split((1, 1, 1, 40), -1)
+    end = 45 if chem_fields else 43
+    extras = [avg[:, 43:end]] if chem_fields else []
+    if vel_fields:
+        extras.append(velocity.collective_moments(avg[:, end:]))
     obs = torch.cat((coord-3, rho.reshape(-1, 1), msd.log1p(),
-                     (second-coord.square()).clamp_min_(0), 3*other), -1)
-    if avg.size(-1) > 43:
-        obs = torch.cat((obs, velocity.moments(avg[:, 43:])), -1)
+                     (second-coord.square()).clamp_min_(0), *extras, 3*other), -1)
+    if not vel_fields and avg.size(-1) > end:
+        obs = torch.cat((obs, velocity.moments(avg[:, end:])), -1)
     return obs
 
 
-def _project(x, prev, b, r0, g, velocities=None):
+def _project(x, prev, b, r0, g, velocities=None, *, types=None, chem_fields: bool = False,
+             vel_fields: bool = False):
     if g < 3 or not math.isfinite(r0) or r0 <= 0:
         raise ValueError("Invalid grid or bond scale")
+    if vel_fields and (velocities is None or velocities.shape != x.shape
+                       or not torch.isfinite(velocities).all()):
+        raise ValueError("Expected finite aligned velocities")
     x = x % b[:, None]
     dx = minimum_image(x - prev % b[:, None], b[:, None])
     dx = ((dx - dx.mean(1, keepdim=True))/r0).flatten(0, 1)
-    q, degree = bond_order(len(dx), *pairs(x, b, 1.32*r0))
+    bonds = pairs(x, b, 1.32*r0)
+    q, degree = bond_order(len(dx), *bonds)
+    chemistry = (_chemistry(types, x, *bonds, 1.32*r0),) if chem_fields else ()
     coord = degree * float(SH_NORMS[0, 0])
     obs = torch.cat((coord, dx.square().sum(1, keepdim=True), coord.square(), q,
-                     -dx[:, 1:2], dx[:, 2:], -dx[:, :1]), 1)
+                     -dx[:, 1:2], dx[:, 2:], -dx[:, :1], *chemistry), 1)
     if velocities is not None:
-        obs = torch.cat((obs, velocity.products(velocities).flatten(0, 1)), 1)
-    values = [_aggregate(x, b, obs, g, r0, s) for s in (None, SIGMA*r0)]
+        products = (velocity.collective_products(velocities, *bonds) if vel_fields
+                    else velocity.products(velocities).flatten(0, 1))
+        obs = torch.cat((obs, products), 1)
+    del bonds
+    values = [_aggregate(x, b, obs, g, r0, s, chem_fields, vel_fields) for s in (None, SIGMA*r0)]
     return torch.stack(values, 1).view(len(x), g**3, 2, -1).float()
 
 
-def project(pos, prev, box, r0, g, *, device=None):
-    """One [g**3,2,44] field. prev is already expressed in the current box."""
+def project(pos, prev, box, r0, g, *, device=None, types=None, chem_fields: bool = False,
+            vel=None, vel_fields: bool = False):
+    """One field. prev is already expressed in the current box."""
     x = _double(pos, device)[None]
     b = boxes_for(_double(box, x.device)[None], x)
-    return _project(x, _double(prev, x.device)[None], b, r0, g)[0]
+    v = _double(vel, x.device)[None] if vel_fields and vel is not None else None
+    return _project(x, _double(prev, x.device)[None], b, r0, g, v,
+                    types=types, chem_fields=chem_fields, vel_fields=vel_fields)[0]
 
 
 def frame_batch(x, batch_frames, atom_budget):
     if atom_budget is None:
-        large = x.is_cuda and torch.cuda.get_device_properties(x.device).total_memory >= 16 * 2**30
-        atom_budget = 65536 if large else 8192
+        gib = torch.cuda.get_device_properties(x.device).total_memory / 2**30 if x.is_cuda else 0
+        atom_budget = 262144 if gib >= 24 else 131072 if gib >= 16 else 8192
     return min(batch_frames, max(1, atom_budget // x.size(1)))
 
 
 def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
-                       batch_frames=64, device="cuda", frames=None, velocities=None, atom_budget=None):
-    """Return [T-1,side**3,2,44] on device. Default reference is frame zero.
+                       batch_frames=64, device="cuda", frames=None, velocities=None, atom_budget=None,
+                       types=None, chem_fields: bool = False, vel_fields: bool = False):
+    """Return fields on device. Default reference is frame zero.
 
     Optionally select raw frame IDs, each paired with its actual predecessor.
     data.prepare supplies the last observed history frame's scale and grid.
-    With velocities, append nine aligned input-only features after the usual 44.
+    Velocities supply six dynamic scalars or, by default, nine input-only features.
     """
     x = _double(positions, device)
     b = boxes_for(boxes, x)
@@ -242,10 +282,13 @@ def project_trajectory(positions, boxes, *, r0=None, side=None, pitch=PITCH,
         velocities = _double(velocities, device)
         if velocities.shape != x.shape:
             raise ValueError("Velocities must match raw positions")
-    width = 44 + (velocity.WIDTH if velocities is not None else 0)
+    width = WIDTH + 2 * chem_fields
+    if velocities is not None:
+        width += velocity.COLLECTIVE_WIDTH if vel_fields else velocity.WIDTH
     out = x.new_empty((len(ids), side**3, 2, width), dtype=torch.float32)
     for k, idx in enumerate(ids.split(size)):
         prev = x[idx-1] / b[idx-1, None] * b[idx, None]
         v = None if velocities is None else velocities[idx]
-        out[k*size:k*size+len(idx)] = _project(x[idx], prev, b[idx], r0, side, v)
+        out[k*size:k*size+len(idx)] = _project(x[idx], prev, b[idx], r0, side, v,
+                                                types=types, chem_fields=chem_fields, vel_fields=vel_fields)
     return out

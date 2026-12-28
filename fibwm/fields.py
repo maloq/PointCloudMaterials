@@ -92,7 +92,7 @@ def pair_harmonics(x, box, pairs, norms):
     return sh
 
 
-# Channels 0:4 are scalars. The displacement uses the real l=1 convention (-y,z,-x).
+# Optional chemistry follows the four moments. Displacement is always last (-y,z,-x).
 WIDTH = 44
 SCALES = 2
 PITCH = 1.52
@@ -155,7 +155,27 @@ def partition(w):
     return w.multiply(1.0 / sums).tocsr()
 
 
-def project(pos, prev, box, r0, g):
+def _chemistry(types, x, pairs, d, cutoff):
+    chem = np.zeros((len(x), 2))
+    if types is None:
+        return chem
+    types = np.asarray(types)
+    if types.shape != (len(x),):
+        raise ValueError("Expected one type per atom")
+    if types.min() == types.max():
+        return chem
+    chem[:, 0] = 2 * (types.astype(np.float32) / max(int(types.max()), 1)) - 1
+    # query_pairs includes the boundary. Chemistry uses a strict shell cutoff.
+    d2 = np.einsum("ij,ij->i", d, d)
+    bonds = pairs[(d2 > 1e-16) & (d2 < cutoff**2)]
+    unlike = bonds[types[bonds[:, 0]] != types[bonds[:, 1]]]
+    degree = np.bincount(bonds.ravel(), minlength=len(x))
+    chem[:, 1] = np.bincount(unlike.ravel(), minlength=len(x)) / np.maximum(degree, 1)
+    return chem
+
+
+def project(pos, prev, box, r0, g, *, types=None, chem_fields: bool = False,
+            vel=None, vel_fields: bool = False):
     """prev is expressed in the current box. Both scales share one set of bonds."""
     box = np.asarray(box, dtype=float)
     x = np.mod(np.asarray(pos, dtype=float), box)
@@ -164,8 +184,23 @@ def project(pos, prev, box, r0, g):
     dx = (dx - dx.mean(0)) / r0
     pairs = cKDTree(x, boxsize=box).query_pairs(1.32 * r0, output_type="ndarray")
     sh = pair_harmonics(x, box, pairs, SH_NORMS)
+    extra = []
+    if chem_fields or vel_fields:
+        i, j = pairs.T
+        d = x[j] - x[i]
+        d -= box * np.rint(d / box)
+    if chem_fields:
+        extra.append(_chemistry(types, x, pairs, d, 1.32 * r0))
+    if vel_fields:
+        import torch
+        from . import velocity
+        if np.shape(vel) != x.shape or not np.isfinite(vel).all():
+            raise ValueError("Expected finite aligned velocities")
+        v = torch.as_tensor(np.ascontiguousarray(vel), dtype=torch.double)
+        extra.append(velocity.collective_products(v, *map(torch.from_numpy, (i, j, d))).numpy())
     obs = np.column_stack(
-        (sh, np.einsum("ij,ij->i", dx, dx), sh[:, 0] ** 2, -dx[:, 1], dx[:, 2], -dx[:, 0])
+        (sh, np.einsum("ij,ij->i", dx, dx), sh[:, 0] ** 2, -dx[:, 1], dx[:, 2], -dx[:, 0],
+         *extra)
     )
     values = []
     for sigma in (None, SIGMA * r0):
@@ -178,9 +213,13 @@ def project(pos, prev, box, r0, g):
         counts = np.asarray(partition(w).sum(axis=1)).ravel()
         rho = counts * ((g * r0) ** 3 / box.prod())
         var = np.maximum(avg[:, 50] - avg[:, 0] ** 2, 0)
+        extras = [avg[:, 54:56]] if chem_fields else []
+        if vel_fields:
+            linear = torch.from_numpy(avg[:, 54 + 2 * chem_fields:])
+            extras.append(velocity.collective_moments(linear).numpy())
         values.append(
             np.column_stack(
-                (raw[:, 0], rho, np.log1p(avg[:, 49]), var, raw[:, 1:], 3 * avg[:, 51:54])
+                (raw[:, 0], rho, np.log1p(avg[:, 49]), var, *extras, raw[:, 1:], 3 * avg[:, 51:54])
             )
         )
     return np.stack(values, axis=1).astype(np.float32)

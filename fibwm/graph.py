@@ -73,11 +73,23 @@ def compile_hot_paths(model):
         if hasattr(cfg, "accumulated_cache_size_limit"):
             cfg.accumulated_cache_size_limit = max(int(cfg.accumulated_cache_size_limit), 256)
     # Materialize all index buffers outside Dynamo and graph capture.
-    for n in (2, 4, 6):
+    for n in (2, 4, 6, 8):
         gram_indices(n, model.center.device)
-    _compile_method(model.encoder.update, "forward")
-    _compile_method(model.operator.update, "_relax" if model.cfg.multi_rate else "forward")
-    _compile_method(model.decoder.mix, "forward")
+    _compile_method(model.encoder.update, "_mix")
+    update = model.operator.update
+    if model.cfg.dynamics == "flow_step":
+        _compile_method(update, "_velocity_core")
+    elif model.cfg.dynamics in ("free_energy", "fe_hybrid"):
+        _compile_method(update, "_step_core")
+        if update.aux is not None:
+            _compile_method(update.aux, "_fields")
+            _compile_method(update.aux, "_relax")
+    elif model.cfg.multi_rate:
+        _compile_method(update, "_fields")
+        _compile_method(update, "_relax")
+    else:
+        _compile_method(update, "_mix")
+    _compile_method(model.decoder.mix, "_mix")
 
 
 def graphs_enabled():

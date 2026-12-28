@@ -116,7 +116,7 @@ def test_components_and_meter(side, device):
 
 @pytest.mark.parametrize("device", DEVICES)
 @torch.no_grad()
-def test_sparse_reader_edges(device):
+def test_dense_reader_edges(device, monkeypatch):
     torch.manual_seed(38)
     net = meter.Meter().to(device)
     geo = geometry(5, torch.tensor([1.51, 1.48], device=device), 3.6, 2.8, .75)
@@ -126,20 +126,24 @@ def test_sparse_reader_edges(device):
     occ, _, _, dense = net(inputs)
     active = occ >= 0
     valid = active[..., None] & active[..., meter.device_neighbors(5, active.device)]
-    sizes = []
-    net.edge.register_forward_pre_hook(lambda module, args: sizes.append(len(args[0])))
+    k, t, i, e = valid.nonzero(as_tuple=True)
+    nodes = net.node(((inputs[..., :22] - net.center) / net.scale).clamp(-8, 8))
+    j = meter.device_neighbors(5, active.device)[i, e]
+    expected = torch.full_like(dense, torch.finfo(dense.dtype).min)
+    expected[k, t, i, e] = net._edges(nodes[k, t, i], nodes[k, t, j], inputs[k, t, i, 22+e])
+    assert 0 < len(k) < valid.numel()
     net.eval()
-    sparse = net(inputs)[-1]
-    assert 0 < sum(sizes) == int(valid.sum()) < valid.numel()
-    torch.testing.assert_close(sparse[valid], dense[valid])
-    assert (sparse[~valid] < 0).all()
+    monkeypatch.setattr(torch.Tensor, "nonzero", lambda *args: pytest.fail("blocking nonzero"))
+    actual = net(inputs)[-1]
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(actual, torch.where(valid, dense, torch.finfo(dense.dtype).min),
+                               atol=0, rtol=0)
     full = net.observe_features(inputs)[1]
     compact = net.observe(signal[..., 19:41], geo)[1]
     torch.testing.assert_close(full, compact)
     net.mass.bias[0].fill_(-100)
-    sizes.clear()
     empty = net.observe(signal, geo)[1]
-    assert sum(sizes) == 0 and not empty[..., 2:].any()
+    assert not empty[..., 2:].any()
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -251,7 +255,7 @@ def test_reader_cache_across_linked_runs(tmp_path, monkeypatch):
 
 @torch.inference_mode()
 def test_streamed_dual_evaluation(tmp_path, monkeypatch):
-    steps = 19
+    steps = 67
     row = dict(parent=7, material="Ni", T=600, n_atoms=500, side=5)
     model = WorldModel(local.config(**local.MULTI_RATE)).eval()
     readers = {mode: (meter.Meter().eval(), local.readout.GrowthMeter().eval(), None, None, [], [])
@@ -278,10 +282,10 @@ def test_streamed_dual_evaluation(tmp_path, monkeypatch):
     monkeypatch.setattr(meter, "components_gpu", track_components)
     monkeypatch.setattr(local_audit, "measure_shared", track_shared)
     monkeypatch.setattr(local.readout, "descriptors", track_signal)
-    local._evaluate_batch(tmp_path, [row], model, readers, local._InferenceBlock(model), 2,
+    local._evaluate_batch(tmp_path, [row], model, readers, local._InferenceBlock(model, steps), 2,
                           steps, 7, "cpu", {mode: {} for mode in readers}, [packet])
-    assert sizes == [16, 16, 3, 3] and calls == [7]
-    assert signals[0].shape == (2, 20, 125, 2, 22)
+    assert sizes == [64, 64, 3, 3] and calls == [7]
+    assert signals[0].shape == (2, 68, 125, 2, 22)
     assert torch.equal(signals[0][:, -4:], signals[1][:, :4])
     for *_, records, audit in readers.values():
         assert len(records) == 18 and len(audit) > 0
