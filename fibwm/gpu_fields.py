@@ -43,6 +43,10 @@ def estimate_r0(positions, box, *, device=None):
     n = len(x)
     if n < 2:
         raise ValueError("At least two atoms required")
+    if n > 512:
+        # Stable least-significant-key first matches fields' (x, y, z) lexsort.
+        for axis in (2, 1, 0):
+            x = x[x[:, axis].argsort(stable=True)]
     k = min(n, 512)
     # Match the float64 linspace followed by integer truncation in NumPy.
     ids = (torch.arange(k, device=x.device, dtype=x.dtype) * ((n - 1) / (k - 1))).long()

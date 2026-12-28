@@ -262,18 +262,40 @@ def _flow_loss(model, x, h, geo):
     return model.operator.update.flow_matching_loss(z0, z1, pairs, env0)
 
 
-def _psr_losses(model, features, target, decoded, reduce):
-    """Predict t+1 from t. Each consistency target comes from the opposite draw."""
+def _psr_losses(model, features, target, decoded, reduce, *, geo=None):
+    """Predict t+1 from t using two independent trajectories per history."""
     ma, mb = model.psr_head(features).float().chunk(2)
-    truth = model.rff_probes(target)
-    if decoded.size(1) > 64 and decoded.requires_grad:
-        probes = _checkpoint(model.rff_probes, decoded)
-    else:
-        probes = model.rff_probes(decoded)
-    a, b = probes.chunk(2)
+
+    def probes(x):
+        if model.cfg.psr_local:
+            # Bound FFT temporaries and save only the inputs for backward.
+            width = max(1, 131072 // (len(x) * x.size(2)))
+            fn = model.rff_probes
+            return torch.cat([_checkpoint(fn, part, geo) if part.requires_grad else fn(part, geo)
+                              for part in x.split(width, 1)], 1)
+        if x.size(1) > 64 and x.requires_grad:
+            return _checkpoint(model.rff_probes, x)
+        return model.rff_probes(x)
+
+    truth = probes(target)
+    a, b = probes(decoded).chunk(2)
+    if model.cfg.psr_unbiased:
+        # Square unbounded head residuals. Only the bounded cross-draw
+        # probe score should backpropagate through the decoded targets.
+        supervised = .5 * (reduce((ma - truth).square()) + reduce((mb - truth).square()))
+        consistency = .5 * (reduce((ma - a.detach()).square()) + reduce((mb - b.detach()).square()))
+        mmd = .25 * reduce((a - truth) * (b - truth))
+        return supervised, consistency, mmd
     supervised = .5 * (reduce((ma - truth).square()) + reduce((mb - truth).square()))
     consistency = .5 * (reduce((ma - b).square()) + reduce((mb - a).square()))
     return supervised, consistency
+
+
+def _spatial_weights(initial, t, history, floor):
+    # The v6.1 time constant is 16 operator steps (1.6 ps), even for a
+    # shortened prefix. Archived runs use the supplied history length.
+    decay = floor + (1 - floor) * torch.exp(-t / 16) if floor else torch.exp(-t / history)
+    return 1 + (initial[:, None] - 1) * decay[None, :, None]
 
 
 def _segment(
@@ -315,7 +337,7 @@ def _segment(
         if spatial_weight is None:
             spatial_weight = x.new_ones(len(x), x.size(2), dtype=torch.float32)
         t = torch.arange(1, steps + 1, device=x.device, dtype=torch.float32) + law.offset
-        spatial = 1 + (spatial_weight[:, None] - 1) * torch.exp(-t / law.history)[None, :, None]
+        spatial = _spatial_weights(spatial_weight, t, law.history, model.cfg.spatial_weight_floor)
 
     def reduce(values):
         values = values.float()
@@ -404,7 +426,7 @@ def _segment(
                 + correlation_weight * corr)
     if psr is not None:
         terms = _psr_losses(model, torch.stack(psr, 1), full_target[:, 1:],
-                            full_decoded[:, 1:], reduce)
+                            full_decoded[:, 1:], reduce, geo=start.geometry)
         loss = loss + model.cfg.psr_loss_weight * sum(terms)
     if model.cfg.dynamics == "flow_step" and model.cfg.flow_loss_weight:
         loss = loss + model.cfg.flow_loss_weight * _flow_loss(model, x, h, start.geometry)

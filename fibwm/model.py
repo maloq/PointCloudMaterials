@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from . import STEP_PS
 from .codes import ANGULAR, DIMS, GROUPS, Rate
-from .measure import pooled_features
+from .measure import local_features, pooled_features
 from .recurrent import Prefix, Transition, Readout
 from .fields import SCALES
 from .geometry import Geometry, geometry
@@ -60,6 +60,12 @@ class Config:
     dopt_weight: float = 0.0
     mz_modes: int = 0
     psr_loss_weight: float = 0.0
+    psr_unbiased: bool = False
+    psr_local: bool = False
+    balanced_drift_kl: bool = False
+    steerable_shells: bool = False
+    mz_steady_init: bool = False
+    spatial_weight_floor: float = 0.0
 
     @property
     def obs_scalars(self):
@@ -80,6 +86,13 @@ class Config:
                 raise ValueError(f"{key} must be a nonnegative integer")
         if not 0 <= self.kl_floor <= 1:
             raise ValueError("kl_floor must be in [0, 1]")
+        if not 0 <= self.spatial_weight_floor <= 1:
+            raise ValueError("spatial_weight_floor must be in [0, 1]")
+        if self.balanced_drift_kl and self.allocation != "none":
+            raise ValueError("Hard budgets require the whitened drift KL")
+        uses_multirate = self.dynamics == "fe_hybrid" or (self.dynamics == "multirate" and self.multi_rate)
+        if self.steerable_shells and not uses_multirate:
+            raise ValueError("steerable_shells requires MultiRate")
         for key in ("flow_loss_weight", "dist_loss_weight", "path_loss_weight", "cagrad_phi",
                     "dopt_weight", "psr_loss_weight"):
             value = getattr(self, key)
@@ -171,6 +184,8 @@ class WorldModel(nn.Module):
 
     def _memory_step(self, mz, z):
         drive = self.mz_in(self.state_features(self._invariants(z))).float()
+        if mz is None:
+            return drive
         return self.mz_decay * mz + (1 - self.mz_decay) * drive
 
     def psr_features(self, state):
@@ -179,10 +194,14 @@ class WorldModel(nn.Module):
             pooled = torch.cat((pooled, state.mz.mean(-2)), -1)
         return pooled
 
-    def rff_probes(self, x):
+    def rff_probes(self, x, geo=None):
+        if self.cfg.psr_local and geo is None:
+            raise ValueError("Local PSR probes require the history geometry")
         with torch.amp.autocast(x.device.type, enabled=False):
-            angle = pooled_features(x) @ self.psr_omega + self.psr_phase
-            return torch.cat((angle.cos(), angle.sin()), -1)
+            features = local_features(x, geo) if self.cfg.psr_local else pooled_features(x)
+            angle = features @ self.psr_omega + self.psr_phase
+            probes = torch.cat((angle.cos(), angle.sin()), -1)
+            return probes.mean(-2) if self.cfg.psr_local else probes
 
     @torch.no_grad()
     def calibrate(self, sources):
@@ -221,7 +240,8 @@ class WorldModel(nn.Module):
         if g**3 != history.shape[2] or pitch_r0.shape != (len(history),):
             raise ValueError("Inconsistent cube geometry")
         cfg = self.cfg
-        geo = geometry(g, pitch_r0, cfg.interaction_r0, cfg.noise_r0, cfg.noise_mix, atoms=atoms)
+        geo = geometry(g, pitch_r0, cfg.interaction_r0, cfg.noise_r0, cfg.noise_mix,
+                       atoms=atoms, steerable_shells=cfg.steerable_shells)
         if cfg.conserve_mass:
             from .liquid import density_kernel
             geo = geo._replace(density_kernel=density_kernel(geo))

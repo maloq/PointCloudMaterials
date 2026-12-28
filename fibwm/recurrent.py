@@ -110,6 +110,17 @@ class MultiRate(FieldBlocks):
             rate[self.scalars:self.scalars + GROUPS].add_(.7)
             rate[self.scalars + GROUPS:].sub_(1.5)
         self.init_interactions(cfg)
+        if cfg.steerable_shells:
+            # Share the spectral transform between the two angular families.
+            self.steer_in = nn.Linear(self.scalars, GROUPS, bias=False)
+            self.steer_out = nn.Linear(GROUPS, self.scalars, bias=False)
+            self.steer_mix = nn.Parameter(torch.full((4, GROUPS), .5))
+
+    def _steer(self, z, geo):
+        scalar, a, b = z.split(self.layout, -1)
+        ia, ib, oa, ob = self.expand(self.steer_mix).unbind()
+        div, grad = geo.steer(self.steer_in(scalar).float(), ia * a + ib * b)
+        return torch.cat((self.steer_out(div).float(), oa * grad, ob * grad), -1)
 
     def powers(self, z):
         s, a, b = z.split(self.layout, -1)
@@ -131,6 +142,8 @@ class MultiRate(FieldBlocks):
     def forward(self, z, geo, env):
         # Fields, second moments and optional flux share one forward FFT.
         residual, potential, fields = self._fields(z)
+        if hasattr(self, "steer_in"):
+            residual = residual + self._steer(z, geo)
         shells = geo.shells(fields)
         widths = [z.size(-1), self.n_blocks]
         if potential is not None:
@@ -318,6 +331,7 @@ class Prefix(Irreps):
         super().__init__()
         self.scalars = cfg.scalars
         self.obs_scalars = cfg.obs_scalars
+        self.mz_steady_init = cfg.mz_steady_init
         self.encode_scalars = scalar_map(2 * self.obs_scalars, cfg.scalars)
         self.update = Mixing(cfg, gates=cfg.scalars + 2 * GROUPS)
         summary_size = 2 * self.obs_scalars + 3 * GROUPS
@@ -348,7 +362,7 @@ class Prefix(Irreps):
         scalars = self.encode_scalars(observed)
         obs = torch.cat((scalars, a, b), -1)
         h = torch.zeros_like(obs[:, 0])
-        mz = 0.
+        mz = None if self.mz_steady_init else 0.
         for frame in obs.unbind(1):
             delta, gate, _ = self.update(h, frame)
             h = torch.lerp(h, self.update.bounded(frame + delta), self.update.lift(gate.sigmoid()))
@@ -486,6 +500,7 @@ class Transition(nn.Module):
         u, h, features = self.parameters_at(self._condition(z, mz), env, geo, (center, ls))
         if a is None:
             return gaussian(u, h, False, color=geo, prior=(self.keep * z, self.log_reference_std),
+                            balanced_drift_kl=self.cfg.balanced_drift_kl,
                             cauchy_tau=self.cfg.cauchy_tau if self.cfg.drift_free_kl else None)[1]
         u, h = a.coordinates(u, h, geo, center, ls, innovation=self.cfg.innovation)
         shift, ratio = a.limit(u, h, a.grants(features, bank)[0])
@@ -502,6 +517,7 @@ class Transition(nn.Module):
         mu, log, features = self.parameters_at(self._condition(z, mz), env, geo, prior)
         if self.allocation is None:
             return gaussian(mu, log, sample, n_scalar=self.scalars, color=geo, prior=prior,
+                            balanced_drift_kl=self.cfg.balanced_drift_kl,
                             cauchy_tau=self.cfg.cauchy_tau if self.cfg.drift_free_kl else None)
         # Budget projection and the recomputed KL must share FP32 coordinates.
         with torch.amp.autocast(z.device.type, enabled=False):

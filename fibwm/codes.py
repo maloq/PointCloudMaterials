@@ -85,13 +85,15 @@ class Irreps(nn.Module):
 
 
 def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None,
-             cauchy_tau: float | None = None):
+             cauchy_tau: float | None = None, balanced_drift_kl=False):
     """KL in bits in white coordinates, summed over components.
 
     For a colored code both q and its reference p are pushed through the
     same invertible transform F. The Jacobians cancel. 'sample=False' is a
     diagnostic, not a rate-constrained simulation.
     cauchy_tau replaces only the quadratic mean cost with a log-Cauchy penalty.
+    balanced_drift_kl uses a surrogate mean cost in physical coordinates.
+    The covariance KL and the sampled innovation retain the common F.
     """
     mu, log_std = mu.float(), log_std.float()
     noise = log_std.exp() * torch.randn_like(mu) if sample else None
@@ -100,7 +102,10 @@ def gaussian(mu, log_std, sample, *, n_scalar=None, color=None, prior=None,
         center, log_scale = center.float(), log_scale.float()
     white = mu - center
     if color is not None:
-        if sample:
+        if balanced_drift_kl:
+            if sample:
+                noise = color.color_noise(noise)
+        elif sample:
             white, noise = color.whiten_and_color(white, noise)
         else:
             white = color.whiten(white)

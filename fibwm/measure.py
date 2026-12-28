@@ -25,6 +25,20 @@ def pooled_features(x):
     return torch.cat((mean, std), -1)
 
 
+def local_features(x, geo):
+    """Local invariant statistics, keeping the site axis until after the RFF."""
+    values = block_features(x.float())
+    # Include the central site with unit weight alongside the normalized shell.
+    # Its DC response is zero for an empty shell, leaving just the center.
+    inner = geo.inner[:len(x)]
+    moments = torch.cat((values, values.square()), -1)
+    near = geo.apply(moments, inner)
+    mass = 1 + inner[:, 0, 0, 0, 0].view(len(x), *([1] * (values.ndim - 1)))
+    mean, second = ((moments + near) / mass).chunk(2, -1)
+    std = (second - mean.square()).clamp_min(1e-6).sqrt()
+    return torch.cat((mean, std), -1)
+
+
 @torch.no_grad()
 def twoview_descriptors(history, geo):
     """Current structure, one-step activity and unsigned/signed prefix drift."""

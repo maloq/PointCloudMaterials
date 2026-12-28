@@ -1,7 +1,11 @@
-"""Periodic radial operators on the public geometry of an observed history."""
+"""Periodic spatial operators on the public geometry of an observed history."""
 
+import math
 from typing import NamedTuple
 import torch
+
+from .codes import DEGREES, DIMS, GROUPS
+from .gpu_fields import harmonics
 
 
 class Geometry(NamedTuple):
@@ -13,6 +17,7 @@ class Geometry(NamedTuple):
     pitch: torch.Tensor
     atoms: int | torch.Tensor | None = None
     density_kernel: torch.Tensor | None = None
+    directional: torch.Tensor | None = None
 
     def apply(self, x, kernel):
         """Apply the same real, periodic scalar convolution to every component."""
@@ -44,6 +49,20 @@ class Geometry(NamedTuple):
     def inner_neighbors(self, x):
         return self.apply(x, self.inner)
 
+    def steer(self, scalar, angular):
+        """One projected scalar and one multipole per degree, in both directions."""
+        if self.directional is None:
+            raise ValueError("Directional messages require geometry(..., steerable_shells=True)")
+        spec = self._spectrum(torch.cat((scalar, angular), -1))
+        # Contract over m before the inverse. No site-by-neighbor tensors or
+        # dense products between multipoles are needed.
+        dots = (spec[..., GROUPS:] * self.directional).split(DIMS, -1)
+        div = torch.stack([v.sum(-1) for v in dots], -1)
+        sources = spec[..., :GROUPS].split(1, -1)
+        grad = torch.cat([s * k for s, k in zip(sources, self.directional.split(DIMS, -1))], -1)
+        result = self._inverse(torch.cat((div, grad), -1))
+        return result[..., :GROUPS], result[..., GROUPS:]
+
     def color_noise(self, x):
         return self.apply(x, self.color)
 
@@ -58,7 +77,28 @@ class Geometry(NamedTuple):
         return self.apply(x, self.inverse_color)
 
 
-def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None):
+def _directional_spectrum(side, radial):
+    """W(|r|/r0) times unit-normalized real Y_l(r_hat), l=1 is (-y,z,-x)."""
+    half = side // 2
+    axis = torch.arange(-half, half + 1, device=radial.device, dtype=torch.float32)
+    # FFT convolution indexes i-j. Use the direction from i to j.
+    r = -torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"), -1)
+    r[half, half, half] = 1.  # finite direction at the zero-weight origin
+    basis = harmonics(r, DEGREES)
+    basis = torch.cat([block * math.sqrt(4 * math.pi / dim)
+                       for block, dim in zip(basis.split(DIMS, -1), DIMS)], -1)
+    if side % 2 == 0:
+        # Average equally short MIC images independently along each tied axis.
+        # This cancels each odd component on its own Nyquist plane.
+        for dim in range(3):
+            left, middle, right = basis.split((1, side - 1, 1), dim)
+            basis = torch.cat(((left + right) * .5, middle), dim)
+    basis = basis.roll((-half,) * 3, (0, 1, 2))
+    # Keep the imaginary spectra of the odd degrees.
+    return torch.fft.rfftn(radial[..., None] * basis, dim=(1, 2, 3))
+
+
+def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None, steerable_shells=False):
     """pitch is L/(g*r0) at initialization, one value per history.
 
     The noise filter F=(I+aW)/||I+aW||_row has positive spectrum since
@@ -89,12 +129,14 @@ def geometry(side, pitch, interaction, noise_radius, mix, *, atoms=None):
     w = shell(noise_radius)
     scale = (1 + mix**2 * w.square().sum((1, 2, 3), keepdim=True)).sqrt()
     color = (1 + mix * spectrum(w)) / scale[..., None]
+    radial = shell(interaction)
     return Geometry(
         side,
-        spectrum(shell(interaction)),
+        spectrum(radial),
         color,
         color.reciprocal(),
         spectrum(shell(interaction * 2 / 3)),
         pitch,
         atoms,
+        directional=_directional_spectrum(side, radial) if steerable_shells else None,
     )

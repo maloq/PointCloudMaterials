@@ -11,6 +11,11 @@ from scipy.spatial import cKDTree
 def estimate_r0(pos, box):
     """Median of the four nearest distances around up to 512 atoms, in angstroms."""
     x = np.mod(pos.astype(float), box)
+    if len(x) < 2:
+        raise ValueError("At least two atoms required")
+    # Subsample in wrapped coordinate order, independent of atom IDs.
+    if len(x) > 512:
+        x = x[np.lexsort(x.T[::-1])]
     distances, _ = cKDTree(x, boxsize=box).query(
         x[np.linspace(0, len(x) - 1, min(len(x), 512), dtype=int)], k=5
     )

@@ -72,6 +72,11 @@ LAW_ARMS = _LawArms({
     "v60_mz_psr_dopt": dict(LAW_IB, cagrad_phi=0., eps_net_cells=32, kl_floor=.5,
                             mz_modes=4, psr_loss_weight=.15, dopt_weight=.25),
 })
+LAW_ARMS["v61_fixes"] = dict(
+    LAW_ARMS["v60_mz_psr"], psr_unbiased=True, psr_local=True, balanced_drift_kl=True,
+    steerable_shells=True, mz_steady_init=True, spatial_weight_floor=.35,
+)
+LAW_ARMS["v61_fixes_vel"] = dict(LAW_ARMS["v61_fixes"], vel_fields=True, scalars=24)
 
 
 class _PhysicalArms(dict):
@@ -843,7 +848,7 @@ def _save(path, state):
         tmp.unlink(missing_ok=True)
 
 
-def _retain_steps(device, side, size, steps, pools=1):
+def _retain_steps(device, side, size, steps, pools=1, *, steerable_shells=False):
     """Budget private graph pools together, leaving room for FFTs and recomputation."""
     dev = torch.device(device)
     if dev.type != "cuda":
@@ -852,15 +857,19 @@ def _retain_steps(device, side, size, steps, pools=1):
     free, total = torch.cuda.mem_get_info(idx)
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     fraction = get_fraction(idx) if get_fraction else 1.
-    available = min(free, int(total * fraction) - torch.cuda.memory_reserved(idx))
+    limit = int(total * fraction)
+    if steerable_shells:
+        limit = min(limit, 115 * 2**30)
+    available = min(free, limit - torch.cuda.memory_reserved(idx))
     sites = side**3 * size
     # Reserve one shared workspace allowance for FFTs and recomputation,
     # then charge each private graph pool for both draws across the horizon.
     workspace = max(6 * 2**30, available // 5)
     budget = (available - workspace) // pools - steps * sites * 8 * 1024
-    # Allow 40 KiB/site for both draws after fusion of the Gram products
-    # and pointwise controls. Eager builds can exceed this and retry on OOM.
-    blocks = max(0, budget // (16 * sites * 40 * 1024))
+    # Allow extra room for directional messages and the wider velocity arm.
+    # The estimate covers both draws. Eager builds can still retry on OOM.
+    per_site = (48 if steerable_shells else 40) * 1024
+    blocks = max(0, budget // (16 * sites * per_site))
     return min(steps, blocks * 16)
 
 
@@ -1032,7 +1041,8 @@ def train(out, *, arm="v4_full96", seed=777, updates=100, batch=1,
                 if not law:
                     samplers[side].begin_stage()
                 items = groups[side]
-                retain_steps = _retain_steps(device, side, size, n // segments, 1)
+                retention = {"steerable_shells": True} if cfg.steerable_shells else {}
+                retain_steps = _retain_steps(device, side, size, n // segments, 1, **retention)
                 runner = GraphStep(model, backward)
                 for _ in range(side_count):
                     if law:
