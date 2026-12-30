@@ -1,0 +1,64 @@
+"""Quantized prefix descriptions and affine low-rank weight modulation."""
+import math
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+def bounded_code(z, z_max=2., step=.05):
+    x = z*(z_max/z.norm(dim=-1, keepdim=True).clamp_min(z_max))
+    q = (x/step).round()*step
+    q = torch.where(q.norm(dim=-1, keepdim=True) > z_max, (x/step).trunc()*step, q)
+    return x+(q-x).detach()
+
+
+class ModulatedLinear(nn.Linear):
+    def __init__(self, in_features, out_features, code_dim=16, rank=4):
+        super().__init__(in_features, out_features)
+        self.code_dim = code_dim
+        if code_dim:
+            self.a = nn.Parameter(torch.randn(out_features, rank))
+            self.b = nn.Parameter(torch.randn(rank, in_features))
+            self.m = nn.Parameter(torch.randn(rank, code_dim))
+
+    def factors(self):
+        return tuple(x/x.norm().clamp_min(1.) for x in (self.a, self.b, self.m))
+
+    def forward(self, x, z=None):
+        out = super().forward(x)
+        if z is None or not self.code_dim:
+            return out
+        a, b, m = self.factors()
+        scale = F.linear(z, m)
+        while scale.ndim < x.ndim:
+            scale = scale.unsqueeze(-2)
+        return out+F.linear(F.linear(x, b)*scale, a)
+
+    @torch.no_grad()
+    def absorb_code_(self, shift):
+        if self.code_dim:
+            a, b, m = self.factors()
+            self.weight.add_((a*(m @ shift.flatten())) @ b)
+        return self
+
+
+@torch.no_grad()
+def total_mdl_bits(model, codes, num_simulations=None, weight_step=.005, persistent_bits=0.):
+    """Empirical weight entropy plus dictionaries, signed codes and assignments."""
+    parts = dict(theta_0=[], E_law=[], E_env=[])
+    for name, p in model.named_parameters():
+        key = name.split('.')[0]
+        parts[key if key in parts else 'theta_0'].append(p.flatten())
+    result = {}
+    for key, group in parts.items():
+        w = torch.cat(group) if group else torch.empty(0)
+        counts = (w/weight_step).round().unique(return_counts=True)[1].double()
+        result[key+'_bits'] = 32*len(counts)+float((counts*(len(w)/counts).log2()).sum())
+    # The absorbed mean can be half a quantization step. Encode in the
+    # original lattice to avoid merging distinct rows through ties-to-even.
+    table = ((codes+model.code_origin)/model.cfg.code_step).round().unique(dim=0)
+    count = len(codes) if num_simulations is None else num_simulations
+    result.update(code_bits=float((1+2*(table.abs()+1).log2().floor()).sum()) if model.cfg.multi_law else 0.,
+                  origin_bits=32*model.cfg.z_law_dim if model.cfg.multi_law else 0.,
+                  assign_bits=count*math.log2(max(1, len(table))), persistent_bits=float(persistent_bits))
+    return dict(result, total_bits=sum(result.values()), K_eff=len(table))

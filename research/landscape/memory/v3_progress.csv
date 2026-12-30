@@ -1,2 +1,0 @@
-source,arm,seed,update,total,epoch,complete,fitted,train_score80,dev_score80
-lj,joint,42,4310,10344,5,True,False,0.59653886,0.60231829

@@ -1,4 +1,4 @@
-"""Raw particle evaluation. Run with python -m tools.liquid.v70_eval."""
+"""Evaluate LagWM v7.0 or PhaseWM v8.3 on raw particle histories."""
 import argparse
 from collections import defaultdict
 import json
@@ -8,17 +8,45 @@ import numpy as np
 import pandas as pd
 import torch
 
-from fibwm import gpu_fields
-from fibwm.geometry import geometry
-from tools.liquid import gpu_labels, physics_eval as pe
-from lagwm import STEP_PS, HISTORY, HORIZON, timing, chunked_rollout, LagrangianSimulator
+from lagwm import STEP_PS, HISTORY, HORIZON, timing, LagrangianSimulator
 from lagwm.data import check_clock, read_archive
 from lagwm.neighbors import cell_list_radius_graph, spacing, CUTOFF, checked_graph, image
 from lagwm.geometry import geometry_and_weights
-from lagwm.train import load_model
+from lagwm.train import load_model as load_lagrangian
+from phasewm import PhaseOperator, PhaseSimulator
+from phasewm.simulate import load_model as load_phase
+from . import _gpu_fields as gpu_fields, gpu_labels, _v70_law as pe
+from ._v70_meter import geometry
 
 DATA = Path("/data/liquid_v4_al_v2/ttt40_bench")
 LAW = "law_eval_raw_hists_51.npz"
+
+
+def _simulator(model, graphs=True):
+    if isinstance(model, PhaseOperator):
+        return PhaseSimulator(model)
+    return LagrangianSimulator(model, graphs)
+
+
+def load_any_simulator(weights_path, device):
+    """Return the checkpoint's model and its streaming simulator."""
+    version = torch.load(weights_path, map_location="cpu", weights_only=True).get("version")
+    if version == "7.0":
+        model = load_lagrangian(weights_path, device)
+    elif str(version).startswith(("8.3", "v8.3")):
+        model = load_phase(weights_path, device)
+    else:
+        raise ValueError(f"Unsupported checkpoint version {version!r}")
+    return model, _simulator(model)
+
+
+def _hold_options(sim, material, temperature):
+    # Multi-temperature checkpoints have no fixed protocol. Use the MD hold
+    # for the current case, just as when constructing the training bank.
+    if isinstance(sim, PhaseSimulator) and getattr(sim.model, "checkpoint_protocol", None) is None:
+        from .v83_experiment import protocol_for
+        return dict(protocol=protocol_for(material, temperature))
+    return {}
 
 
 def _identity(p):
@@ -41,7 +69,7 @@ def _record(md, steps, hold, skip=0):
 
 
 def _law_prefix(test, mat, kind, r, temp, n, seed):
-    """Same template, constraints and RNG restarts as physics_eval._simulate, stopping at t0."""
+    """Same template, constraints and RNG restarts as the MD reference, stopping at t0."""
     from tools.md import fast_eam_gpu as md
     from tools.md.generate import MATERIALS
     spec = MATERIALS[mat]
@@ -87,7 +115,7 @@ def _ttt_prefix(mat, T, seeds, n):
 
 
 def _save_cache(path, rows):
-    arrays = dict(time_ps=np.arange(17)*STEP_PS, **timing())
+    arrays = dict(time_ps=np.arange(HISTORY+1)*STEP_PS, **timing())
     keys = []
     for i, (key, data) in enumerate(rows):
         keys.append(key)
@@ -143,9 +171,14 @@ def _diagnostics(q, v, box, initial_v, initial_box):
 
 class LagrangianRolloutRunner:
     """Retain six-frame windows once and project the same draws on every grid."""
-    def __init__(self, model, side=13, tile=8, ref_meter=None, graphs=True):
+    @classmethod
+    def from_checkpoint(cls, weights_path, device, **kwargs):
+        model, sim = load_any_simulator(weights_path, device)
+        return cls(model, simulator=sim, **kwargs)
+
+    def __init__(self, model, side=13, tile=8, ref_meter=None, graphs=True, *, simulator=None):
         self.model, self.side, self.tile = model.eval(), side, tile
-        self.sim = LagrangianSimulator(model, graphs)
+        self.sim = simulator if simulator is not None else _simulator(model, graphs)
         self.device = next(model.parameters()).device
         self.observe = None
         self.cfg = SimpleNamespace(vel_fields=True, chem_fields=False)
@@ -160,7 +193,7 @@ class LagrangianRolloutRunner:
         return SimpleNamespace(side=side, model=SimpleNamespace(cfg=self.cfg), observe=self.observe)
 
     @torch.inference_mode()
-    def windows(self, q, v, box, times, draws=1, types=None, seed=0):
+    def windows(self, q, v, box, times, draws=1, types=None, seed=0, **options):
         indices = [round(t/STEP_PS) for t in times]
         if min(indices) < 1 or any(abs(i*STEP_PS-t) > 1e-6 for i, t in zip(indices, times)):
             raise ValueError("Snapshot off the 0.1 ps grid")
@@ -172,7 +205,7 @@ class LagrangianRolloutRunner:
             parts[0].append(tail)
             elapsed = 0
             for block in self.sim.stream(*batch, max(indices), types=None if types is None else types[ids],
-                                         seed=seed+start*10007):
+                                         seed=seed+start*10007, **options):
                 size = block[0].size(1)
                 joined = [torch.cat(a, 1) for a in zip(tail, block)]
                 for t, i in zip(times, indices):
@@ -261,8 +294,9 @@ def _universal(row, result, p, times, side, axis, pool, profiles, info):
 @torch.inference_mode()
 def law_eval(args):
     sym = pd.read_pickle(args.sym_cache)
-    runner = LagrangianRolloutRunner(load_model(args.weights, args.device), tile=args.tile,
-                                     ref_meter=args.ref_meter)
+    runner = LagrangianRolloutRunner.from_checkpoint(args.weights, args.device, tile=args.tile,
+                                                      ref_meter=args.ref_meter)
+    label = args.model or ("v83" if isinstance(runner.sim, PhaseSimulator) else "v70")
     tables, law, histories, diagnostics, profiles = [[], [], []], [], [], [], {}
     coupling = defaultdict(list)
     axes = {s: pe.fit_universal_axes(sym["C"], s, args.device) for s in args.sides}
@@ -276,11 +310,12 @@ def law_eval(args):
             initial = {s: runner.initial(q, v, box, s, tags, packet["proj"][s]["t0_inv"], full=True)
                        for s in args.sides}
             times = pe.FRONT if test == "C" else (20, 40)
-            windows = runner.windows(q, v, box, times, args.draws, tags, args.seed+i*1000003)
+            windows = runner.windows(q, v, box, times, args.draws, tags, args.seed+i*1000003,
+                                     **_hold_options(runner.sim, mat, packet["T_hold"]))
             for s in args.sides:
                 adapter = runner.adapter(s)
                 r0, fields = initial[s]
-                info = dict(model=args.model, seed=args.seed, side=s, operator_step_ps=STEP_PS)
+                info = dict(model=label, seed=args.seed, side=s, operator_step_ps=STEP_PS)
                 pr = dict(packet["proj"][s], hists=fields)
                 p = dict(packet, proj={s: pr})
                 result, diag = runner.measure(windows, mat, times, r0, s, args.draws, tags)
@@ -291,7 +326,7 @@ def law_eval(args):
                 row = pe._summary(adapter, p, result, times, packet if runner.observe else None,
                                   axis, {}, info, profiles, coupling)
                 if runner.observe is None:
-                    row = _universal(row, result, packet, times, s, axis, coupling[args.model, mat],
+                    row = _universal(row, result, packet, times, s, axis, coupling[label, mat],
                                      profiles, info)
                 tables["ABC".index(test)].append(row)
                 rows, per = pe.law_packet(adapter, p, packet, result, times, info, axis, scales[s])
@@ -345,8 +380,8 @@ def ttt_rows(md, wm, material, temp, side, seed, chunk, n, model="v70"):
 
 @torch.inference_mode()
 def ttt40(args):
-    model = load_model(args.weights, args.device)
-    sim = LagrangianSimulator(model)
+    _, sim = load_any_simulator(args.weights, args.device)
+    label = args.model or ("v83" if isinstance(sim, PhaseSimulator) else "v70")
     mat, rows = args.material, []
     with np.load(args.raw/f"ttt40_raw_hists_{mat}.npz") as cache:
         for i, temp in enumerate(json.loads(str(cache["keys"]))):
@@ -357,8 +392,9 @@ def ttt40(args):
             parts = []
             for start in range(0, len(q)*args.draws, args.tile):
                 ids = torch.arange(start, min(start+args.tile, len(q)*args.draws), device=q.device)//args.draws
-                stream = chunked_rollout(model, q[ids], v[ids], box[ids], HORIZON, simulator=sim,
-                    types=None if tags is None else tags[ids], stream=True, seed=args.seed+i*1000003+start*10007)
+                stream = sim.stream(q[ids], v[ids], box[ids], HORIZON,
+                    types=None if tags is None else tags[ids], seed=args.seed+i*1000003+start*10007,
+                    **_hold_options(sim, mat, temp))
                 counts = []
                 past, cells = q[ids, -4:], box[ids, -4:]
                 for x, _, L in stream:
@@ -367,14 +403,14 @@ def ttt40(args):
                     past, cells = x[:, -4:], L[:, -4:]
                 parts.append(torch.cat(counts, 1)[:, args.chunk-1::args.chunk].cpu().numpy())
             wm = np.concatenate(parts).reshape(len(q), args.draws, -1)
-            rows.extend(ttt_rows(target, wm, mat, temp, side, args.seed, args.chunk, q.size(2), args.model))
+            rows.extend(ttt_rows(target, wm, mat, temp, side, args.seed, args.chunk, q.size(2), label))
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(args.out, index=False)
+    pd.DataFrame(rows).assign(**timing()).to_csv(args.out, index=False)
 
 
 @torch.inference_mode()
 def scale_stress(args):
-    model = load_model(args.weights, args.device)
+    model, sim = load_any_simulator(args.weights, args.device)
     archive = read_archive(args.archive).window(0, 0, args.device)
     q, v, box = (x[None] for x in archive[:3])
     k = round((args.n/q.size(2))**(1/3))
@@ -388,11 +424,11 @@ def scale_stress(args):
     q = (tiled*box[:, :, None, None]).float().flatten(2, 3)
     v, box = v.repeat(1, 1, k**3, 1), box*k
     tags = None if archive.types is None else archive.types.repeat(k**3)
-    if args.n > 16384 and not (q.is_cuda and model.fast):
+    if args.n > 16384 and not (q.is_cuda and getattr(model, "fast", True)):
         raise ValueError("Large stress runs require CUDA with fast_kernels")
     rows = []
     steps = 0
-    for x, vel, L in chunked_rollout(model, q, v, box, args.steps, types=tags, seed=args.seed, stream=True):
+    for x, vel, L in sim.stream(q, v, box, args.steps, types=tags, seed=args.seed):
         steps += x.size(1)
         diag = _diagnostics(x[:, -1], vel[:, -1], L[:, -1], v[:, -1], box[:, -1])
         rows.append(dict(n=args.n, **timing(steps), **diag))
@@ -412,7 +448,7 @@ def main(argv=None):
             p.add_argument("--seed", type=int, default=7)
         if p in (law, ttt):
             p.add_argument("--raw", type=Path, required=True)
-            p.add_argument("--model", default="v70")
+            p.add_argument("--model", help="Result label (defaults to v70 or v83 from the checkpoint)")
             p.add_argument("--draws", type=int, default=4)
             p.add_argument("--tile", type=int, default=8 if p is law else 16)
         if p in (cache, ttt):

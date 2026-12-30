@@ -1,8 +1,41 @@
 """Periodic graphs. Public radius_graph uses spacing units, builders use fractions."""
 import math
 import torch
-from atomwm.neighbors import CUTOFF, gather, image, reference, spacing
-from atomwm import triton_graph
+from . import _triton_graph as triton_graph
+
+CUTOFF = 1.32  # units of nearest-neighbor spacing at the current number density
+
+
+def spacing(n):
+    return (2.0**0.5 / n) ** (1 / 3)
+
+
+def image(x):
+    return x - x.round()
+
+
+@torch.no_grad()
+def reference(q, radius, capacity):
+    b, n, _ = q.shape
+    ids = torch.arange(n, device=q.device)
+    parts, over = [], []
+    for start in range(0, n, 256):
+        center = ids[start : start + 256]
+        d = image(q[:, None] - q[:, start : start + 256, None])
+        good = (d.square().sum(-1) < radius**2) & (ids != center[:, None])
+        # Match the accelerator's increasing atom-index order. Pad each row with its center.
+        values = torch.where(good, ids, n).topk(min(capacity, n), largest=False).values
+        if n < capacity:
+            values = torch.nn.functional.pad(values, (0, capacity - n), value=n)
+        parts.append(torch.where(values == n, center[:, None], values))
+        over.append(good.sum(-1).amax())
+    return torch.cat(parts, dim=1), torch.stack(over).max() > capacity
+
+
+def gather(x, idx):
+    b, n, c = x.shape
+    flat = (idx + torch.arange(b, device=x.device, dtype=idx.dtype)[:, None, None] * n).flatten()
+    return x.reshape(-1, c).index_select(0, flat).view(b, n, -1, c)
 
 
 @torch.no_grad()

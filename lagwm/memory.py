@@ -2,7 +2,7 @@
 import math
 import torch
 from torch import nn
-from atomwm.equivariant import gram, mix, pack, split
+from ._primitives import gram, mix, pack, split
 from . import STEP_PS
 from .config import LagConfig
 

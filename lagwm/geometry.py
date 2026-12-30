@@ -2,11 +2,11 @@
 from typing import NamedTuple
 import torch
 from torch import Tensor
-from atomwm.triton_messages import (FusedGeometry, FusedWeightedGather, FusedOrderMessages,
-                                    _messages_ref)
-from atomwm.triton_order import (FusedOrderFeatures, FusedPairEntropy, HAS_TRITON,
-                                 _node_tensors_fwd_ref, _edge_coupling_fwd_ref,
-                                 _pair_entropy_fwd_ref)
+from ._triton_messages import (FusedGeometry, FusedWeightedGather, FusedOrderMessages,
+                               _messages_ref)
+from ._triton_order import (FusedOrderFeatures, FusedPairEntropy, HAS_TRITON,
+                            _node_tensors_fwd_ref, _edge_coupling_fwd_ref,
+                            _pair_entropy_fwd_ref)
 from .neighbors import CUTOFF, gather, image, spacing, checked_graph
 
 

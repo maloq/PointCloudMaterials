@@ -7,9 +7,10 @@ import math
 import torch
 from torch.nn.functional import normalize
 
-from fibwm.gpu_fields import bond_order, boxes_for, cell_id, frame_batch, pairs
-from tools.growth.reference import COLUMNS
+from ._gpu_fields import bond_order, boxes_for, cell_id, frame_batch, pairs
 from tools.liquid.edges import OFFSETS, device_neighbors, roots
+
+COLUMNS = ("total", "tiny", "small", "large", "largest", "persistent", "core5")
 
 
 def crystal_components(x, box, material):

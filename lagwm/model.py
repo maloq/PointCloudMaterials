@@ -4,10 +4,7 @@ from typing import NamedTuple
 import torch
 from torch import nn, Tensor
 from torch.nn import functional as F
-from atomwm.equivariant import gram, mix, pack, split
-from atomwm.model import mlp
-from atomwm.order import RadialFiltersN
-from atomwm.multiscale import SCALES
+from ._primitives import RadialFiltersN, SCALES, gram, mix, mlp, pack, split
 from . import STEP_PS, HISTORY, VERSION
 from .config import LagConfig
 from .state import (ParticleState, compute_prefix_species_sig, dimensionless_context, lengths,

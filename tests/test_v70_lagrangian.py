@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from atomwm.neighbors import reference
+from lagwm.neighbors import reference
 from lagwm import LagConfig, LagrangianWorldModel, LagrangianSimulator, ParticleState
 from lagwm.neighbors import cell_list_radius_graph, image
 from lagwm.state import zero_momentum, zero_mean

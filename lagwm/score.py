@@ -4,12 +4,10 @@ import math
 import torch
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
-from atomwm.balanced import (_balanced_van_hove2, _cloud_and_core2, _speed2,
-                             _windowed_positions)
-from atomwm.coupled import _distance2, _differences, _fit_slow, _moments, _windows
-from atomwm.multiscale import SCALES, scales
-from atomwm.topological import _link, _nearest
-from atomwm.universal import _atoms_from_geometry, _quantile_bands
+from ._primitives import SCALES, scales
+from ._score_math import (_atoms_from_geometry, _balanced_van_hove2, _cloud_and_core2,
+                          _differences, _distance2, _fit_slow, _link, _moments, _nearest,
+                          _quantile_bands, _speed2, _windowed_positions, _windows)
 from . import STEP_PS, HISTORY
 from .data import Archive, read_archive
 from .state import lengths, reduced_history, compute_prefix_species_sig, type_batch

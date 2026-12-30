@@ -1,0 +1,31 @@
+"""Standalone phase-space dynamics and short-restart supervision."""
+from .config import STEP_PS, PhaseConfig, PhaseState, ProtocolControl, state_to_physical
+from .mdl import ModulatedLinear, bounded_code, total_mdl_bits
+from .model import InteractionField, LawEncoder, PhaseOperator
+from .objectives import (ContinuationCritic, ContinuationValue, Path, calibrate_scales,
+                         collective_energy_score, greybox_mechanics_loss, phase_loss,
+                         physical_path, state_path)
+from .oracle import Branches, FastEAMOracle, Pair
+from .simulate import PhaseSimulator, chunked_rollout, load_model
+
+NAME = "PhaseWM"
+VERSION = "8.3"
+HISTORY = 16
+HORIZON = 960
+
+
+def timing(steps=HORIZON):
+    return dict(step_ps=STEP_PS, operator_step_ps=STEP_PS, history_steps=HISTORY,
+                history_frames=HISTORY + 1, history_ps=HISTORY * STEP_PS,
+                forecast_steps=steps, forecast_ps=steps * STEP_PS)
+
+
+__all__ = [
+    "NAME", "VERSION", "HISTORY", "HORIZON", "timing",
+    "PhaseSimulator", "chunked_rollout", "load_model",
+    "STEP_PS", "PhaseConfig", "PhaseState", "ProtocolControl", "state_to_physical",
+    "ModulatedLinear", "bounded_code", "total_mdl_bits", "InteractionField",
+    "LawEncoder", "PhaseOperator", "ContinuationCritic", "ContinuationValue", "Path",
+    "calibrate_scales", "collective_energy_score", "greybox_mechanics_loss", "phase_loss",
+    "physical_path", "state_path", "Branches", "FastEAMOracle", "Pair",
+]
