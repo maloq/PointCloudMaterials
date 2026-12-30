@@ -1,6 +1,7 @@
 """Five fast core contract tests covering PhaseWM v8.3, LagWM v7.0, and experiment pipelines."""
 import ast
 from dataclasses import asdict
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import lagwm
 import phasewm as pw
 from phasewm import graph
 from phasewm.graph import image
+from phasewm.objectives import _box_drift, _cage_ratio
 from tools.liquid import v83_experiment as experiment
 from tools.liquid.v70_eval import load_any_simulator
 
@@ -101,6 +103,16 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
 
 def test_phasewm_loss_spread_and_twenty_fs_probe():
     model, s, _ = _sample(n=8, substeps=10)
+    # A later window keeps the trajectory reference in its state and radial memory.
+    ref = s.length[:, 0].expand(-1, 3)*.99
+    later = model.initialize(*pw.state_to_physical(s), l_ref=ref)
+    torch.testing.assert_close(later.l_ref, .99*s.length)
+    assert not torch.allclose(later.m, s.m)
+    summary = model._summary(s.q.new_zeros(2, 8), s.q.new_zeros(2, 25), later, 2*s.v+7.)
+    assert summary.shape == (2, 43)
+    torch.testing.assert_close(summary[:, -2], 20.*(s.length/later.l_ref).log().flatten())
+    torch.testing.assert_close(summary[:, -1], s.q.new_full((2,), 3.))
+
     p = pw.ProtocolControl(mode=0)
     oracle = pw.FastEAMOracle(engine=_BallisticEngine)
     forks = oracle.branch_short(*pw.state_to_physical(s), p, replicas=2, probe_substeps=2)
@@ -116,6 +128,20 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     loss.backward()
     assert torch.isfinite(loss) and model.field.read.weight.grad[:13].norm() > 0
 
+    # Check per-step and cumulative log strains and the detached ratio of batch means.
+    q = torch.zeros(2, 3, 32, 3)
+    length = torch.tensor([0., .01, .03]).exp().view(1, 3, 1, 1).expand(2, -1, -1, -1)
+    path = pw.Path(q, q, length)
+    torch.testing.assert_close(_box_drift(path, .01, 2), torch.tensor([[1., 2., 1., 3.]]).expand(2, 4))
+    a = path._replace(length=torch.ones_like(length))
+    b = pw.Path(q.clone(), q.clone(), a.length)
+    b.q[:, 1] = torch.tensor([.1, .2])[:, None, None]
+    b.v[:, 1] = 2.
+    spread = torch.tensor([[.1, 1.], [.5, 1.]], requires_grad=True)
+    ratio = _cage_ratio(a, b, (1., 1., 1.), spread)
+    assert not ratio.requires_grad
+    torch.testing.assert_close(ratio, torch.tensor([.5, 1.5]))
+
 
 def test_experiment_train_and_shared_simulator(tmp_path):
     t = torch.arange(19, dtype=torch.float64) * 0.1
@@ -125,11 +151,21 @@ def test_experiment_train_and_shared_simulator(tmp_path):
                 material=["Al", "Ni"], temp_K=[476.0, 960.0])
     cfg = pw.PhaseConfig(hidden=12, max_h=2, substeps=4, multi_law=True)
     m = pw.PhaseOperator(cfg)
-    args = SimpleNamespace(arm="raw", updates=1, seed=83, batch=5, micro_batch=3, fork_batch=3,
+    args = SimpleNamespace(out=tmp_path, arm="raw", updates=1, seed=83, batch=5, micro_batch=3, fork_batch=3,
                            fork_every=1, cont_every=20, probe_substeps=1, audit_updates=0,
                            lr=5e-4, mdl_beta=1e-3, mdl_decay=0.04, proto_tangents=False)
     _, _, rows = experiment.train(data, m, pw.FastEAMOracle(engine=_BallisticEngine), args, "cpu")
     assert rows[0]["live"] > 0 and rows[0]["fork_parents"] == 3
+    assert json.loads((tmp_path/"metrics.jsonl").read_text(encoding="utf-8")) == rows[0]
+
+    start = m.initialize(*(data[k][:, 0] for k in ("q", "v", "box"))).select([0, 1, 0, 1])
+    controls = experiment.HOLD.features(4)
+    controls[2] = pw.ProtocolControl(mode=1).features(1)[0]
+    probed = experiment._strain_probe(start, controls, 83)
+    torch.testing.assert_close(probed.length, experiment._strain_probe(start, controls, 83).length)
+    assert torch.equal(probed.length[:3], start.length[:3])
+    assert 0 < (probed.length[3]/start.length[3]).log().abs().item() <= .012
+    assert torch.equal(probed.q, start.q) and torch.equal(probed.l_ref, start.l_ref)
 
     ckpt = tmp_path / "v83.pt"
     torch.save(dict(version=m.version, config=asdict(cfg), model=m.state_dict()), ckpt)

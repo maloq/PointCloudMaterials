@@ -292,12 +292,23 @@ class PhaseOperator(nn.Module):
             self.history = nn.Linear(2*cfg.history_frames, 4, bias=False)
             self.initial_scalars = mlp(3*cfg.history_frames+17, cfg.hidden, 16)
         self.field = InteractionField(cfg)
-        self.box = mod(cfg, 16+24+1, 2)
+        self.box = mod(cfg, 16+24+1+2, 2)
         self.bath = mod(cfg, 16, 2)
         with torch.no_grad():
             for head in (self.bath, self.box):
                 head.weight.mul_(.01)
                 head.bias.zero_()
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        # Older v8.3 heads used 41 inputs and a drift limit of 2.5 * s_dl.
+        weight = state_dict.get(prefix+"box.weight")
+        if weight is not None and weight.shape == (2, 41):
+            for key in (prefix+"box.weight", prefix+"box.b"):
+                if key in state_dict:
+                    state_dict[key] = F.pad(state_dict[key], (0, 2))
+            if prefix+"s_dl" in state_dict:
+                state_dict[prefix+"s_dl"] = state_dict[prefix+"s_dl"]*(2.5/4.)
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
     def compile_(self):
         """Compile hot pair-force kernels on CUDA fp32 while keeping graph search eager."""
@@ -356,9 +367,10 @@ class PhaseOperator(nn.Module):
             box = box[:, :t]
         return q[:, :t], v[:, :t], side(box, q[:, :t])
 
-    def initialize(self, q, v, box, types=None, force_scale=1., protocol=None):
+    def initialize(self, q, v, box, types=None, force_scale=1., protocol=None, *, l_ref=None):
         q, v, length = self._prefix(q, v, box)
         b, t, n, _ = q.shape
+        l_ref_side = length[:, 0] if l_ref is None else side(l_ref, q[:, 0])
         x = (q/length).remainder(1)
         ref = v[:, 0].square().mean((1, 2), keepdim=True).clamp_min(1e-12).sqrt()
         t_ref = controls(protocol, q)[:, 4:5].clone()
@@ -371,13 +383,13 @@ class PhaseOperator(nn.Module):
             past = F.pad(past, (0, 0, 0, 0, self.cfg.history_frames-t, 0))
             gram = (past @ past.transpose(-1, -2)).flatten(-2)[..., [0, 1, 3]]
             _, _, r, w = geometry(x[:, -1], self.cfg)
-            radial = radial_basis(r*(length[:, -1]/length[:, 0])[:, None], self.cfg.cutoff)
+            radial = radial_basis(r*(length[:, -1]/l_ref_side)[:, None], self.cfg.cutoff)
             summary = torch.cat((gram.flatten(2), (w*radial).sum(2)), -1)
             polar = bound(self.history(past.flatten(2, 3).transpose(-1, -2)).transpose(-1, -2))
             m = torch.cat((self.initial_scalars(summary).tanh(), polar.flatten(-2)), -1)
         tags = None if types is None else torch.as_tensor(types, device=q.device).expand(b, n)
         factor = torch.as_tensor(force_scale, device=q.device, dtype=q.dtype).reshape(-1, 1, 1).expand(b, 1, 1)
-        return PhaseState(x[:, -1], v[:, -1]/ref, length[:, -1], ref, length[:, 0], t_ref, m,
+        return PhaseState(x[:, -1], v[:, -1]/ref, length[:, -1], ref, l_ref_side, t_ref, m,
                           (length[:, -1]/length[:, max(0, t-2)]).log(), factor, tags)
 
     def encode_law(self, q, v, box, protocol=None):
@@ -401,8 +413,13 @@ class PhaseOperator(nn.Module):
         return force, pe, virial if full_virial else virial.diagonal(dim1=1, dim2=2)
 
     @staticmethod
-    def _summary(env, pressure):
-        return torch.cat((env, pressure[:, :8].tanh(), pressure), -1)
+    def _summary(env, pressure, s=None, v=None):
+        if s is None:
+            strain = kinetic = env.new_zeros(len(env), 1)
+        else:
+            strain = 20.*(s.length/s.l_ref).log().reshape(-1, 1)
+            kinetic = center(s.v if v is None else v).square().mean((1, 2)).reshape(-1, 1)-1.
+        return torch.cat((env, pressure[:, :8].tanh(), pressure, strain, kinetic), -1)
 
     def _bath_params(self, s, summary, p, z, dt):
         rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)
@@ -412,7 +429,7 @@ class PhaseOperator(nn.Module):
 
     def _box_params(self, summary, z, n, span):
         mu, scale = self.box(summary, z).chunk(2, -1)
-        drift = (span/STEP_PS)*self.s_dl*2.5*mu.tanh()
+        drift = (span/STEP_PS)*self.s_dl*4.0*mu.tanh()
         std = self.s_dl_fluct*(math.sqrt(span/(STEP_PS*n))/math.log(2))*F.softplus(scale)
         return drift, std
 
@@ -460,7 +477,7 @@ class PhaseOperator(nn.Module):
         t, n = STEP_PS, s.q.size(1)
         env = self.E_env(relative_controls(p, s.t_ref))
         fields = self.field(s, env, z_law)
-        summary = self._summary(env, fields.pressure)
+        summary = self._summary(env, fields.pressure, s, s.v)
         # tr((P diag(sigma) P)^2)/N for P = I - 11^T/N, per component.
         sigma = fields.sigma_v
         var = (1-2/n)*sigma.square().mean(1)+sigma.mean(1).square()/n
@@ -517,7 +534,7 @@ class PhaseOperator(nn.Module):
         q = s.q
         idx = self.field.skin_graph(q)
         start = evaluate(self.field, s, env, z_law, idx)
-        v, _ = self._reservoirs(s, s.v, self._summary(env, start.pressure), p, z_law,
+        v, _ = self._reservoirs(s, s.v, self._summary(env, start.pressure, s, s.v), p, z_law,
                                 global_eps[:, :1], tau/2, calibrate_noise=calibrate_noise)
         v = v+kick(start, local1)
         accel = start.conservative
@@ -535,7 +552,7 @@ class PhaseOperator(nn.Module):
 
         end = self.field.slow_rates(s._replace(q=q, v=v), env, node, emb, trace, z_law)
         m = s.m.lerp(end.memory, k/self.cfg.substeps) if self.cfg.use_memory else end.memory
-        v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure), p, z_law,
+        v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure, s, v), p, z_law,
                                      global_eps[:, 1:3], tau/2, tau, calibrate_noise=calibrate_noise)
         return s._replace(q=q, v=v, m=m, length=length, dl=(length/s.length).log())
 

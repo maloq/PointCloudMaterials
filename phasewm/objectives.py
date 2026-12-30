@@ -91,9 +91,25 @@ def _coherent(path, scales, steps):
     return torch.cat((dx/scales[0], dv/scales[1]), -1)
 
 
+def _box_drift(path, scale, steps):
+    length = path.length[:, :steps+1].flatten(1)
+    dl = (length[:, 1:]/length[:, :-1]).log()
+    if steps > 1:
+        strain = (length[:, 1:]/length[:, :1]).log()
+        dl = torch.cat((dl, strain), 1)
+    return dl/scale
+
+
 def _spread(a, b):
     diff = (a[:, 0]-b[:, 0]).unflatten(-1, (2, 3))
     return diff.norm(dim=(1, 3))/math.sqrt(3*diff.size(1))
+
+
+@torch.no_grad()
+def _cage_ratio(a, b, scales, spread):
+    """Estimate first-step cage attenuation from the two existing draws."""
+    actual_micro = _spread(_coherent(a, scales, 1), _coherent(b, scales, 1))
+    return (actual_micro.mean(0)/spread.mean(0).clamp_min(1e-6)).clamp(.25, 1.5)
 
 
 def _macro_spread(a, b, v_ref, scales, kinetic_scale):
@@ -127,7 +143,9 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     zeros = state.q.new_zeros(steps, batch, n+1, model.noise_width)
     p = controls(protocol, state.q, state.t_ref)
     deterministic = model.rollout(state, steps, p, z_law, checkpointed=checkpointed, noise=zeros)
-    drift = _coherent(state_path([state, *deterministic]), scales, steps)
+    det_path = state_path([state, *deterministic])
+    drift = _coherent(det_path, scales, steps)
+    pred_box_drift = _box_drift(det_path, scales[2], steps)
 
     # Draw-major layout matches the supplied [2, H, B, N+1, 6] innovations.
     def twice(x):
@@ -140,9 +158,12 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     a, b = both.select(slice(batch)), both.select(slice(batch, None))
     micro, global_spread = model.predict_noise_spread(state, p, z_law)
     spread = torch.stack((micro[:, 0]/scales[0], micro[:, 1]/scales[1]), -1)
+    if noise is None and n >= 32:
+        spread = spread*_cage_ratio(a, b, scales, spread)
     m_spread = torch.stack((global_spread[:, 0]/model.s_dk, global_spread[:, 1]/scales[2]), -1)
     macro = (state.v_ref, scales, model.s_dk)
     mean = _coherent(target, scales, steps)
+    obs_box_drift = _box_drift(target, scales[2], steps)
     spread_means = None
     if paired is not None:
         other = _coherent(paired, scales, 1)
@@ -154,13 +175,14 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
                 model.update_spread_(spread_means)
         calibration = (spread-obs_spread).abs().mean()+(m_spread-obs_m).abs().mean()
         mean = .5*(mean+other)
+        obs_box_drift = .5*(obs_box_drift+_box_drift(paired, scales[2], steps))
     else:
         calibration = .25*((spread-model.aleatoric_spread).abs().mean()
                            +(m_spread-model.macro_spread_target).abs().mean())
     truths = [target] if paired is None else [target, paired]
     score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
                 for y in truths)/len(truths)
-    loss = F.smooth_l1_loss(drift, mean)+calibration+score
+    loss = F.smooth_l1_loss(drift, mean)+F.smooth_l1_loss(pred_box_drift, obs_box_drift)+calibration+score
     if probe_target is not None:
         if probe_target.q.shape != target.q[:, :2].shape or (
                 probe_paired is not None and probe_paired.q.shape != probe_target.q.shape):

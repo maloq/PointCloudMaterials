@@ -5,7 +5,7 @@ run-{clean476,multitemp,discovery} consumes these or the corresponding v8.2 bank
 Only sealed_evaluation reads crystal labels or the held-out CLEAN-476 futures.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import csv
 from dataclasses import asdict
 import io
@@ -24,6 +24,7 @@ from phasewm import (STEP_PS, ContinuationCritic, ContinuationValue, FastEAMOrac
                      greybox_mechanics_loss, phase_loss, physical_path, state_path,
                      state_to_physical, total_mdl_bits)
 from phasewm.graph import gather, geometry, image
+from phasewm.model import advance_box
 from tools.md import fast_eam_gpu as eam
 from tools.md.generate import MATERIALS, init_bulk, melt_and_verify
 
@@ -371,6 +372,19 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
     return .5*(distance.mean()-(a-b).norm(dim=1).mean())/math.sqrt(a.size(1))
 
 
+def _strain_probe(handoff, protocol, seed):
+    """Perturb only the second half of a local fork shard, at fixed fractional positions."""
+    batch = len(handoff.q)
+    if batch < 2:
+        return handoff
+    device = handoff.length.device
+    rng = torch.Generator(device=device).manual_seed(seed)
+    eps = torch.empty_like(handoff.length).uniform_(-.012, .012, generator=rng)
+    select = (torch.arange(batch, device=device) >= batch//2) & (protocol[:, 2] > .5)
+    length = torch.where(select[:, None, None], advance_box(handoff, eps, protocol), handoff.length)
+    return handoff._replace(length=length)
+
+
 def _fork_pairs(oracle, handoff, specs, greybox, seed, probe_substeps=0, substeps_per_01ps=10):
     """Group parents sharing (material, protocol) into batched native engine restarts."""
     groups = {}
@@ -501,12 +515,24 @@ def _audit_pairs(model, oracle, audit, prefixes, mats, controls, ids, seed, dist
 
 def train(data, model, oracle, args, device):
     """No held-out trajectories, panel outcomes or event labels enter training."""
+    ddp_info = _ddp_info()
+    _, _, rank, _ = ddp_info
+    stream = nullcontext()
+    if rank == 0 and getattr(args, "out", None) is not None:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        stream = (out/"metrics.jsonl").open("w", encoding="utf-8")
+    with stream as log:
+        return _train(data, model, oracle, args, device, ddp_info, log)
+
+
+def _train(data, model, oracle, args, device, ddp_info, log):
     duration = verify_split(data)
     h = model.cfg.max_h
     if h > duration:
         raise ValueError("Training horizon exceeds bank duration")
     device = torch.device(device)
-    dist, ddp, rank, world = _ddp_info()
+    dist, ddp, rank, world = ddp_info
     group = dist if ddp else None
     data = _training_bank(data, device)
     offsets = torch.arange(HISTORY+h, device=data["q"].device)
@@ -544,13 +570,22 @@ def train(data, model, oracle, args, device):
         x = frames(data, rows[:, None], first[:, None]+offsets[:HISTORY+horizon], device)
         rows = rows.to(device)
         p = features[rows]
-        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p)
-        # Later windows always infer the law from the original prefix.
+        # All windows share the original trajectory's reference box and law prefix.
+        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p, l_ref=prefixes[2][rows, 0])
         z = model.encode_law(*(a[rows] for a in prefixes), p) if model.cfg.multi_law else None
         target = physical_path(*(a[:, HISTORY-1:] for a in x)) if horizon else None
         return s, p, z, target
 
-    records, mechanical_scales = [], None
+    records, mechanical_scales, last_live = [], None, None
+
+    def record(row):
+        # A skipped update must also be serializable with allow_nan=False.
+        row = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in row.items()}
+        records.append(row)
+        if log is not None:
+            print(json.dumps(row, allow_nan=False), file=log, flush=True)
+        return row
+
     for update in range(1, args.updates+1):
         cur_lr = _step_lr(args.lr, update, args.updates)
         for param_group in opt.param_groups:
@@ -587,6 +622,7 @@ def train(data, model, oracle, args, device):
                 with torch.no_grad():
                     for handoff in model.rollout(handoff, depth, fork_p, fork_z):
                         pass
+                    handoff = _strain_probe(handoff, fork_p, seed+1000*rank+17)
                     md = _fork_pairs(oracle, handoff, specs, greybox, seed+1000*rank,
                                      probe_substeps, model.cfg.substeps)
             local, total_valid, keep, initial = _fork_stats(
@@ -676,11 +712,21 @@ def train(data, model, oracle, args, device):
         if "correction_frames" in row:
             row["continuation"] = metrics["continuation"]
         row["loss"] = sum(mdl_beta*v if k == "code_rate" else v for k, v in metrics.items())
-        # A skipped update must also be serializable with allow_nan=False.
-        row = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in row.items()}
-        records.append(row)
-        if rank == 0 and update % 10 == 0:
-            print(json.dumps(row), flush=True)
+        row = record(row)
+        if rank == 0:
+            if row.get("live") is not None:
+                last_live = row["live"]
+            if update % 10 == 0:
+                report = dict(row, last_live=last_live) if last_live is not None else row
+                print(json.dumps(report, allow_nan=False), flush=True)
+                last_live = None
+            if log is not None and args.updates >= 40 and update == args.updates//2:
+                snapshot = dict(version=model.version, config=asdict(model.cfg), model=model.state_dict(),
+                                update=update, arm=args.arm, seed=args.seed, scales=scales,
+                                archive_frames=h, archive_ps=h*STEP_PS, **model.cfg.timing(h))
+                if getattr(args, "command", None) == "run-clean476":
+                    snapshot["protocol"] = HOLD._asdict()
+                atomic(Path(args.out)/f"checkpoint_u{update:04d}.pt", snapshot)
 
     # Fit an independent discriminator on training parents after freezing the operator.
     model.eval()
@@ -693,7 +739,7 @@ def train(data, model, oracle, args, device):
     for i, pair in enumerate(pairs):
         row = dict(audit_update=i+1)
         train_readouts(pair, audit, opt_a, row)
-        records.append(row)
+        record(row)
     audit.eval()
     fits = sum("audit_update" in r and "D_future" in r for r in records)
     if ddp:
@@ -1077,7 +1123,7 @@ def run_bank(args):
             model.compile_()
         oracle = FastEAMOracle(gpu=gpu_idx)
         data = bank["train"]
-        audit, training, records = train(data, model, oracle, args, device)
+        audit, training, _ = train(data, model, oracle, args, device)
         codes = torch.zeros(1, cfg.z_law_dim, device=device)
         if cfg.multi_law:
             if rank == 0:
@@ -1110,7 +1156,6 @@ def run_bank(args):
             meta.update(materials=bank["materials"], temperatures_K=data["temp_K"])
         if rank == 0:
             atomic(args.out/"checkpoint.pt", dict(meta, model=model.state_dict(), audit=audit.state_dict(), **training))
-            atomic(args.out/"metrics.jsonl", "".join(json.dumps(x, allow_nan=False)+"\n" for x in records))
         if task == "clean476":
             stats, curves = sealed_evaluation(bank["test"], model, audit if meta["audit_fits"] else None,
                                               oracle, device, args.seed+5000000, args.eval_batch)
@@ -1163,7 +1208,7 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=240 if task == "clean476" else 360)
+        run.add_argument("--updates", type=int, default=160 if task == "clean476" else 240)
         run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
         run.add_argument("--fork-batch", type=int, default=DEFAULT_FORK_BATCH,
                          help="Global number of live MD parents per fork step")
@@ -1176,7 +1221,7 @@ def main(argv=None):
         run.add_argument("--micro-batch", type=int, default=DEFAULT_MICRO_BATCH,
                          help="Maximum archive windows per backward pass on each rank")
         run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
-        run.add_argument("--max-h", type=int, default=6)
+        run.add_argument("--max-h", type=int, default=8)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
         run.add_argument("--mdl-decay", type=float, default=.01)
         run.add_argument("--proto-tangents", action="store_true")
