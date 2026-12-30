@@ -217,6 +217,17 @@ def load_bank(path, task):
     return bank
 
 
+def _step_lr(base_lr, update, total):
+    """5% linear warmup followed by cosine decay to 5% of peak learning rate."""
+    if total <= 2:
+        return base_lr
+    warmup = min(25, max(1, total//20))
+    if update <= warmup:
+        return base_lr*(.15+.85*(update-1)/max(1, warmup-1)) if warmup > 1 else base_lr
+    progress = (update-warmup)/max(1, total-warmup)
+    return base_lr*(.05+.475*(1.+math.cos(math.pi*progress)))
+
+
 def optimize(loss, network, optimizer, row=None):
     optimizer.zero_grad(set_to_none=True)
     if torch.isfinite(loss):
@@ -371,6 +382,9 @@ def train(data, model, oracle, args, device):
         opt_v = torch.optim.AdamW(value.parameters(), lr=.001, weight_decay=args.mdl_decay)
     records, mechanical_scales = [], None
     for update in range(1, args.updates+1):
+        cur_lr = _step_lr(args.lr, update, args.updates)
+        for group in opt.param_groups:
+            group["lr"] = cur_lr
         ids = rng.integers(len(mats), size=batch)
         starts = rng.integers(duration-h+1, size=batch)
         opt.zero_grad(set_to_none=True)
@@ -397,7 +411,7 @@ def train(data, model, oracle, args, device):
                     (weight*sub_loss).backward()
                 else:
                     nonfinite = True
-        row = dict(update=update, archive=archive_val, archive_frames=h,
+        row = dict(update=update, lr=round(cur_lr, 8), archive=archive_val, archive_frames=h,
                    archive_ps=h*STEP_PS, operator_step_ps=STEP_PS, batch=batch, micro_batch=micro)
         if model.cfg.multi_law:
             row["code_rate"] = rate_val
@@ -415,9 +429,14 @@ def train(data, model, oracle, args, device):
             batch_protocol = features[f_rows]
             s = model.initialize(*fx, protocol=batch_protocol)
             z = model.encode_law(*(a[f_rows] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
-        parent, code = s.select(slice(1)), None if z is None else z[:1]
+        avail = len(s.q)
+        same_cond = [k for k in range(avail) if mats[ids[k]] == mat and controls[ids[k]] == p][:min(4, avail)]
+        pick_p = torch.tensor(same_cond, device=device, dtype=torch.long)
+        parent, code = s.select(pick_p), None if z is None else z[pick_p]
         if args.fork_every and (update-1) % args.fork_every == 0:
             depth = (0, 1, 4, 16)[((update-1)//args.fork_every) % 4]
+            if args.updates >= 40 and update <= min(25, max(1, args.updates//20)):
+                depth = min(depth, 1)
             specs = [(mats[i], controls[i]) for i in ids[:batch_fork]]
             handoff = s.select(slice(batch_fork))
             fork_p = batch_protocol[:batch_fork]
@@ -465,7 +484,8 @@ def train(data, model, oracle, args, device):
                                               z_law=code, material=mat)
             goal = train_readouts(pair, critic, opt_c, row, value, opt_v)
             if goal is not None:
-                for end in model.rollout(parent, depth, p, code, checkpointed=True):
+                valid_code = None if code is None else code[pair.valid]
+                for end in model.rollout(parent.select(pair.valid), depth, p, valid_code, checkpointed=True):
                     pass
                 correction = F.mse_loss(value(end).sigmoid(), goal)
                 row.update(continuation=float(correction.detach()), correction_frames=depth,
@@ -898,21 +918,21 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=500 if task == "clean476" else 800)
-        run.add_argument("--fork-every", type=int, default=5, help="0 disables live forks for offline runs")
-        run.add_argument("--fork-batch", type=int, default=4, help="Live MD fork parents per fork step")
+        run.add_argument("--updates", type=int, default=400 if task == "clean476" else 600)
+        run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
+        run.add_argument("--fork-batch", type=int, default=8, help="Live MD fork parents per fork step")
         run.add_argument("--probe-substeps", type=int, default=2,
                          help="Inner steps for a live trajectory probe (2 = 0.02 ps, 0 disables)")
-        run.add_argument("--cont-every", type=int, default=20)
+        run.add_argument("--cont-every", type=int, default=8)
         run.add_argument("--audit-updates", type=int, default=32 if task == "clean476" else 0)
-        run.add_argument("--lr", type=float, default=.0005)
-        run.add_argument("--batch", type=int, default=32)
+        run.add_argument("--lr", type=float, default=.0008)
+        run.add_argument("--batch", type=int, default=64)
         run.add_argument("--micro-batch", type=int, default=128,
                          help="Per-backward chunk cap so large batches (e.g. 256) fit in GPU memory")
         run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
         run.add_argument("--max-h", type=int, default=6)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
-        run.add_argument("--mdl-decay", type=float, default=.04)
+        run.add_argument("--mdl-decay", type=float, default=.015)
         run.add_argument("--proto-tangents", action="store_true")
         run.add_argument("--multi-law", action=argparse.BooleanOptionalAction, default=task == "discovery")
         run.add_argument("--use-memory", action=argparse.BooleanOptionalAction, default=True)
