@@ -173,7 +173,8 @@ class PhaseOperator(nn.Module):
         self.cfg, self.noise_width = cfg, cfg.noise_width
         self.register_buffer("operator_step_ps", torch.tensor(STEP_PS, dtype=torch.float64))
         self.register_buffer("code_origin", torch.zeros(cfg.z_law_dim))
-        self.register_buffer("s_dl", torch.tensor(.02))
+        self.register_buffer("s_dl", torch.tensor(5e-4))
+        self.register_buffer("s_dl_fluct", torch.tensor(.02))
         self.register_buffer("s_dk", torch.tensor(.1))
         self.register_buffer("aleatoric_spread", torch.tensor(.015))
         self.register_buffer("macro_spread_target", torch.full((2,), .02))
@@ -198,7 +199,8 @@ class PhaseOperator(nn.Module):
         kinetic = train_prefix.v.square().mean((2, 3))
         dk = kinetic.diff(dim=1)/kinetic[:, :1].clamp_min(1e-12)
         self.s_dk.copy_(dk.square().mean().sqrt().clamp_min(1e-4))
-        self.s_dl.copy_((sl*math.sqrt(train_prefix.q.size(2))).clamp(1e-5, .2))
+        self.s_dl.copy_(sl.clamp(1e-5, 5e-3))
+        self.s_dl_fluct.copy_((sl*math.sqrt(train_prefix.q.size(2))).clamp(1e-4, .2))
         return sx, sv, sl
 
     def _prefix(self, q, v, box):
@@ -275,7 +277,7 @@ class PhaseOperator(nn.Module):
             return velocity, s.length
         mu_box, scale = self.box(summary, z).chunk(2, -1)
         dl_drift = (span/STEP_PS)*self.s_dl*2.5*mu_box.tanh()
-        delta = self.s_dl*noise_scale(scale)*math.sqrt(span/(STEP_PS*n))*global_noise[:, 1:2]
+        delta = self.s_dl_fluct*noise_scale(scale)*math.sqrt(span/(STEP_PS*n))*global_noise[:, 1:2]
         return velocity, advance_box(s, (dl_drift+delta)[:, None], p)
 
     def step(self, state, protocol=None, noise=None, z_law=None, *, calibrate_noise=False):
