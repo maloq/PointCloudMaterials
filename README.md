@@ -14,7 +14,7 @@
 Запускайте команды из корня репозитория. Для тестов на CPU нужны Python 3.11+, PyTorch, NumPy, SciPy, pandas и pytest. Для запуска нативных движков МД нужны Linux, компилятор C++, NVIDIA GPU, CUDA и NVRTC. Ускоренные ядра моделей используют Triton при его наличии.
 
 ```sh
-python -m pytest -ra tests/test_v70_lagrangian.py tests/test_v83_phasewm.py tests/test_eam_alloy.py tests/test_tersoff_gpu.py tests/test_vashishta_gpu.py
+python -m pytest -ra tests
 python -m lagwm.train --help
 python -m phasewm.train --help
 python -m tools.liquid.v70_eval --help

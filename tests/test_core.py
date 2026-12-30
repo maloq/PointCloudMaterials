@@ -1,0 +1,157 @@
+"""Five fast core contract tests covering PhaseWM v8.3, LagWM v7.0, and experiment pipelines."""
+import ast
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+import lagwm
+import phasewm as pw
+from phasewm import graph
+from phasewm.graph import image
+from tools.liquid import v83_experiment as experiment
+from tools.liquid.v70_eval import load_any_simulator
+
+
+class _BallisticEngine:
+    """Minimal restart engine with exact clock and strict force-label seal."""
+    def __init__(self, material, atoms, batches, device, seed):
+        self.elapsed_steps = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def set_state(self, q, v, box, types=None):
+        self.q, self.v, self.box = q, v, box
+
+    def step_block(self, n, dt, **controls):
+        self.q = (self.q + self.v * n * dt) % self.box[:, None]
+        self.elapsed_steps += n
+
+    def get_state(self):
+        return dict(q=self.q, v=self.v, box=self.box)
+
+    def eval_forces(self):
+        raise AssertionError("Trajectory arms must never request force labels")
+
+
+def _sample(b=2, n=12, **kwargs):
+    torch.manual_seed(83)
+    model = pw.PhaseOperator(pw.PhaseConfig(hidden=16, **kwargs)).double()
+    grid = torch.cartesian_prod(*[torch.arange(3, dtype=torch.double)] * 3)[:n]
+    q = 4.0 * grid + 1.0 + 0.3 * torch.rand(b, n, 3, dtype=torch.double)
+    v = torch.randn_like(q)
+    s = model.initialize(q, v - v.mean(1, True), 12.0, torch.arange(n) % 2, force_scale=0.003)
+    eps = q.new_empty(b, n + 1, model.noise_width).normal_()
+    return model, s, eps
+
+
+def test_clean_boundaries_and_label_seal():
+    forbidden = ("atomwm", "fibwm", "hypowm", "cleanwm")
+    for file in Path(pw.__file__).parent.glob("*.py"):
+        src = file.read_text(encoding="utf-8").lower()
+        for word in (*forbidden, "lagwm", "gpu_labels", "q4", "q6", "harmonic", ".mass"):
+            assert word not in src, (file.name, word)
+    runner = ast.parse(Path(experiment.__file__).read_text(encoding="utf-8"))
+    labels = [n for n in ast.walk(runner) if isinstance(n, (ast.Import, ast.ImportFrom))
+              and "gpu_labels" in ast.unparse(n)]
+    sealed = next(n for n in runner.body if getattr(n, "name", "") == "sealed_evaluation")
+    assert len(labels) == 1 and labels[0] in list(ast.walk(sealed))
+
+
+@torch.no_grad()
+def test_phasewm_symmetries_reversibility_and_code_absorption():
+    model, s, eps = _sample(multi_law=True, use_memory=False)
+    model.field.local.weight.zero_()
+    model.field.local.bias[0] = -1000.0
+    p = pw.ProtocolControl(mode=0)
+    z = torch.randn(2, model.cfg.z_law_dim, dtype=s.q.dtype) * 0.1
+
+    # Conservative K=10 OBABO time-reversibility & skin_rebuild=3 exactness
+    end = model.step(s, p, noise=eps * 0.0, z_law=z)
+    rev = model.step(end._replace(v=-end.v), p, noise=eps * 0.0, z_law=z)
+    torch.testing.assert_close(image(rev.q - s.q), torch.zeros_like(s.q), atol=1e-12, rtol=0)
+    torch.testing.assert_close(rev.v, -s.v, atol=1e-11, rtol=0)
+
+    # O(3) reflection + atom permutation equivariance & Newton 3rd-law momentum conservation
+    rot = torch.linalg.qr(torch.randn(3, 3, dtype=s.q.dtype)).Q
+    rot[:, 0].neg_()
+    perm = torch.randperm(s.q.size(1))
+    s_loc = s._replace(q=0.42 + 0.16 * s.q)
+    s_rot = s_loc._replace(q=(s_loc.q[:, perm] @ rot).remainder(1),
+                           v=s_loc.v[:, perm] @ rot, types=s_loc.types[:, perm])
+    eps_rot = eps.clone()
+    eps_rot[:, :-1] = (eps[:, perm].unflatten(-1, (-1, 3)) @ rot).flatten(-2)
+    a, b = model.step(s_loc, p, eps, z), model.step(s_rot, p, eps_rot, z)
+    torch.testing.assert_close(b.v, a.v[:, perm] @ rot, atol=1e-10, rtol=1e-10)
+    forces, _, _ = model.predict_mechanics(s_loc, z)
+    assert forces.sum(1).abs().max() < 1e-12
+
+    # Exact MDL mean-code absorption invariance
+    shift = z.mean(0)
+    z_shifted = z.clone()
+    model.absorb_code_(shift, z_shifted)
+    after = model.step(s_loc, p, eps, z_shifted)
+    torch.testing.assert_close(after.v, a.v, atol=1e-11, rtol=1e-11)
+
+
+def test_phasewm_loss_spread_and_twenty_fs_probe():
+    model, s, _ = _sample(n=8, substeps=10)
+    p = pw.ProtocolControl(mode=0)
+    oracle = pw.FastEAMOracle(engine=_BallisticEngine)
+    forks = oracle.branch_short(*pw.state_to_physical(s), p, replicas=2, probe_substeps=2)
+    assert forks.valid.all() and forks.probe_time_ps.tolist() == [0.0, 0.02] and forks.time_ps.tolist() == [0.0, 0.1]
+    loss = pw.phase_loss(
+        model, s,
+        forks.path.select(slice(0, None, 2)), (0.1, 1.0, 0.01), p,
+        paired=forks.path.select(slice(1, None, 2)),
+        probe_substeps=2,
+        probe_target=forks.probe_path.select(slice(0, None, 2)),
+        probe_paired=forks.probe_path.select(slice(1, None, 2)),
+    )
+    loss.backward()
+    assert torch.isfinite(loss) and model.field.read.weight.grad[:13].norm() > 0
+
+
+def test_experiment_train_and_shared_simulator(tmp_path):
+    t = torch.arange(19, dtype=torch.float64) * 0.1
+    grid = torch.cartesian_prod(*[torch.arange(2.0)] * 3) * 5.0 + 2.0
+    data = dict(q=grid + 0.1 * torch.rand(2, 19, 8, 3), v=torch.randn(2, 19, 8, 3),
+                box=torch.full((2, 19, 3), 12.0), time_ps=t,
+                material=["Al", "Ni"], temp_K=[476.0, 960.0])
+    cfg = pw.PhaseConfig(hidden=12, max_h=2, substeps=4, multi_law=True)
+    m = pw.PhaseOperator(cfg)
+    args = SimpleNamespace(arm="raw", updates=1, seed=83, batch=5, micro_batch=3, fork_batch=3,
+                           fork_every=1, cont_every=20, probe_substeps=1, audit_updates=0,
+                           lr=5e-4, mdl_beta=1e-3, mdl_decay=0.04, proto_tangents=False)
+    _, _, rows = experiment.train(data, m, pw.FastEAMOracle(engine=_BallisticEngine), args, "cpu")
+    assert rows[0]["live"] > 0 and rows[0]["fork_parents"] == 3
+
+    ckpt = tmp_path / "v83.pt"
+    torch.save(dict(version=m.version, config=asdict(cfg), model=m.state_dict()), ckpt)
+    loaded, sim = load_any_simulator(ckpt, "cuda" if torch.cuda.is_available() else "cpu")
+    dev = next(loaded.parameters()).device
+    q_out = sim(data["q"][:1, :17].to(dev), data["v"][:1, :17].to(dev),
+                data["box"][:1, :17].to(dev), steps=4, chunk=2)[0]
+    assert q_out.shape == (1, 4, 8, 3) and q_out.isfinite().all()
+
+
+@torch.no_grad()
+def test_lagwm_v70_and_radius_graph_parity():
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    q_unit = torch.rand(2, 65, 3, device=dev)
+    ref = graph.cell_list(q_unit.cpu(), 1.8, 32, whole_shells=True)
+    got = graph.radius_graph(q_unit, 1.8, 32, check_overflow=True).cpu()
+    torch.testing.assert_close(got, ref)
+
+    wm = lagwm.LagrangianWorldModel().to(dev).eval()
+    sim = lagwm.LagrangianSimulator(wm)
+    q = torch.rand(1, 17, 16, 3, device=dev) * 7.0
+    v = torch.randn(1, 17, 16, 3, device=dev)
+    box = torch.full((1, 17, 3), 7.0, device=dev)
+    q_f, v_f, b_f = sim(q, v, box, steps=2, draws=1)
+    assert q_f.shape == v_f.shape == (1, 2, 16, 3) and b_f.shape == (1, 2, 3) and q_f.isfinite().all()
