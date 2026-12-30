@@ -11,9 +11,12 @@ STEP_PS = 0.1
 class PhaseConfig:
     history_frames: int = 17
     max_h: int = 6
-    substeps: int = 4
-    cutoff: float = 1.60
-    max_neighbors: int = 64
+    substeps: int = 10
+    cutoff: float = 2.05
+    skin: float = .30
+    skin_rebuild: int = 3
+    max_neighbors: int = 80
+    amp_bf16: bool = True
     hidden: int = 96
     use_memory: bool = True
     multi_law: bool = False
@@ -23,13 +26,14 @@ class PhaseConfig:
     z_max: float = 2.
 
     def __post_init__(self):
-        if self.cutoff <= .22 or min(self.substeps, self.history_frames, self.max_h, self.hidden,
-                                     self.max_neighbors, self.z_law_dim, self.rank, self.code_step, self.z_max) <= 0:
+        if self.cutoff <= .22 or self.skin < 0 or min(
+                self.substeps, self.skin_rebuild, self.history_frames, self.max_h, self.hidden,
+                self.max_neighbors, self.z_law_dim, self.rank, self.code_step, self.z_max) <= 0:
             raise ValueError("Invalid dimensions, cutoff or code scale")
 
     @property
     def noise_width(self):
-        return 3*self.substeps
+        return 6  # Two local xyz kicks. The last row holds both baths and the box.
 
     def timing(self, steps):
         return dict(step_ps=STEP_PS, operator_step_ps=STEP_PS, history_frames=self.history_frames,
@@ -50,6 +54,8 @@ class ProtocolControl(NamedTuple):
     def features(self, batch, device=None, dtype=torch.float32):
         """Transport both temperatures intact until the prefix reference is known."""
         def field(x):
+            if isinstance(x, (int, float)):
+                return torch.full((batch,), x, device=device, dtype=dtype)
             return torch.as_tensor(x, device=device, dtype=dtype).reshape(-1).expand(batch)
 
         mode = field(self.mode)

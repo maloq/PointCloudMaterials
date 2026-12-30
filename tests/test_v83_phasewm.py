@@ -74,6 +74,13 @@ def test_source_boundary_and_label_seal():
               and "gpu_labels" in ast.unparse(node)]
     sealed = next(n for n in runner.body if getattr(n, "name", "") == "sealed_evaluation")
     assert len(labels) == 1 and labels[0] in list(ast.walk(sealed))
+    for tree in (runner, ast.parse(Path(__file__).read_text(encoding="utf-8"))):
+        forbidden = {"atomwm", "fibwm", "lagwm", "hypowm", "cleanwm"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.module.split(".")[0] not in forbidden
+            elif isinstance(node, ast.Import):
+                assert not any(a.name.split(".")[0] in forbidden for a in node.names)
 
 
 def test_default_two_hop_capacity_and_weak_local_damping():
@@ -81,7 +88,12 @@ def test_default_two_hop_capacity_and_weak_local_damping():
     field = model.field
     assert model.cfg.hidden == 96
     assert 95_000 <= sum(p.numel() for p in model.parameters()) <= 115_000
-    assert len(Path(pw.model.__file__).read_text(encoding="utf-8").splitlines()) < 330
+    cfg = model.cfg
+    assert (cfg.substeps, cfg.cutoff, cfg.skin, cfg.skin_rebuild) == (10, 2.05, .30, 3)
+    assert cfg.max_neighbors == 80 and cfg.amp_bf16 and model.noise_width == 6
+    assert pw.PhaseConfig(substeps=1).noise_width == 6
+    with pytest.raises(ValueError):
+        pw.PhaseConfig(skin_rebuild=0)
     layers = (field.first_in, field.first, field.second_in, field.second, field.read)
     assert [(l.in_features, l.out_features) for l in layers] == [
         (18, 96), (96, 24+6), (18+4*24+3*6+1, 96), (96, 96), (96, 1+6+6+24)]
@@ -170,6 +182,91 @@ def test_symmetries_of_stochastic_step_and_physical_mechanics(kind):
         torch.testing.assert_close(x, target, atol=2e-10, rtol=2e-10)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("amp,tol", [(False, 1e-5), (True, 6e-4)])
+def test_cuda_graph_stream_refreshes_inputs_and_preserves_blocks(tmp_path, amp, tol):
+    from tools.liquid.v70_eval import load_any_simulator
+
+    model = pw.PhaseOperator(pw.PhaseConfig(hidden=16, multi_law=True, amp_bf16=amp))
+    path = tmp_path / f"operator_{amp}.pt"
+    torch.save(dict(version=model.version, config=asdict(model.cfg), model=model.state_dict()), path)
+    model, captured = load_any_simulator(path, "cuda")
+    eager = pw.PhaseSimulator(model, graphs=False)
+    previous_graph = None
+    for i in range(2):
+        q = torch.rand(1, 17, 16, 3, device="cuda")*12
+        prefix = q, torch.randn_like(q), 12.
+        args = dict(steps=5, chunk=2, seed=3+i, types=torch.randint(2, (16,), device="cuda"),
+                    protocol=pw.ProtocolControl(mode=2-i, temp_start=300., temp_end=350.+i*100))
+        y = captured(*prefix, **args)
+        assert captured.graph is not None
+        if previous_graph is not None:
+            assert captured.graph is previous_graph
+        previous_graph = captured.graph
+        x = eager(*prefix, **args)
+        torch.testing.assert_close(y, x, rtol=tol, atol=tol)
+        assert all(t.dtype == torch.float32 for t in y)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_spread_replay_matches_eager_gradients_with_two_live_losses():
+    m = pw.PhaseOperator(pw.PhaseConfig(hidden=16, multi_law=True)).cuda()
+    q = torch.rand(2, 16, 3, device="cuda")*12
+    p = experiment.HOLD.features(2, device="cuda")
+    s = m.initialize(q, torch.randn_like(q), 12., protocol=p)
+    z = torch.randn(2, m.cfg.z_law_dim, device="cuda", requires_grad=True)
+    # Keep an ordinary trajectory graph alive while capturing the same parameters.
+    end = m.step(s, p, z_law=z, substeps=2)
+    states = [s, s._replace(v=s.v*1.3, length=.97*s.length)]
+    draws = [m.predict_noise_spread(x, p, z) for x in states]
+    assert m._spread_graph is not None
+    eager = [m._noise_spread(x, p, z) for x in states]
+    torch.testing.assert_close(draws, eager)
+    params = z, m.field.sigma_v.weight, m.bath.weight, m.box.weight
+
+    def gradients(values):
+        return torch.autograd.grad(sum(t.sum() for pair in values for t in pair), params)
+
+    expected, actual = gradients(eager), gradients(draws)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=1e-5)
+    assert all(t.isfinite().all() and t.norm() > 0 for t in actual)
+    end.v.square().mean().backward()
+    assert m.field.read.weight.grad.norm() > 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_training_bank_residency_and_vectorized_windows(monkeypatch):
+    data = {key: torch.randn(3, 21, *shape) for key, shape in
+            (("q", (8, 3)), ("v", (8, 3)), ("box", (3,)))}
+    size = sum(t.nbytes for t in data.values())
+    device = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (4*size, 10*size))
+    assert experiment._training_bank(data, device) is data
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _: (4*size+1, 10*size))
+    bank = experiment._training_bank(data, device)
+    assert all(t.is_cuda for t in bank.values()) and not data["q"].is_cuda
+    rows = torch.tensor([2, 0, 2], device=device)
+    times = torch.tensor([1, 2, 0], device=device)[:, None]+torch.arange(19, device=device)
+    batch = experiment.frames(bank, rows[:, None], times, device)
+    for t, src in zip(batch, data.values()):
+        torch.testing.assert_close(t.cpu(), torch.stack((src[2, 1:20], src[0, 2:], src[2, :19])))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("dtype,amp", [(torch.float32, True), (torch.float32, False), (torch.float64, True)])
+def test_cuda_amp_is_local_to_mlps(dtype, amp):
+    m = pw.PhaseOperator(pw.PhaseConfig(hidden=16, amp_bf16=amp)).to("cuda", dtype)
+    q = torch.rand(2, 16, 3, device="cuda", dtype=dtype)*12
+    state = m.initialize(q, torch.randn_like(q), 12.)
+    seen = []
+    m.field.second.register_forward_hook(lambda _, args, out: seen.append(out.dtype))
+    result = m.step(state)
+    assert set(seen) == {torch.bfloat16 if amp and dtype == torch.float32 else dtype}
+    assert all(t.dtype == dtype for t in result if t is not None)
+    result.v.square().mean().backward()
+    assert torch.isfinite(m.field.read.weight.grad).all()
+
+
 def test_scalar_and_polar_memory_from_prefix_and_causal_update():
     model = pw.PhaseOperator().double()
     q = torch.rand(2, 17, 7, 3, dtype=torch.double)*2
@@ -231,18 +328,29 @@ def test_one_field_shared_by_mechanics_and_every_substep(monkeypatch):
     # A small cap creates asymmetric edge lists. Every directed edge must
     # still scatter equal and opposite impulses, including across boundaries.
     model, s, eps = sample(max_neighbors=3)
-    calls = []
-    model.field.register_forward_hook(lambda layer, *args: calls.append(layer))
-    graph = Mock(wraps=geometry)
-    monkeypatch.setattr(pw.model, "geometry", graph)
+    field = model.field
+    forces = Mock(wraps=field.conservative_forces)
+    search = Mock(wraps=field.skin_graph)
+    slow = Mock(wraps=field.slow_rates)
+    monkeypatch.setattr(field, "conservative_forces", forces)
+    monkeypatch.setattr(field, "skin_graph", search)
+    monkeypatch.setattr(field, "slow_rates", slow)
     end = model.step(s, noise=eps)
+    assert search.call_count == 4 and forces.call_count == 11 and slow.call_count == 2
+    calls = forces.call_args_list
+    assert [i for i, c in enumerate(calls) if c.kwargs.get("need_node")] == [0, 10]
+    for i, call in enumerate(calls):
+        assert call.kwargs["idx"] is calls[3*(i//3)].kwargs["idx"]
+        assert search.call_args_list[i//3].args[0] is calls[3*(i//3)].args[0]
+    assert slow.call_args_list[1].args[0].m is s.m
     mech = model.predict_mechanics(s)
-    assert graph.call_count == len(calls) == 5
-    assert calls == [model.field]*5
+    assert forces.call_count == 12 and slow.call_count == 2
     assert sum(isinstance(m, pw.InteractionField) for m in model.modules()) == 1
-    changed = s._replace(v=7*s.v, v_ref=s.v_ref*11, l_ref=s.l_ref*4, m=torch.randn_like(s.m), dl=s.dl+3.)
+    changed = s._replace(v=7*s.v, v_ref=s.v_ref*11, m=torch.randn_like(s.m), dl=s.dl+3.)
     for a, b in zip(mech, model.predict_mechanics(changed)):
         torch.testing.assert_close(a, b, atol=0, rtol=0)
+    strained = model.predict_mechanics(s._replace(l_ref=s.l_ref*1.04))
+    assert not torch.allclose(mech[0], strained[0])
     assert mech[0].norm() > 0
     assert mech[0].sum(1).abs().max() < 1e-12
     assert (end.v-s.v).sum(1).abs().max() < 1e-12
@@ -254,36 +362,50 @@ def test_one_field_shared_by_mechanics_and_every_substep(monkeypatch):
     assert drift.dissipative.sum(1).abs().max() < 1e-12
     assert drift.dissipative.norm(dim=-1).max() < 2
     assert model.operator_step_ps.item() == .1 and model.cfg.timing(16)["forecast_ps"] == 1.6
-    assert model.cfg.timing(6)["history_ps"] == 1.6 and model.cfg.timing(6)["substep_ps"] == .025
+    assert model.cfg.timing(6)["history_ps"] == 1.6 and model.cfg.timing(6)["substep_ps"] == .01
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_velocity_only_drift_kick_drift_and_independent_innovation(memory):
-    model, s, eps = sample(use_memory=memory, substeps=1)
-    end = model.step(s, noise=eps)
-    delta = .05*s.v_ref*(s.v/s.length+end.v/end.length)
-    torch.testing.assert_close(image(end.q-s.q-delta), torch.zeros_like(s.q))
-    torch.testing.assert_close(end.length, s.length*end.dl.exp())
+@torch.no_grad()
+def test_two_independent_outer_kicks_and_memory(memory):
+    model, s, eps = sample(use_memory=memory)
+    p = pw.ProtocolControl(mode=0)
+    # Isolate the exact projected noise by removing deterministic acceleration and drag.
+    field = model.field
+    field.read.weight[:13].zero_()
+    field.log_core.fill_(-1000.)
+    field.local.weight[:5].zero_()
+    field.local.bias[0] = -1000.
+    field.sigma_v.weight.zero_()
+    sigma = torch.nn.functional.softplus(field.sigma_v.bias)
+    assert .006 < sigma < .014
+    a, b = (.05**.5*sigma*pw.model.center(e) for e in eps[:, :-1].chunk(2, -1))
+    end = model.step(s, p, noise=eps)
+    delta = .1*s.v_ref*(s.v+a)/s.length
+    torch.testing.assert_close(image(end.q-s.q-delta), torch.zeros_like(s.q), atol=1e-14, rtol=0)
+    torch.testing.assert_close(end.v, s.v+a+b, atol=1e-14, rtol=0)
+    torch.testing.assert_close(end.length, s.length)
     assert bool(end.m.any()) == memory
     assert s.m.shape == end.m.shape == (*s.q.shape[:2], 28)
     if not memory:
-        assert not s.m.any()
-        other = model.step(s._replace(m=torch.randn_like(s.m)), noise=eps)
+        other = model.step(s._replace(m=torch.randn_like(s.m)), p, noise=eps)
         assert not other.m.any()
         torch.testing.assert_close(end.v, other.v)
-    seen = []
-    model.field.register_forward_hook(lambda m, args, out: seen.append(out))
+
+
+@torch.no_grad()
+def test_conservative_reversibility_and_skin_reuse():
+    model, s, eps = sample(use_memory=False)
+    model.field.local.weight.zero_()
+    model.field.local.bias[0] = -1000.
     p = pw.ProtocolControl(mode=0)
-    det = model.step(s, p, noise=eps*0)
-    draw = model.step(s, p, noise=eps)
-    for a, b in zip(*seen):
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
-    sigma = seen[0][2]
-    assert .006 < sigma.mean() < .014 and sigma.min() >= 0
-    xi = eps[:, :-1]
-    kick = sigma*(xi-xi.mean(1, True))
-    torch.testing.assert_close(draw.v-det.v, .1**.5*(kick-kick.mean(1, True)))
-    torch.testing.assert_close(draw.length, s.length)
+    end = model.step(s, p, noise=eps*0)
+    reverse = model.step(end._replace(v=-end.v), p, noise=eps*0)
+    torch.testing.assert_close(image(reverse.q-s.q), torch.zeros_like(s.q), atol=1e-13, rtol=0)
+    torch.testing.assert_close(reverse.v, -s.v, atol=1e-12, rtol=0)
+    fresh = pw.PhaseOperator(pw.PhaseConfig(hidden=16, skin_rebuild=1, use_memory=False)).double()
+    fresh.load_state_dict(model.state_dict())
+    torch.testing.assert_close(end, fresh.step(s, p, noise=eps*0), atol=1e-12, rtol=0)
 
 
 @pytest.mark.skipif(not graph.HAS_TRITON or not torch.cuda.is_available(), reason="requires CUDA and Triton")
@@ -294,16 +416,60 @@ def test_triton_radius_matches_cell_list_and_overflow_fallback(monkeypatch):
     reference = graph.cell_list
     calls = Mock(wraps=reference)
     monkeypatch.setattr(graph, "cell_list", calls)
-    for k in (64, 3):
+    for k in (80, 57, 3):
         expected = reference(q, 1.6, k, whole_shells=True)
-        actual = graph.radius_graph(q.cuda(), 1.6, k)
+        actual = graph.radius_graph(q.cuda(), 1.6, k, check_overflow=True)
         assert calls.call_count == int(k == 3)
         torch.testing.assert_close(actual.cpu(), expected)
         torch.testing.assert_close(actual, reference(q.cuda(), 1.6, k, whole_shells=True))
     # Equal-distance ties at capacity must keep the reference's whole shells.
     lattice = torch.cartesian_prod(*[torch.arange(5.)]*3)[None]/5
-    ids = graph.radius_graph(lattice.cuda(), 1.6, 3)
+    ids = graph.radius_graph(lattice.cuda(), 1.6, 3, check_overflow=True)
     torch.testing.assert_close(ids.cpu(), reference(lattice, 1.6, 3, whole_shells=True))
+    calls.reset_mock()
+    q_gpu = q.cuda()
+    graph.radius_graph(q_gpu, 1.6, 57)
+    graph.radius_graph(q_gpu, 1.6, 3)
+    captured = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(captured):
+        # A tensor truth test would break capture.
+        fast = graph.radius_graph(q_gpu, 1.6, 57)
+        graph.radius_graph(q_gpu, 1.6, 3)
+    captured.replay()
+    assert not calls.called
+    torch.testing.assert_close(fast.cpu(), reference(q, 1.6, 57, whole_shells=True))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_neighbor_ranks_dense_and_isolated(device):
+    q = torch.rand(2, 109, 3, device=device)*.15
+    q[:, 0] = .7
+    expected = image(q[:, :, None]-q[:, None]).norm(dim=-1)*109**(1/3)
+    expected.diagonal(dim1=1, dim2=2).fill_(torch.inf)
+    expected = expected.topk(12, largest=False).values.sort(1).values
+    torch.testing.assert_close(pw.objectives._neighbors(q, pw.PhaseConfig()), expected)
+
+
+def test_cached_geometry_is_c2_at_physical_cutoff_under_strain():
+    # 216 atoms give a local distance scale of six. Use the actual floating
+    # point distance as cutoff so that the equality case is exercised exactly.
+    q = torch.zeros(1, 216, 3, dtype=torch.double)
+    q[0, 1, 0] = .34
+    q.requires_grad_()
+    idx = (torch.arange(216)+1).remainder(216).view(1, 216, 1)
+    cutoff = float(q[0, 1, 0].detach()*216**(1/3))
+    scale = q.new_tensor([[[.95]]])
+    dr, r, w, basis = graph.geometry_from_idx(q, idx, cutoff, scale)
+    assert all(x.dtype == q.dtype for x in (dr, r, w, basis))
+    torch.testing.assert_close(basis, radial_basis(r*scale[:, None], cutoff))
+    assert r[0, 0].item() == cutoff and w[0, 0].item() == 0.
+    grad = torch.autograd.grad(w[0, 0], q, create_graph=True)[0]
+    hess = torch.autograd.grad(grad[0, 1, 0], q)[0]
+    assert not grad.any() and not hess.any()
+    for factor, active in ((1.01, False), (.99, True)):
+        weight = graph.geometry_from_idx(q*factor, idx, cutoff, scale)[2]
+        assert bool(weight[0, 0] > 0) == active
 
 
 @pytest.mark.parametrize("n", [27, 343, 16384])
@@ -323,7 +489,7 @@ def test_periodic_cell_list_vs_brute_force(n):
     torch.testing.assert_close(dr[:, rows], brute.gather(2, expected[..., None].expand(-1, -1, -1, 3)))
     torch.testing.assert_close(dr.norm(dim=-1, keepdim=True), r)
     t = r[:, rows, :, 0]/cfg.cutoff
-    torch.testing.assert_close(w[:, rows, :, 0], (values < cfg.cutoff)*(1-t).square()*(1+2*t))
+    torch.testing.assert_close(w[:, rows, :, 0], (values < cfg.cutoff)*(1-t)**3*(1+3*t+6*t*t))
     bands = radial_basis(r[:, rows], cfg.cutoff)
     assert bands.size(-1) == 17 and bands.isfinite().all()
 
@@ -356,7 +522,7 @@ def test_second_order_convergence_with_bath_and_incremental_box():
         return torch.cat([x.flatten() for x in (end.q, end.v, end.m, end.length)])
 
     reference = forecast(64)
-    errors = [(forecast(n)-reference).norm() for n in (2, 4, 8)]
+    errors = [(forecast(n)-reference).norm() for n in (5, 10, 20)]
     for coarse, fine in zip(errors, errors[1:]):
         assert 3.5 < coarse/fine < 5
 
@@ -377,9 +543,9 @@ def test_first_local_rates_are_independent_of_neighbor_velocities(monkeypatch):
     changed[:, 1:] = 5*torch.randn_like(changed[:, 1:])
     for v in (s.v, changed):
         model.field(s._replace(v=v), s.q.new_zeros(len(s.q), 8))
-    # Inspect the first rate, before the global momentum projection and midpoint kick.
-    assert len(seen) == 4
-    for original, perturbed in zip(seen[0], seen[2]):
+    # Inspect the local rate before global momentum projection.
+    assert len(seen) == 2
+    for original, perturbed in zip(*seen):
         torch.testing.assert_close(original[:, 0], perturbed[:, 0], atol=0, rtol=0)
         assert not torch.allclose(original[:, 1:], perturbed[:, 1:])
 
@@ -537,6 +703,138 @@ class Ballistic:
         raise AssertionError("Raw and continuation arms must never request force labels")
 
 
+@torch.no_grad()
+def test_synchronized_twenty_fs_probe_and_full_clock():
+    class Tracked(Ballistic):
+        events = []
+
+        def __enter__(self):
+            self.events.append("open")
+            return self
+
+        def set_state(self, *args):
+            self.events.append("restart")
+            super().set_state(*args)
+
+        def step_block(self, n, dt, **controls):
+            self.events.append((n, dt, controls["ramp_offset"], controls["total_ramp_steps"]))
+            super().step_block(n, dt, **controls)
+
+    m, s, eps = sample(n=8, use_memory=False)
+    m.field.read.weight.zero_()
+    m.field.log_core.fill_(-1000.)
+    m.field.local.weight.zero_()
+    m.field.local.bias[0] = -1000.
+    p = pw.ProtocolControl(mode=0)
+    md = pw.FastEAMOracle(engine=Tracked)
+    inputs = pw.state_to_physical(s)
+    forks = md.branch_short(*inputs, p, replicas=2, probe_substeps=2)
+    assert Tracked.events == ["open", "restart", (20, .001, 0, 100), (80, .001, 20, 100)]
+    assert forks.valid.all() and forks.mechanics is None
+    assert forks.time_ps.tolist() == [0., .1] and forks.probe_time_ps.tolist() == [0., .02]
+    for k, path in ((2, forks.probe_path), (10, forks.path)):
+        end = m.step(s, p, eps*0, substeps=k)
+        expected = pw.state_path([s, end])
+        torch.testing.assert_close(path.select(slice(None, None, 2)), expected, atol=1e-14, rtol=0)
+        torch.testing.assert_close(path.select(slice(1, None, 2)), expected, atol=1e-14, rtol=0)
+    plain = md.branch_short(*inputs, p)
+    assert plain.probe_path is None and plain.probe_time_ps is None
+    torch.testing.assert_close(plain.path, forks.path)
+    with pytest.raises(ValueError, match="MD tick"):
+        md.branch_short(*inputs, p, probe_substeps=1, substeps_per_01ps=3)
+    for k in (0, 11):
+        with pytest.raises(ValueError, match="substep"):
+            m.step(s, p, eps, substeps=k)
+
+
+def test_draw_major_loss_and_scaled_probe_mean(monkeypatch):
+    m, s, eps = sample(n=8, multi_law=True)
+    p = pw.ProtocolControl(mode=0, temp_start=[310., 690.])
+    z = torch.randn(2, 16, dtype=s.q.dtype)*.1
+    noise = s.q.new_empty(2, 3, *eps.shape).normal_()
+    truth = pw.state_path([s]*4).detach()
+    base = pw.state_path([s, m.step(s, p, eps*0, z, substeps=2)]).detach()
+    # Synthetic offsets give normalized mean errors 1 and 2 at t = 20 fs.
+    q, v = base.q.clone(), base.v.clone()
+    q[:, 1] += .04/base.length[:, 1]
+    v[:, 1] += .8
+    probe = base._replace(q=q, v=v)
+    m.eval()
+    scales = (.1, 1., .01)
+    kwargs = dict(paired=truth, noise=noise, checkpointed=False)
+    initial = pw.phase_loss(m, s, truth, scales, p, z, **kwargs)
+    step = Mock(wraps=m.step)
+    spread = Mock(wraps=m.predict_noise_spread)
+    monkeypatch.setattr(m, "step", step)
+    monkeypatch.setattr(m, "predict_noise_spread", spread)
+    loss = pw.phase_loss(m, s, truth, scales, p, z, probe_target=probe, probe_paired=base, **kwargs)
+    torch.testing.assert_close(loss-initial, loss.new_tensor(1.))
+    assert spread.call_count == 1
+    assert [len(call.args[0].q) for call in step.call_args_list] == [2, 4, 4, 4, 2]
+    for i, call in enumerate(step.call_args_list[1:4]):
+        torch.testing.assert_close(call.args[1], p.features(2, dtype=s.q.dtype).repeat(2, 1))
+        torch.testing.assert_close(call.args[2], noise[:, i].flatten(0, 1))
+        torch.testing.assert_close(call.args[3], z.repeat(2, 1))
+    assert step.call_args.kwargs["substeps"] == 2 and not step.call_args.args[2].any()
+    loss.backward()
+    assert m.field.read.weight.grad[:13].norm() > 0
+
+
+def test_noisy_restart_fits_projected_kick_spread():
+    class Noisy(Ballistic):
+        def step_block(self, n, dt, **controls):
+            v = torch.from_numpy(self.v)
+            ref = v.square().mean((1, 2), keepdim=True).sqrt()
+            kicks = [.04*.05**.5*ref*pw.model.center(torch.randn_like(v)) for _ in range(2)]
+            self.v = (v+kicks[0]).numpy()
+            super().step_block(n, dt, **controls)
+            self.v = (v+kicks[0]+kicks[1]).numpy()
+
+    m, s, _ = sample(n=8, substeps=2)
+    p = pw.ProtocolControl(mode=0)
+    forks = pw.FastEAMOracle(engine=Noisy).branch_short(*pw.state_to_physical(s), p, replicas=16)
+    assert forks.valid.all()
+    a, b = [forks.path.select(slice(i, None, 2)) for i in range(2)]
+    s = s.detach().select(torch.arange(2).repeat_interleave(8))
+    m.requires_grad_(False)
+    head = m.field.sigma_v
+    head.weight.zero_()
+    head.bias.requires_grad_(True)
+    optimizer = torch.optim.Adam([head.bias], lr=.09)
+    obs = _spread(_coherent(a, (1., 1.), 1), _coherent(b, (1., 1.), 1))
+    for _ in range(36):
+        optimizer.zero_grad()
+        pw.phase_loss(m, s, a, (.1, 1., .01), p, paired=b, checkpointed=False).backward()
+        optimizer.step()
+    micro, macro = m.predict_noise_spread(s, p)
+    assert not macro.any()
+    torch.testing.assert_close(micro.mean(0), obs.mean(0), atol=0, rtol=.15)
+    assert torch.nn.functional.softplus(head.bias).item() == pytest.approx(.04, rel=.15)
+
+
+def test_closed_form_bath_box_and_local_spread(monkeypatch):
+    m, s, _ = sample(n=8)
+    m.requires_grad_(False)
+    m.bath.weight.zero_()
+    m.box.weight.zero_()
+    m.field.sigma_v.weight.zero_()
+    s = s.detach()
+    # Equilibrium baths have log K variance 2*(1-exp(-2))/(3N) after 0.1 ps.
+    calls = Mock(wraps=m.field.forward)
+    monkeypatch.setattr(m.field, "forward", calls)
+    local, macro = m.predict_noise_spread(s)
+    assert calls.call_count == 1
+    std = ((1-s.q.new_tensor(-2.).exp())/12).sqrt()
+    kinetic = 2*(std.square()/2).exp()*torch.erf(std/2)
+    torch.testing.assert_close(macro[:, 0], kinetic.expand(2))
+    torch.testing.assert_close(macro[:, 1], (m.s_dl_fluct*(4/(8*torch.pi))**.5).expand(2))
+    projected, disabled = m.predict_noise_spread(s, pw.ProtocolControl(mode=0))
+    assert not disabled.any() and (local > projected).all()
+    sig = torch.nn.functional.softplus(m.field.sigma_v.bias)
+    expected = s.v_ref[:, 0]*sig*(7/8)**.5*s.q.new_tensor([.001**.5, .2**.5])
+    torch.testing.assert_close(projected, expected)
+
+
 def test_oracle_prechecks_before_native_restart():
     class Checked(Ballistic):
         sizes = []
@@ -653,8 +951,9 @@ def test_noise_scale_gradients_only_from_one_step_calibration(checkpointed):
     a1, b1 = [draw(eps, True) for eps in noise]
     for full, short in ((a, a1), (b, b1)):
         torch.testing.assert_close(full.select((slice(None), slice(2))), short)
-    micro = _spread(_coherent(a1, scales, 1), _coherent(b1, scales, 1))
-    macro = _macro_spread(a1, b1, s.v_ref, scales, model.s_dk)
+    local, global_spread = model.predict_noise_spread(s)
+    micro = local/s.q.new_tensor(scales[:2])
+    macro = global_spread/s.q.new_tensor([model.s_dk.item(), scales[2]])
     calibration = .25*((micro-model.aleatoric_spread).abs().mean()+(macro-model.macro_spread_target).abs().mean())
     calibration.backward()
     expected = noise_grads()
@@ -807,9 +1106,69 @@ def test_optimizer_skips_nonfinite_gradient_and_recovers():
 def test_default_training_batch_and_decay(monkeypatch):
     monkeypatch.setattr(experiment, "run_bank", lambda args: args)
     args = experiment.main(["run-multitemp", "--bank", "unused", "--out", "unused"])
-    assert not args.multi_law and args.batch == 8 and args.fork_every == 5 and args.mdl_decay == .04
+    assert (not args.multi_law and args.batch == 32 and args.micro_batch == 128
+            and args.fork_batch == 4 and args.compile and args.fork_every == 5 and args.mdl_decay == .04)
     clean = experiment.main(["run-clean476", "--bank", "unused", "--out", "unused"])
-    assert clean.eval_batch == 16
+    assert clean.eval_batch == 64 and clean.probe_substeps == 2 and clean.updates == 500
+    assert experiment.main(["run-multitemp", "--bank", "unused", "--out", "unused",
+                            "--probe-substeps", "0", "--no-compile"]).probe_substeps == 0
+
+
+def test_microbatch_exceeding_parents_and_grouped_forks(monkeypatch):
+    t = torch.arange(19, dtype=torch.float64)*.1
+    grid = torch.cartesian_prod(*[torch.arange(2.)]*3)*5+2
+    data = dict(q=grid+torch.rand(2, 19, 8, 3)*.1, v=torch.randn(2, 19, 8, 3),
+                box=(12+.01*torch.rand(2, 19, 1)).expand(-1, -1, 3), time_ps=t,
+                material=["Al", "Ni"], temp_K=[476., 960.])
+    base = pw.PhaseOperator(pw.PhaseConfig(hidden=12, max_h=2, multi_law=True))
+    oracle = pw.FastEAMOracle(engine=Ballistic)
+    # Verify _fork_pairs groups mixed [Al, Ni, Al, Ni] into 2 batched engine calls in parent order.
+    s4 = base.initialize(data["q"][[0, 1, 0, 1], :17], data["v"][[0, 1, 0, 1], :17], data["box"][[0, 1, 0, 1], :17])
+    p_al, p_ni = experiment.protocol_for("Al", 476.), experiment.protocol_for("Ni", 960.)
+    calls = Mock(wraps=oracle.branch_short)
+    monkeypatch.setattr(oracle, "branch_short", calls)
+    grouped = experiment._fork_pairs(oracle, s4, [("Al", p_al), ("Ni", p_ni), ("Al", p_al), ("Ni", p_ni)],
+                                     False, 11, probe_substeps=2)
+    assert calls.call_count == 2 and grouped.valid.shape == (8,) and grouped.probe_path.q.shape == (8, 2, 8, 3)
+    torch.testing.assert_close(grouped.path.v[::2, 0], s4.v*s4.v_ref)
+
+    # Zero stochastic innovations so monolithic batch=7 and micro_batch=3 (3+3+1) match exactly.
+    monkeypatch.setattr(torch.Tensor, "normal_", lambda self, *a, **kw: self.zero_())
+    weights = []
+    for micro in (7, 3):
+        m = pw.PhaseOperator(base.cfg)
+        m.load_state_dict(base.state_dict())
+        args = SimpleNamespace(arm="raw", updates=1, seed=83, batch=7, micro_batch=micro, fork_batch=4,
+                               fork_every=1, cont_every=20, probe_substeps=2, audit_updates=0,
+                               lr=.0005, mdl_beta=1e-3, mdl_decay=.04, proto_tangents=False)
+        _, _, rows = experiment.train(data, m, oracle, args, "cpu")
+        assert rows[0]["batch"] == 7 and rows[0]["micro_batch"] == micro and rows[0]["fork_parents"] == 4
+        weights.append({k: v.clone() for k, v in m.state_dict().items()})
+    for k in weights[0]:
+        torch.testing.assert_close(weights[0][k], weights[1][k], rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_compiled_operator_matches_eager_and_replays_graph():
+    base = pw.PhaseOperator(pw.PhaseConfig(hidden=16, amp_bf16=False)).cuda()
+    comp = pw.PhaseOperator(base.cfg).cuda()
+    comp.load_state_dict(base.state_dict())
+    comp.compile_()
+    assert comp._compiled
+    q = torch.rand(2, 17, 16, 3, device="cuda")*12
+    v = torch.randn_like(q)
+    s0 = base.initialize(q, v, 12.)
+    s1 = comp.initialize(q, v, 12.)
+    eps = torch.randn(2, 17, comp.noise_width, device="cuda")
+    out0 = base.step(s0, noise=eps)
+    out1 = comp.step(s1, noise=eps)
+    torch.testing.assert_close(out1.v, out0.v, rtol=1e-4, atol=1e-4)
+    out0.v.square().mean().backward()
+    out1.v.square().mean().backward()
+    torch.testing.assert_close(comp.field.read.weight.grad, base.field.read.weight.grad, rtol=1e-3, atol=1e-4)
+    sim = pw.PhaseSimulator(comp.eval(), graphs=True)
+    y = sim(q, v, 12., steps=4, chunk=2, seed=7)
+    assert sim.graph is not None and y[0].shape == (2, 4, 16, 3)
 
 
 @pytest.mark.parametrize("arm", ["raw", "cont", "greybox"])
@@ -818,8 +1177,8 @@ def test_train_arms_and_protocol_forks(arm, monkeypatch):
         def eval_forces(self):
             return self.v, self.q.sum((1, 2)), self.v.sum(1)
 
-    m = pw.PhaseOperator(pw.PhaseConfig(hidden=12, max_h=2, substeps=1))
-    args = SimpleNamespace(arm=arm, updates=1, seed=83, batch=3, fork_every=1, cont_every=1,
+    m = pw.PhaseOperator(pw.PhaseConfig(hidden=12, max_h=2))
+    args = SimpleNamespace(arm=arm, updates=1, seed=83, batch=3, fork_every=1, cont_every=1, probe_substeps=2,
                            audit_updates=0, lr=.0001, mdl_decay=.04, proto_tangents=arm == "raw")
     monkeypatch.setattr(experiment.eam, "potential", lambda mat: SimpleNamespace(mass=1.))
     t = torch.arange(19, dtype=torch.float64)*.1
@@ -836,6 +1195,8 @@ def test_train_arms_and_protocol_forks(arm, monkeypatch):
     assert refs and all(t.eq(476.).all() for t in refs)
     assert optimizers.call_args_list[0].kwargs["weight_decay"] == args.mdl_decay
     assert not audit.training and rows[0]["live"] > 0
+    assert rows[0]["probe_ps"] == .02 and rows[0]["probe_substeps"] == 2
+    assert oracle.branch_short.call_args_list[0].kwargs["probe_substeps"] == 2
     assert rows[0]["fork_parents"] == len(oracle.branch_short.call_args_list[0].args[0]) == 2
     assert ("mechanical" in rows[0]) == (arm == "greybox")
     assert ("continuation" in rows[0]) == (training["value"] is not None) == (arm != "raw")

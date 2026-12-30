@@ -5,8 +5,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .config import PhaseConfig, PhaseState, side
-from .graph import cell_list, gather, geometry, image
+from .config import PhaseConfig, PhaseState, controls, side
+from .graph import gather, geometry, image, radius_graph
 from .model import mlp
 
 
@@ -43,17 +43,14 @@ def calibrate_scales(train_prefix):
 
 
 def _neighbors(q, cfg):
-    """Expand only the diagnostic search radius if the 12th rank is missing."""
+    """First twelve distances per particle, then order statistics over particles."""
     n = q.size(1)
     k = min(12, n-1)
-    radius = cfg.cutoff
-    while True:
-        idx = cell_list(q, radius, k)
-        if radius >= n**(1/3) or not (idx[..., -1] == torch.arange(n, device=q.device)).any():
-            break
-        radius *= 1.4
+    idx = radius_graph(q, max(cfg.cutoff, 1.9), 32, min_neighbors=k)
     distances = image(gather(q, idx)-q[:, :, None]).norm(dim=-1)*n**(1/3)
-    return distances.sort(dim=1).values
+    padding = idx == torch.arange(n, device=q.device)[None, :, None]
+    ranks = distances.masked_fill(padding, torch.inf).topk(k, largest=False).values
+    return ranks.sort(dim=1).values
 
 
 def _collective(path, scales, v_ref, cfg, kinetic_scale):
@@ -108,7 +105,8 @@ def _macro_spread(a, b, v_ref, scales, kinetic_scale):
 
 
 def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=None, *,
-               paired=None, checkpointed=True, noise=None):
+               paired=None, checkpointed=True, noise=None, probe_target=None, probe_paired=None,
+               probe_substeps=2):
     """Provide one archive Path or two same-origin oracle Paths (target, paired)."""
     horizon = target.q.size(1)-1
     if horizon < 1:
@@ -117,19 +115,29 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
         raise ValueError("Replica paths must have matching shapes")
     steps = 1 if paired is not None else min(2, horizon)
 
-    def simulate(k, eps, *, calibrate_noise=False):
-        return state_path([state, *model.rollout(state, k, protocol, z_law,
-                                                 checkpointed=checkpointed, noise=eps,
-                                                 calibrate_noise=calibrate_noise)])
+    batch, n, _ = state.q.shape
+    if noise is not None and noise.shape != (2, horizon, batch, n+1, model.noise_width):
+        raise ValueError("Expected two complete draw-major noise trajectories")
+    if probe_paired is not None and probe_target is None:
+        raise ValueError("A paired probe requires a probe target")
+    zeros = state.q.new_zeros(steps, batch, n+1, model.noise_width)
+    p = controls(protocol, state.q, state.t_ref)
+    deterministic = model.rollout(state, steps, p, z_law, checkpointed=checkpointed, noise=zeros)
+    drift = _coherent(state_path([state, *deterministic]), scales, steps)
 
-    zeros = state.q.new_zeros(steps, len(state.q), state.q.size(1)+1, model.noise_width)
-    drift = _coherent(simulate(steps, zeros), scales, steps)
-    a, b = [simulate(horizon, None if noise is None else noise[i], calibrate_noise=False) for i in range(2)]
-    # Only same-origin, one-step innovations can supervise the noise amplitudes.
-    a1, b1 = [simulate(1, None if noise is None else noise[i, :1], calibrate_noise=True) for i in range(2)]
-    spread = _spread(_coherent(a1, scales, 1), _coherent(b1, scales, 1))
+    # Draw-major layout matches the supplied [2, H, B, N+1, 6] innovations.
+    def twice(x):
+        return None if x is None else torch.cat((x, x))
+
+    initial = PhaseState(*map(twice, state))
+    eps = None if noise is None else noise.transpose(0, 1).flatten(1, 2)
+    draws = model.rollout(initial, horizon, twice(p), twice(z_law), checkpointed=checkpointed, noise=eps)
+    both = state_path([initial, *draws])
+    a, b = both.select(slice(batch)), both.select(slice(batch, None))
+    micro, global_spread = model.predict_noise_spread(state, p, z_law)
+    spread = torch.stack((micro[:, 0]/scales[0], micro[:, 1]/scales[1]), -1)
+    m_spread = torch.stack((global_spread[:, 0]/model.s_dk, global_spread[:, 1]/scales[2]), -1)
     macro = (state.v_ref, scales, model.s_dk)
-    m_spread = _macro_spread(a1, b1, *macro)
     mean = _coherent(target, scales, steps)
     if paired is not None:
         other = _coherent(paired, scales, 1)
@@ -146,7 +154,20 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     truths = [target] if paired is None else [target, paired]
     score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
                 for y in truths)/len(truths)
-    return F.smooth_l1_loss(drift, mean)+calibration+score
+    loss = F.smooth_l1_loss(drift, mean)+calibration+score
+    if probe_target is not None:
+        if probe_target.q.shape != target.q[:, :2].shape or (
+                probe_paired is not None and probe_paired.q.shape != probe_target.q.shape):
+            raise ValueError("A probe must contain the origin and one synchronized snapshot")
+        fraction = probe_substeps/model.cfg.substeps
+        probe_scales = tuple(x*fraction for x in scales[:2])
+        end = model.step(state, p, zeros[0], z_law, substeps=probe_substeps, checkpointed=checkpointed)
+        predicted = _coherent(state_path([state, end]), probe_scales, 1)
+        observed = _coherent(probe_target, probe_scales, 1)
+        if probe_paired is not None:
+            observed = .5*(observed+_coherent(probe_paired, probe_scales, 1))
+        loss = loss+F.smooth_l1_loss(predicted, observed)
+    return loss
 
 
 def greybox_mechanics_loss(force, pe, virial, true_force, true_pe, true_virial, scales):

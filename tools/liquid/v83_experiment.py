@@ -19,7 +19,7 @@ import torch
 from torch.nn import functional as F
 
 from phasewm import (STEP_PS, ContinuationCritic, ContinuationValue, FastEAMOracle,
-                     Path as Trajectory, PhaseConfig, PhaseOperator, ProtocolControl,
+                     Path as Trajectory, PhaseConfig, PhaseOperator, PhaseSimulator, ProtocolControl,
                      greybox_mechanics_loss, phase_loss, physical_path, state_path,
                      state_to_physical, total_mdl_bits)
 from phasewm.graph import gather, geometry, image
@@ -27,7 +27,7 @@ from tools.md import fast_eam_gpu as eam
 from tools.md.generate import MATERIALS, init_bulk, melt_and_verify
 
 
-HISTORY, HORIZON = 17, 960
+HISTORY, HORIZON, SIM_CHUNK = 17, 960, 16
 HOLD = ProtocolControl(eam.MODE_NPT_ISO, 476., 476., .1, 0., .5, MATERIALS["Al"]["beta"])
 HANDOFF, SUFFIX, TANGENT = 16, 64, 4
 TEMPS = {
@@ -143,6 +143,16 @@ def build_bank(args):
 
 def frames(data, rows, time, device):
     return tuple(data[key][rows, time].to(device) for key in ("q", "v", "box"))
+
+
+def _training_bank(data, device):
+    """Keep the original host bank for large datasets and hold-out evaluation."""
+    keys = ("q", "v", "box")
+    if device.type == "cuda":
+        size = sum(data[key].nbytes for key in keys)
+        if size < .25*torch.cuda.mem_get_info(device)[0]:
+            return dict(data, **{key: data[key].to(device) for key in keys})
+    return data
 
 
 def build_clean476(args):
@@ -288,22 +298,51 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
     return .5*(distance.mean()-(a-b).norm(dim=1).mean())/math.sqrt(a.size(1))
 
 
-def _fork_pairs(oracle, handoff, specs, greybox, seed):
-    """The native engine shares one material and one protocol across its batch."""
-    def branch(start, stop):
-        mat, p = specs[start]
-        inputs = state_to_physical(handoff.select(slice(start, stop)))
-        return oracle.branch_short(*inputs, p, 1, replicas=2, greybox=greybox,
-                                   seed=seed+2*start, material=mat)
-
-    if len(specs) == 1 or specs[0] == specs[1]:
-        return branch(0, len(specs))
-    # Two distinct conditions still form one parent-major calibration batch.
-    a, b = branch(0, 1), branch(1, 2)
-    return a._replace(path=Trajectory(*(torch.cat(t) for t in zip(a.path, b.path))),
-                      valid=torch.cat((a.valid, b.valid)),
-                      mechanics=tuple(torch.cat(t) for t in zip(a.mechanics, b.mechanics)) if greybox else None,
-                      errors={**a.errors, **{i+2: error for i, error in b.errors.items()}})
+def _fork_pairs(oracle, handoff, specs, greybox, seed, probe_substeps=0, substeps_per_01ps=10):
+    """Group parents sharing (material, protocol) into batched native engine restarts."""
+    groups = {}
+    for idx, spec in enumerate(specs):
+        groups.setdefault(spec, []).append(idx)
+    if len(groups) == 1:
+        mat, p = specs[0]
+        return oracle.branch_short(*state_to_physical(handoff), p, 1, replicas=2, greybox=greybox,
+                                   seed=seed, material=mat, probe_substeps=probe_substeps,
+                                   substeps_per_01ps=substeps_per_01ps)
+    n_parents = len(specs)
+    rows = 2*n_parents
+    device, dtype = handoff.q.device, handoff.q.dtype
+    n = handoff.q.size(1)
+    out_q = torch.zeros(rows, 2, n, 3, device=device, dtype=dtype)
+    out_v = torch.zeros(rows, 2, n, 3, device=device, dtype=dtype)
+    out_l = torch.ones(rows, 2, 1, 1, device=device, dtype=dtype)
+    pr_q = torch.zeros_like(out_q) if probe_substeps else None
+    pr_v = torch.zeros_like(out_v) if probe_substeps else None
+    pr_l = torch.ones_like(out_l) if probe_substeps else None
+    valid = torch.zeros(rows, device=device, dtype=torch.bool)
+    mech = ([torch.zeros(rows, n, 3, device=device, dtype=dtype),
+             torch.zeros(rows, device=device, dtype=dtype),
+             torch.zeros(rows, 3, device=device, dtype=dtype)] if greybox else None)
+    errors, time_ps, probe_time_ps = {}, None, None
+    for offset, ((mat, p), ids) in enumerate(groups.items()):
+        pick = torch.tensor(ids, device=device, dtype=torch.long)
+        sub = oracle.branch_short(*state_to_physical(handoff.select(pick)), p, 1, replicas=2,
+                                  greybox=greybox, seed=seed+200*offset, material=mat,
+                                  probe_substeps=probe_substeps, substeps_per_01ps=substeps_per_01ps)
+        time_ps, probe_time_ps = sub.time_ps, sub.probe_time_ps
+        slots = torch.tensor([2*i+r for i in ids for r in (0, 1)], device=device, dtype=torch.long)
+        out_q[slots], out_v[slots], out_l[slots] = sub.path
+        if probe_substeps:
+            pr_q[slots], pr_v[slots], pr_l[slots] = sub.probe_path
+        valid[slots] = sub.valid
+        if greybox:
+            for dst, src in zip(mech, sub.mechanics, strict=True):
+                dst[slots] = src
+        for local_row, msg in sub.errors.items():
+            errors[2*ids[local_row//2]+(local_row % 2)] = msg
+    from phasewm.oracle import Branches
+    return Branches(Trajectory(out_q, out_v, out_l), valid, tuple(mech) if greybox else None,
+                    errors, time_ps, Trajectory(pr_q, pr_v, pr_l) if probe_substeps else None,
+                    probe_time_ps)
 
 
 def train(data, model, oracle, args, device):
@@ -312,13 +351,18 @@ def train(data, model, oracle, args, device):
     h = model.cfg.max_h
     if h > duration:
         raise ValueError("Training horizon exceeds bank duration")
+    device = torch.device(device)
+    data = _training_bank(data, device)
+    offsets = torch.arange(HISTORY+h, device=data["q"].device)
+    probe_substeps = args.probe_substeps
     prefixes = frames(data, slice(None), slice(HISTORY), device)
     scales = model.calibrate_(physical_path(*prefixes))
     mats, controls, features = conditions(data)
     features = features.to(device)
     rng = np.random.default_rng(args.seed)
-    batch = min(args.batch, len(mats))
-    batch_fork = min(2, batch)
+    batch = args.batch
+    micro = min(batch, getattr(args, "micro_batch", 128))
+    batch_fork = min(getattr(args, "fork_batch", 2), batch)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.mdl_decay)
     guided = args.arm in ("cont", "greybox")
     if guided:
@@ -327,24 +371,50 @@ def train(data, model, oracle, args, device):
         opt_v = torch.optim.AdamW(value.parameters(), lr=.001, weight_decay=args.mdl_decay)
     records, mechanical_scales = [], None
     for update in range(1, args.updates+1):
-        ids = rng.integers(len(mats), size=batch).tolist()
-        starts = rng.integers(duration-h+1, size=batch).tolist()
-        windows = [frames(data, [i], slice(j, j+HISTORY+h), device) for i, j in zip(ids, starts)]
-        x = tuple(torch.cat(t) for t in zip(*windows))
-        batch_protocol = features[ids]
-        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=batch_protocol)
-        y = physical_path(*(a[:, HISTORY-1:] for a in x))
-        # Codes are inferred from the same original prefix for every later window.
-        z = model.encode_law(*(a[ids] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
-        loss = phase_loss(model, s, y, scales, batch_protocol, z)
-        row = dict(update=update, archive=float(loss.detach()), archive_frames=h,
-                   archive_ps=h*STEP_PS, operator_step_ps=STEP_PS)
-        if z is not None:
-            rate = torch.log2(1+z.abs()/model.cfg.code_step).mean()
-            row["code_rate"] = float(rate.detach())
-            loss = loss+args.mdl_beta*rate
+        ids = rng.integers(len(mats), size=batch)
+        starts = rng.integers(duration-h+1, size=batch)
+        opt.zero_grad(set_to_none=True)
+        archive_val, rate_val, nonfinite = 0., 0., False
+        for lo in range(0, batch, micro):
+            hi = min(batch, lo+micro)
+            weight = (hi-lo)/batch
+            rows, first = torch.as_tensor(np.stack((ids[lo:hi], starts[lo:hi])), device=offsets.device)
+            x = frames(data, rows[:, None], first[:, None]+offsets, device)
+            rows = rows.to(device)
+            sub_p = features[rows]
+            sub_s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=sub_p)
+            sub_y = physical_path(*(a[:, HISTORY-1:] for a in x))
+            # Codes are inferred from the same original prefix for every later window.
+            sub_z = model.encode_law(*(a[rows] for a in prefixes), sub_p) if model.cfg.multi_law else None
+            sub_loss = phase_loss(model, sub_s, sub_y, scales, sub_p, sub_z)
+            archive_val += weight*float(sub_loss.detach())
+            if sub_z is not None:
+                rate = torch.log2(1+sub_z.abs()/model.cfg.code_step).mean()
+                rate_val += weight*float(rate.detach())
+                sub_loss = sub_loss+args.mdl_beta*rate
+            if batch > micro:
+                if torch.isfinite(sub_loss):
+                    (weight*sub_loss).backward()
+                else:
+                    nonfinite = True
+        row = dict(update=update, archive=archive_val, archive_frames=h,
+                   archive_ps=h*STEP_PS, operator_step_ps=STEP_PS, batch=batch, micro_batch=micro)
+        if model.cfg.multi_law:
+            row["code_rate"] = rate_val
+        s_zero = sub_s.q.new_zeros(())
+        loss = sub_loss if batch <= micro else s_zero
         seed = args.seed+update*1000000
         mat, p = mats[ids[0]], controls[ids[0]]
+        if batch <= micro:
+            s, batch_protocol, z = sub_s, sub_p, sub_z
+        else:
+            f_rows, f_first = torch.as_tensor(np.stack((ids[:batch_fork], starts[:batch_fork])),
+                                              device=offsets.device)
+            fx = frames(data, f_rows[:, None], f_first[:, None]+offsets[:HISTORY], device)
+            f_rows = f_rows.to(device)
+            batch_protocol = features[f_rows]
+            s = model.initialize(*fx, protocol=batch_protocol)
+            z = model.encode_law(*(a[f_rows] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
         parent, code = s.select(slice(1)), None if z is None else z[:1]
         if args.fork_every and (update-1) % args.fork_every == 0:
             depth = (0, 1, 4, 16)[((update-1)//args.fork_every) % 4]
@@ -355,16 +425,22 @@ def train(data, model, oracle, args, device):
             with torch.no_grad():
                 for handoff in model.rollout(handoff, depth, fork_p, fork_z):
                     pass
-                md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed)
+                md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed,
+                                 probe_substeps, model.cfg.substeps)
             row.update(depth_frames=depth, depth_ps=depth*STEP_PS, fork_frames=1, fork_ps=STEP_PS,
-                       fork_parents=batch_fork, invalid_forks=md.errors)
+                       fork_parents=batch_fork, invalid_forks=md.errors, probe_substeps=probe_substeps,
+                       probe_frames=int(bool(probe_substeps)), probe_ps=probe_substeps*STEP_PS/model.cfg.substeps)
             valid = md.valid.view(batch_fork, 2).all(1)
             if valid.any():
                 handoff = handoff.select(valid)
                 fork_z = None if fork_z is None else fork_z[valid]
-                pairs = md.path.select(valid.repeat_interleave(2))
+                keep = valid.repeat_interleave(2)
+                pairs = md.path.select(keep)
+                probe = md.probe_path.select(keep) if probe_substeps else None
                 live = phase_loss(model, handoff, pairs.select(slice(0, None, 2)), scales, fork_p[valid], fork_z,
-                                  paired=pairs.select(slice(1, None, 2)))
+                                  paired=pairs.select(slice(1, None, 2)), probe_substeps=probe_substeps,
+                                  probe_target=probe.select(slice(0, None, 2)) if probe is not None else None,
+                                  probe_paired=probe.select(slice(1, None, 2)) if probe is not None else None)
                 row["live"] = float(live.detach())
                 loss = loss+live
                 if args.arm == "greybox":
@@ -395,8 +471,25 @@ def train(data, model, oracle, args, device):
                 row.update(continuation=float(correction.detach()), correction_frames=depth,
                            correction_ps=depth*STEP_PS)
                 loss = loss+correction
-        optimize(loss, model, opt, row)
-        row["loss"] = float(loss.detach())
+        if batch <= micro:
+            optimize(loss, model, opt, row)
+            total_val = float(loss.detach())
+        else:
+            has_extra = loss is not s_zero
+            if not nonfinite and (not has_extra or torch.isfinite(loss)):
+                if has_extra:
+                    loss.backward()
+                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=False)
+                if torch.isfinite(grad_norm):
+                    opt.step()
+                else:
+                    opt.zero_grad(set_to_none=True)
+                    row["skipped_nonfinite"] = True
+            else:
+                opt.zero_grad(set_to_none=True)
+                row["skipped_nonfinite"] = True
+            total_val = archive_val+(args.mdl_beta*rate_val if model.cfg.multi_law else 0.)+float(loss.detach())
+        row["loss"] = total_val
         # A skipped update must also be serializable with allow_nan=False.
         row = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in row.items()}
         records.append(row)
@@ -528,18 +621,18 @@ def physical_audit(batches, parents):
                        apparent_diffusivity_A2_ps=float((msd[-1]-msd[HORIZON//2-1])/(3*HORIZON*STEP_PS))))
 
 
-def rollout_batch(model, prefix):
+def rollout_batch(model, prefix, *, simulator=None, seed=0):
     """Keep four causal label-context frames and all 960 free-running samples."""
-    origin = model.initialize(*prefix, protocol=HOLD)
-    code = model.encode_law(*prefix, HOLD) if model.cfg.multi_law else None
+    simulator = simulator or PhaseSimulator(model)
     output = [x.new_empty(len(x), HORIZON+4, *x.shape[2:]) for x in prefix]
     for dst, x in zip(output, prefix):
         dst[:, :4] = x[:, -4:]
-    for i, current in enumerate(model.rollout(origin, HORIZON, HOLD, code), start=4):
-        for dst, x in zip(output, state_to_physical(current)):
-            dst[:, i] = x
-    if not all(x.isfinite().all() for x in output):
-        raise FloatingPointError("Nonfinite sealed rollout")
+    start = 4
+    for block in simulator.stream(*prefix, HORIZON, chunk=SIM_CHUNK, seed=seed, protocol=HOLD):
+        stop = start+block[0].size(1)
+        for dst, x in zip(output, block):
+            dst[:, start:stop] = x
+        start = stop
     return output
 
 
@@ -592,13 +685,15 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
 
     factor = eam.potential("Al").mass*n/((n-1)*eam.KB_EV*eam.ACCEL_CONV)
     physics, counts = {}, []
+    simulator = PhaseSimulator(model)
     for name, ids in (("md", rows), ("wm", rows.repeat_interleave(4))):
         labels, diagnostics = [], []
-        for batch in ids.split(eval_batch):
+        for i, batch in enumerate(ids.split(eval_batch)):
             if name == "md":
                 x, u, L = frames(test, batch.cpu(), slice(HISTORY-4, None), device)
             else:
-                x, u, L = rollout_batch(model, tuple(a[batch] for a in prefix))
+                x, u, L = rollout_batch(model, tuple(a[batch] for a in prefix),
+                                        simulator=simulator, seed=seed+i*10007)
             y = gpu_labels.label_trajectories(x, L, "Al", 13, batch_frames=64)
             labels.append(y[:, 4:, [0, 4]].cpu())
             diagnostics.append(path_diagnostics(x[:, 3:], u[:, 3:], L[:, 3:], model.cfg, factor))
@@ -619,7 +714,7 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
                   T_drift_pct=100*(diag["temperature_K"]["end"]/476-1),
                   box_ratio_96ps=diag["box_A"]["ratio_96ps"], rmsd_96ps_A=math.sqrt(msd),
                   msd_96ps_A2=msd, msd_units="angstrom^2", draws=4, parents=parents, chunk=1,
-                  audit_draws=8, audit_normalization="individual MD outcome RMS",
+                  simulation_chunk=SIM_CHUNK, audit_draws=8, audit_normalization="individual MD outcome RMS",
                   mono_definition="sum of largest component sizes / sum of solid counts",
                   temperature_reference_K=476, bootstrap_parent_resamples=len(boot),
                   **model.cfg.timing(HORIZON))
@@ -725,11 +820,14 @@ def run_bank(args):
     device = torch.device("cpu" if args.gpu < 0 else f"cuda:{args.gpu}")
     if device.type == "cuda":
         torch.cuda.set_device(device)
+        torch.set_float32_matmul_precision("high")
     torch.manual_seed(args.seed)
     task = args.command.removeprefix("run-")
     bank = load_bank(args.bank, task)
     cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h)
     model = PhaseOperator(cfg).to(device)
+    if getattr(args, "compile", False) and device.type == "cuda":
+        model.compile_()
     oracle = FastEAMOracle(gpu=args.gpu)
     data = bank["train"]
     audit, training, records = train(data, model, oracle, args, device)
@@ -737,13 +835,17 @@ def run_bank(args):
     if cfg.multi_law:
         codes = prefix_codes(data, model, device)
         model.absorb_code_(codes.mean(0), codes)
+    probe = args.probe_substeps if args.fork_every else 0
     meta = dict(arm=args.arm, seed=args.seed, atoms=bank["atoms"], updates=args.updates,
+                probe_substeps=probe, probe_ps=probe*STEP_PS/cfg.substeps, probe_frames=int(bool(probe)),
                 audit_fits=training.pop("audit_fits"), archive_frames=cfg.max_h, archive_ps=cfg.max_h*STEP_PS,
                 handoff_frames=HANDOFF, handoff_ps=HANDOFF*STEP_PS, continuation_frames=SUFFIX,
                 continuation_ps=SUFFIX*STEP_PS, proto_tangents=args.proto_tangents,
                 tangent_frames=TANGENT, tangent_ps=TANGENT*STEP_PS,
                 train_parents=len(data["q"]), version=model.version, config=asdict(cfg),
                 mdl_beta=args.mdl_beta if cfg.multi_law else 0., mdl_decay=args.mdl_decay, batch=args.batch,
+                micro_batch=getattr(args, "micro_batch", 128), fork_batch=getattr(args, "fork_batch", 2),
+                compiled=bool(getattr(model, "_compiled", False)),
                 fork_every=args.fork_every, cont_every=args.cont_every, audit_updates=args.audit_updates,
                 learning_rate=args.lr, mdl=total_mdl_bits(model, codes, len(data["q"])),
                 **cfg.timing(verify_split(data)))
@@ -786,7 +888,7 @@ def main(argv=None):
         if task == "clean476":
             build.add_argument("--train-parents", type=int, default=16)
             build.add_argument("--test-parents", type=int, default=16)
-            run.add_argument("--eval-batch", type=int, default=16)
+            run.add_argument("--eval-batch", type=int, default=64)
         else:
             build.add_argument("--parents-per-temp", type=int, default=2)
             build.add_argument("--horizon", type=int, default=160 if task == "discovery" else 240)
@@ -796,12 +898,18 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=1000 if task == "clean476" else 1600)
+        run.add_argument("--updates", type=int, default=500 if task == "clean476" else 800)
         run.add_argument("--fork-every", type=int, default=5, help="0 disables live forks for offline runs")
+        run.add_argument("--fork-batch", type=int, default=4, help="Live MD fork parents per fork step")
+        run.add_argument("--probe-substeps", type=int, default=2,
+                         help="Inner steps for a live trajectory probe (2 = 0.02 ps, 0 disables)")
         run.add_argument("--cont-every", type=int, default=20)
         run.add_argument("--audit-updates", type=int, default=32 if task == "clean476" else 0)
-        run.add_argument("--lr", type=float, default=.0003)
-        run.add_argument("--batch", type=int, default=8)
+        run.add_argument("--lr", type=float, default=.0005)
+        run.add_argument("--batch", type=int, default=32)
+        run.add_argument("--micro-batch", type=int, default=128,
+                         help="Per-backward chunk cap so large batches (e.g. 256) fit in GPU memory")
+        run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
         run.add_argument("--max-h", type=int, default=6)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
         run.add_argument("--mdl-decay", type=float, default=.04)
@@ -811,7 +919,7 @@ def main(argv=None):
         run.add_argument("--no-memory", dest="use_memory", action="store_false")
     args = parser.parse_args(argv)
     for k in ("atoms", "parents_per_temp", "test_parents", "train_parents", "horizon", "updates",
-              "cont_every", "max_h", "batch", "lr", "eval_batch"):
+              "cont_every", "max_h", "batch", "micro_batch", "fork_batch", "lr", "eval_batch"):
         if getattr(args, k, 1) <= 0:
             parser.error(f"{k} must be positive")
     if args.command == "build-clean476":
@@ -820,6 +928,8 @@ def main(argv=None):
         return build_bank(args)
     if min(args.fork_every, args.audit_updates, args.mdl_beta, args.mdl_decay) < 0:
         parser.error("Expected nonnegative fork interval, audit budget and MDL weights")
+    if not 0 <= args.probe_substeps <= PhaseConfig().substeps:
+        parser.error("Probe must fit within one operator step")
     if not args.fork_every and (args.arm == "greybox" or args.proto_tangents):
         parser.error("Greybox labels and protocol tangents require live forks")
     return run_bank(args)

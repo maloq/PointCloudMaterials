@@ -17,6 +17,10 @@ def cell_list(q, cutoff=1.60, max_neighbors=64, *, whole_shells=False):
     b, n, _ = q.shape
     scale = n**(1/3)
     cells = max(1, int(scale/cutoff))
+    # A captured reference search cannot read the maximum cell occupancy
+    # back to the host. A single cell gives the same result in static tiles.
+    if q.is_cuda and torch.cuda.is_current_stream_capturing():
+        cells = 1
     k = min(n, max_neighbors)
     limit = min(n, k+int(whole_shells))
     ids = torch.arange(b*n, device=q.device)
@@ -82,36 +86,103 @@ else:
             slot = count + tl.cumsum(hit, 0) - 1
             tl.store(Idx + row*K + slot, j, (hit != 0) & (slot < K))
             count += tl.sum(hit, 0)
-        tl.store(Overflow + row, count > K)
+        # K need not be a power of two. Use the same fixed tile for padding.
+        for start in range(0, K, TILE):
+            slot = start + tl.arange(0, TILE)
+            tl.store(Idx + row*K + slot, i, (slot >= count) & (slot < K))
+        if Overflow is not None:
+            tl.store(Overflow + row, count > K)
+
+    @triton.jit
+    def _repair_ranks(Q, Idx, Overflow, R2, N: tl.constexpr, K: tl.constexpr,
+                      MIN: tl.constexpr, WIDTH: tl.constexpr):
+        """Only diagnostic rows with missing ranks or overflow rescan all N."""
+        row = tl.program_id(0)
+        i = row % N
+        if tl.load(Overflow + row) | (tl.load(Idx + row*K + MIN-1) == i):
+            j = tl.arange(0, WIDTH)
+            d2 = tl.full((WIDTH,), 0., tl.float32)
+            for c in tl.static_range(3):
+                delta = tl.load(Q + 3*(row-i+j) + c, j < N, other=0.) - tl.load(Q + 3*row + c)
+                delta = delta - tl.floor(delta + .5)
+                d2 += delta*delta
+            d2 = tl.where((j < N) & (j != i), d2, float("inf"))
+            for rank in range(K):
+                distance, best = tl.min(d2, axis=0, return_indices=True)
+                keep = (rank < MIN) | (distance < R2)
+                tl.store(Idx + row*K + rank, tl.where(keep, best, i))
+                d2 = tl.where(j == best, float("inf"), d2)
 
 
 @torch.no_grad()
-def radius_graph(q, cutoff=1.60, max_neighbors=64):
-    """Compact candidates in tiles. Overflow defers shell ties to the reference."""
+def radius_graph(q, cutoff=2.05, max_neighbors=80, *, check_overflow=False, min_neighbors=0):
+    """Sort discrete candidates by distance. Only rank diagnostics extend the radius."""
     b, n, _ = q.shape
-    if HAS_TRITON and q.is_cuda and q.dtype == torch.float32 and n <= 8192:
-        k = min(n, max_neighbors)
+    k = min(n, max_neighbors)
+    if not 0 <= min_neighbors <= min(n-1, k):
+        raise ValueError("Invalid minimum neighbor count")
+    if HAS_TRITON and q.is_cuda and q.dtype == torch.float32 and n <= 8192 and (not min_neighbors or k < n):
+        # A radius of 2.05 routinely includes more than 32 atoms. Overfetch
+        # for rank diagnostics so the rare-row repair stays off the hot path.
+        capacity = min(n, max(80, k)) if min_neighbors and not check_overflow else k
         r2 = (cutoff/n**(1/3))**2
         center = torch.arange(n, device=q.device)[None, :, None]
-        idx = center.expand(b, n, k).clone(memory_format=torch.contiguous_format)
-        overflow = torch.empty(b*n, device=q.device, dtype=torch.bool)
+        idx = torch.empty(b, n, capacity, device=q.device, dtype=torch.long)
+        overflow = (torch.empty(b*n, device=q.device, dtype=torch.bool)
+                    if check_overflow or min_neighbors else None)
         # Recheck the narrow cutoff margin using the reference PyTorch metric.
+        q = q.contiguous()
         with torch.cuda.device(q.device):
-            _radius_tiles[(b*n,)](q.contiguous(), idx, overflow, r2*(1+2e-6), n, k, 512)
-        if not overflow.any():
+            _radius_tiles[(b*n,)](q, idx, overflow, r2*(1+2e-6), n, capacity, 512)
+            if check_overflow and overflow.any():
+                return _reference_graph(q, cutoff, k, min_neighbors)
             d2 = image(gather(q, idx)-q[:, :, None]).square().sum(-1)
-            values, order = d2.masked_fill(idx == center, torch.inf).sort(-1)
-            return torch.where(values < r2, idx.gather(2, order), center)
-    return cell_list(q, cutoff, max_neighbors, whole_shells=True)
+            values, order = d2.masked_fill_(idx == center, torch.inf).sort(-1)
+            result = torch.where(values[..., :k] < r2, idx.gather(2, order[..., :k]), center)
+            if min_neighbors:
+                _repair_ranks[(b*n,)](q, result, overflow, r2, n, k, min_neighbors,
+                                      triton.next_power_of_2(n))
+            return result
+    return _reference_graph(q, cutoff, k, min_neighbors)
+
+
+def _reference_graph(q, cutoff, k, min_neighbors):
+    # Rank diagnostics consume distances only, including equal-distance ranks.
+    if not min_neighbors:
+        return cell_list(q, cutoff, k, whole_shells=True)
+    n = q.size(1)
+    if n == k:
+        return cell_list(q, n**(1/3), k)
+    idx = cell_list(q, cutoff, k)
+    if (idx[..., min_neighbors-1] == torch.arange(n, device=q.device)).any():
+        idx = cell_list(q, n**(1/3), k)
+    return idx
+
+
+def _distances(q, idx, cutoff):
+    dr = image(gather(q, idx)-q[:, :, None])*q.size(1)**(1/3)
+    # Padded self edges must also have finite second derivatives.
+    d2 = dr.square().sum(-1, keepdim=True)
+    zero = d2 == 0
+    r = d2.masked_fill(zero, 1).sqrt().masked_fill(zero, 0)
+    t = r/cutoff
+    active = idx != torch.arange(q.size(1), device=q.device)[None, :, None]
+    # Quintic switch in factored form, with zero first and second derivatives
+    # on both sides of the physical cutoff, independent of box strain.
+    w = active[..., None]*(1-t).clamp_min(0).pow(3)*(1+3*t+6*t.square())
+    return dr, r, w
 
 
 def geometry(q, cfg):
     idx = radius_graph(q, cfg.cutoff, cfg.max_neighbors)
-    dr = image(gather(q, idx)-q[:, :, None])*q.size(1)**(1/3)
-    r = dr.norm(dim=-1, keepdim=True)
-    t = r/cfg.cutoff
-    active = idx != torch.arange(q.size(1), device=q.device)[None, :, None]
-    return idx, dr, r, active[..., None]*(1-t).clamp_min(0).square()*(1+2*t)
+    return idx, *_distances(q, idx, cfg.cutoff)
+
+
+def geometry_from_idx(q, idx, cutoff, box_scale=None):
+    """Recompute differentiable geometry without changing the Verlet list."""
+    dr, r, w = _distances(q, idx, cutoff)
+    r_eff = r if box_scale is None else r*box_scale[:, None]
+    return dr, r, w, radial_basis(r_eff, cutoff)
 
 
 def radial_basis(r, cutoff):

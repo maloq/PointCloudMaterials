@@ -1,4 +1,4 @@
-"""One geometry field, midpoint dissipation and drift-kick-drift integration."""
+"""Two outer bath and memory evaluations around conservative velocity Verlet."""
 import math
 from typing import NamedTuple
 import torch
@@ -7,7 +7,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .config import STEP_PS, PhaseConfig, PhaseState, controls, relative_controls, side
-from .graph import gather, geometry, image, radial_basis
+from .graph import gather, geometry, geometry_from_idx, image, radial_basis, radius_graph
 from .mdl import ModulatedLinear, bounded_code
 
 
@@ -67,6 +67,13 @@ class Dynamics(NamedTuple):
     pressure: torch.Tensor
 
 
+class SlowRates(NamedTuple):
+    dissipative: torch.Tensor
+    memory: torch.Tensor
+    sigma_v: torch.Tensor
+    pressure: torch.Tensor
+
+
 class InteractionField(nn.Module):
     def __init__(self, cfg):
         super().__init__()
@@ -92,9 +99,12 @@ class InteractionField(nn.Module):
             self.read.weight[:13].mul_(.05)
             self.read.bias[:13].zero_()
 
-    def graph(self, q):
-        idx, dr, r, w = geometry(q, self.cfg)
-        return idx, dr, r, w, radial_basis(r, self.cfg.cutoff)
+    def skin_graph(self, q):
+        return radius_graph(q, self.cfg.cutoff+self.cfg.skin, self.cfg.max_neighbors)
+
+    def _amp(self, q):
+        enabled = self.cfg.amp_bf16 and q.is_cuda and q.dtype == torch.float32
+        return torch.autocast("cuda", dtype=torch.bfloat16, enabled=enabled, cache_enabled=False)
 
     def rates(self, v, m, context, z_law=None):
         """One-body rates before projecting the kick onto zero total momentum."""
@@ -102,7 +112,8 @@ class InteractionField(nn.Module):
         basis = torch.cat((bound(v).unsqueeze(-2), polar), -2)
         gram = basis @ basis.transpose(-1, -2)
         inputs = torch.cat((context, scalars, gram.flatten(-2)), -1)
-        local = self.local(F.silu(self.local_in(inputs)), z_law)
+        with self._amp(v):
+            local = self.local(F.silu(self.local_in(inputs)), z_law).to(v.dtype)
         feedback = (local[..., 1:5].tanh()[..., None]*polar).sum(-2)
         diss = bound(feedback-F.softplus(local[..., :1])*v)
         if not self.cfg.use_memory:
@@ -113,56 +124,149 @@ class InteractionField(nn.Module):
         dp = vgate.sigmoid()[..., None]*(target-polar)
         return diss, torch.cat((ds, dp.flatten(-2)), -1)/STEP_PS
 
-    def forward(self, s, env=None, z_law=None, graph=None):
+    def conservative_forces(self, q, length, l_ref, types, z_law, *, idx=None, need_node=False,
+                            full_virial=False):
+        """One shared pair field in physical acceleration units, independent of v and m."""
         if self.cfg.multi_law and z_law is None:
             raise ValueError("Supply the inferred prefix code")
-        n = s.q.size(1)
-        idx, dr, r, w, basis = self.graph(s.q) if graph is None else graph
+        if idx is None:
+            idx = self.skin_graph(q)
+        scale = length/l_ref
+        dr, r, w, basis = geometry_from_idx(q, idx, self.cfg.cutoff, scale)
         unit = dr/r.clamp_min(1e-9)
-        same = torch.zeros_like(r) if s.types is None else (
-            gather(s.types, idx) == s.types[:, :, None]).to(r)[..., None]
+        same = torch.zeros_like(r) if types is None else (
+            gather(types, idx) == types[:, :, None]).to(r)[..., None]
         e = torch.cat((basis, same), -1)
-        first = self.first(F.silu(self.first_in(e, z_law)), z_law)
-        scalar, filt = (w*F.silu(first)).split((24, 6), -1)
+        with self._amp(q):
+            first = self.first(F.silu(self.first_in(e, z_law)), z_law)
+            first = F.silu(first).to(q.dtype)
+        scalar, filt = (w*first).split((24, 6), -1)
         h = scalar.sum(2)
         vectors = filt.transpose(-1, -2) @ unit
         hj, vj = gather(h, idx), gather(vectors, idx)
         hi, vi = h[:, :, None].expand_as(hj), vectors[:, :, None]
         axis = unit.unsqueeze(-2)
         proj_i, proj_j = (vi*axis).sum(-1), (vj*axis).sum(-1)
-        ell = s.length/n**(1/3)
         features = torch.cat((e, hi+hj, (hi-hj).abs(), hi, hj, (vi*vj).sum(-1),
-                              proj_i, proj_j, ell.log()[:, None].expand_as(r)), -1)
-        hidden = F.silu(self.second(F.silu(self.second_in(features, z_law)), z_law))
-        tau, alpha_i, alpha_j, edge = self.read(hidden, z_law).split((1, 6, 6, 24), -1)
-        node = (edge*w).sum(2)
-        embedding = self.embedding(torch.cat((h, node), -1))
-        # Each directed contribution acts with opposite signs at the two endpoints.
+                              proj_i, proj_j, (scale-1)[:, None].expand_as(r)), -1)
+        with self._amp(q):
+            hidden = F.silu(self.second(F.silu(self.second_in(features, z_law)), z_law))
+            readout = self.read(hidden, z_law)
+        tau, alpha_i, alpha_j = readout[..., :13].to(q.dtype).split((1, 6, 6), -1)
+        # Project the combined moment once, then apply opposite endpoint impulses.
+        moment = (alpha_i[..., None]*vi+alpha_j[..., None]*vj).sum(-2)
         tension = tau-F.softplus(self.log_core)*basis[..., -1:].square()
-        vi_perp, vj_perp = vi-proj_i[..., None]*axis, vj-proj_j[..., None]*axis
-        transverse = (alpha_i[..., None]*vi_perp+alpha_j[..., None]*vj_perp).sum(-2)
-        pair_vec = (tension*unit+transverse)*w*(ell[:, None]/STEP_PS**2)
-        incoming = torch.zeros_like(s.q).scatter_add(1, idx.flatten(1)[..., None].expand(-1, -1, 3),
-                                                     pair_vec.flatten(1, 2))
+        ell = length/q.size(1)**(1/3)
+        pair_vec = (moment+(tension-(moment*unit).sum(-1, True))*unit)*w*(ell[:, None]/STEP_PS**2)
+        incoming = torch.zeros_like(q).scatter_add_(1, idx.flatten(1)[..., None].expand(-1, -1, 3),
+                                                    pair_vec.flatten(1, 2))
         accel = pair_vec.sum(2)-incoming
-        if env is None:
-            potential = self.energy(embedding, z_law).squeeze(-1)
+        if not need_node:
+            return accel
+        node = (readout[..., 13:].to(q.dtype)*w).sum(2)
+        with self._amp(q):
+            embedding = self.embedding(torch.cat((h, node), -1)).to(q.dtype)
+        if full_virial:
             virial = -(dr.flatten(1, 2).transpose(1, 2) @ pair_vec.flatten(1, 2))*ell
-            return accel*s.force_scale, potential, virial*s.force_scale
+            return accel, self.energy(embedding, z_law).squeeze(-1), virial
+        trace = -(dr*pair_vec).sum((1, 2, 3))[:, None]*ell[:, 0]
+        return accel, node, embedding, trace
 
-        virial_trace = -(dr*pair_vec).sum((1, 2, 3))[:, None]*ell[:, 0]
+    def slow_rates(self, s, env, node, embedding, virial_trace, z_law):
+        n = s.q.size(1)
         stress = virial_trace/(n*s.v_ref[:, 0].square().clamp_min(1e-12))
         pressure = torch.cat((node.mean(1), stress), -1)
         context = torch.cat((embedding, env[:, None].expand(-1, n, -1)), -1)
         sigma = F.softplus(self.sigma_v(context, z_law))
-        dt = STEP_PS/self.cfg.substeps
-        # Explicit midpoint for velocity-dependent rates on the SAME fixed graph.
         m = s.m if self.cfg.use_memory else torch.zeros_like(s.m)
-        conservative = accel/s.v_ref
         diss, dm = self.rates(s.v, m, context, z_law)
-        mid_v = s.v+.5*dt*(conservative+center(diss))
-        diss, dm = self.rates(mid_v, m+.5*dt*dm, context, z_law)
-        return Dynamics(conservative, center(diss), sigma, m+dt*dm, pressure)
+        return SlowRates(center(diss), m+STEP_PS*dm, sigma, pressure)
+
+    def forward(self, s, env=None, z_law=None, idx=None):
+        output = self.conservative_forces(s.q, s.length, s.l_ref, s.types, z_law, idx=idx,
+                                          need_node=True, full_virial=env is None)
+        if env is None:
+            accel, potential, virial = output
+            return accel*s.force_scale, potential, virial*s.force_scale
+        accel, node, embedding, trace = output
+        rates = self.slow_rates(s, env, node, embedding, trace, z_law)
+        return Dynamics(accel/s.v_ref, rates.dissipative, rates.sigma_v, rates.memory, rates.pressure)
+
+
+class _SpreadModule(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, *inputs):
+        return self.model._noise_spread(PhaseState(*inputs[:-2]), *inputs[-2:])
+
+
+class _SpreadGraph:
+    """Capture a fixed-shape calibration forward and its vector-Jacobian product."""
+    def __init__(self, model, inputs, key):
+        self.key = key
+        self.generation = 0
+        self.inputs = tuple(None if t is None else t.detach().clone(
+            memory_format=torch.contiguous_format).requires_grad_(t.requires_grad) for t in inputs)
+        # Share parameter storage, but isolate the capture stream's autograd
+        # leaves from the still-live trajectory losses on the default stream.
+        module = _SpreadModule(model)
+        params = {name: w.detach().requires_grad_(w.requires_grad) for name, w in module.named_parameters()}
+        variables = tuple(t for t in (*self.inputs, *params.values()) if t is not None and t.requires_grad)
+
+        def evaluate():
+            return torch.func.functional_call(module, params, self.inputs)
+
+        def differentiate(out, seeds):
+            return torch.autograd.grad(out, variables, seeds, allow_unused=True)
+
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(2):
+                out = evaluate()
+                self.seeds = tuple(torch.ones_like(x) for x in out)
+                if torch.is_grad_enabled():
+                    differentiate(out, self.seeds)
+        torch.cuda.current_stream().wait_stream(stream)
+        self.forward = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.forward, stream=stream):
+            self.outputs = evaluate()
+        if torch.is_grad_enabled():
+            self.backward = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.backward, stream=stream):
+                self.grads = differentiate(self.outputs, self.seeds)
+        self.outputs = tuple(x.detach() for x in self.outputs)
+
+    def replay(self, args):
+        for dst, src in zip(self.inputs, args):
+            if dst is not None:
+                dst.copy_(src)
+        self.forward.replay()
+        self.generation += 1
+
+
+class _SpreadReplay(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, graph, *args):
+        graph.replay(args)
+        ctx.graph, ctx.generation = graph, graph.generation
+        ctx.save_for_backward(*args)
+        return tuple(x.detach().clone() for x in graph.outputs)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, *grads):
+        graph, args = ctx.graph, ctx.saved_tensors
+        # An archive and a live loss can share a shape before either backpropagates.
+        if ctx.generation != graph.generation:
+            graph.replay(args)
+        for dst, src in zip(graph.seeds, grads):
+            dst.copy_(src)
+        graph.backward.replay()
+        values = iter(None if g is None else g.clone() for g in graph.grads)
+        return (None, *(next(values) if need else None for need in ctx.needs_input_grad[1:]))
 
 
 class PhaseOperator(nn.Module):
@@ -171,6 +275,8 @@ class PhaseOperator(nn.Module):
     def __init__(self, cfg=PhaseConfig()):
         super().__init__()
         self.cfg, self.noise_width = cfg, cfg.noise_width
+        self._spread_graph = None
+        self._compiled = False
         self.register_buffer("operator_step_ps", torch.tensor(STEP_PS, dtype=torch.float64))
         self.register_buffer("code_origin", torch.zeros(cfg.z_law_dim))
         self.register_buffer("s_dl", torch.tensor(5e-4))
@@ -191,6 +297,37 @@ class PhaseOperator(nn.Module):
             for head in (self.bath, self.box):
                 head.weight.mul_(.01)
                 head.bias.zero_()
+
+    def compile_(self):
+        """Compile hot pair-force kernels on CUDA fp32 while keeping graph search eager."""
+        if self._compiled or not next(self.parameters()).is_cuda:
+            return self
+        dynamo = getattr(torch, "_dynamo", None)
+        if dynamo is not None:
+            dynamo.config.recompile_limit = max(dynamo.config.recompile_limit, 64)
+            dynamo.config.cache_size_limit = max(dynamo.config.cache_size_limit, 64)
+        raw_cf = self.field.conservative_forces
+        fast_inner = torch.compile(
+            lambda q, length, l_ref, types, z_law, idx: raw_cf(
+                q, length, l_ref, types, z_law, idx=idx, need_node=False, full_virial=False),
+            dynamic=False)
+        fast_outer = torch.compile(
+            lambda q, length, l_ref, types, z_law, idx: raw_cf(
+                q, length, l_ref, types, z_law, idx=idx, need_node=True, full_virial=False),
+            dynamic=False)
+
+        def compiled_cf(q, length, l_ref, types, z_law, *, idx=None, need_node=False, full_virial=False):
+            if not (q.is_cuda and q.dtype == torch.float32) or full_virial:
+                return raw_cf(q, length, l_ref, types, z_law, idx=idx,
+                              need_node=need_node, full_virial=full_virial)
+            if idx is None:
+                idx = self.field.skin_graph(q)
+            fn = fast_outer if need_node else fast_inner
+            return fn(q, length, l_ref, types, z_law, idx)
+
+        self.field.conservative_forces = compiled_cf
+        self._compiled = True
+        return self
 
     @torch.no_grad()
     def calibrate_(self, train_prefix):
@@ -227,7 +364,8 @@ class PhaseOperator(nn.Module):
             past = torch.stack((u, d), -2).transpose(1, 2)
             past = F.pad(past, (0, 0, 0, 0, self.cfg.history_frames-t, 0))
             gram = (past @ past.transpose(-1, -2)).flatten(-2)[..., [0, 1, 3]]
-            _, _, _, w, radial = self.field.graph(x[:, -1])
+            _, _, r, w = geometry(x[:, -1], self.cfg)
+            radial = radial_basis(r*(length[:, -1]/length[:, 0])[:, None], self.cfg.cutoff)
             summary = torch.cat((gram.flatten(2), (w*radial).sum(2)), -1)
             polar = bound(self.history(past.flatten(2, 3).transpose(-1, -2)).transpose(-1, -2))
             m = torch.cat((self.initial_scalars(summary).tanh(), polar.flatten(-2)), -1)
@@ -256,70 +394,150 @@ class PhaseOperator(nn.Module):
         force, pe, virial = self.field(state, None, z_law)
         return force, pe, virial if full_virial else virial.diagonal(dim1=1, dim2=2)
 
-    def _reservoirs(self, s, v, summary, p, z, global_noise, dt, noise_dt=None, *, calibrate_noise=False):
-        """Two thermal half-flows, one midpoint pressure update and one full innovation."""
-        def noise_scale(raw, factor=1.):
-            scale = factor*F.softplus(raw)/math.log(2)
-            return scale if calibrate_noise else scale.detach()
+    @staticmethod
+    def _summary(env, pressure):
+        return torch.cat((env, pressure[:, :8].tanh(), pressure), -1)
 
-        span = dt if noise_dt is None else noise_dt
-        n = v.size(1)
+    def _bath_params(self, s, summary, p, z, dt):
         rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)
-        k = center(v).square().mean((1, 2)).clamp_min(1e-12)[:, None]
         rate = F.softplus(rate)*(-p[:, 6:7]).exp()/(math.log(2)*STEP_PS)
-        target_log_k = (p[:, 3:4]/s.t_ref).log()
-        log_k = -torch.expm1(-dt*rate)*(target_log_k-k.log())
-        if global_noise is not None:
-            sigma = noise_scale(scale, (-2*torch.expm1(-2*span*rate)).sqrt())
-            log_k = log_k+sigma*global_noise[:, :1]/math.sqrt(3*n)
-        velocity = s.v.mean(1, True)+center(v)*(.5*log_k*(1-p[:, :1])).exp()[:, None]
-        if global_noise is None:
-            return velocity, s.length
-        mu_box, scale = self.box(summary, z).chunk(2, -1)
-        dl_drift = (span/STEP_PS)*self.s_dl*2.5*mu_box.tanh()
-        delta = self.s_dl_fluct*noise_scale(scale)*math.sqrt(span/(STEP_PS*n))*global_noise[:, 1:2]
-        return velocity, advance_box(s, (dl_drift+delta)[:, None], p)
+        std = (-2*torch.expm1(-2*dt*rate)/(3*s.q.size(1))).sqrt()
+        return -torch.expm1(-dt*rate), std*F.softplus(scale)/math.log(2)
 
-    def step(self, state, protocol=None, noise=None, z_law=None, *, calibrate_noise=False):
+    def _box_params(self, summary, z, n, span):
+        mu, scale = self.box(summary, z).chunk(2, -1)
+        drift = (span/STEP_PS)*self.s_dl*2.5*mu.tanh()
+        std = self.s_dl_fluct*(math.sqrt(span/(STEP_PS*n))/math.log(2))*F.softplus(scale)
+        return drift, std
+
+    def _reservoirs(self, s, v, summary, p, z, global_noise, dt, box_dt=None, *, calibrate_noise=False):
+        """One thermal half-flow. Only the closing flow carries a box innovation."""
+        relax, std = self._bath_params(s, summary, p, z, dt)
+        fluct = center(v)
+        k = fluct.square().mean((1, 2)).clamp_min(1e-12)[:, None]
+        log_k = relax*((p[:, 3:4]/s.t_ref).log()-k.log())
+        log_k = log_k+(std if calibrate_noise else std.detach())*global_noise[:, :1]
+        velocity = s.v.mean(1, True)+fluct*(.5*log_k*(1-p[:, :1])).exp()[:, None]
+        if global_noise.size(1) == 1:
+            return velocity, s.length
+        drift, std = self._box_params(summary, z, v.size(1), dt if box_dt is None else box_dt)
+        dl = drift+(std if calibrate_noise else std.detach())*global_noise[:, 1:2]
+        return velocity, advance_box(s, dl[:, None], p)
+
+    def predict_noise_spread(self, state, protocol=None, z_law=None):
+        """Paired RMS (dx, dv) and mean absolute (dK, dlogL), before loss scaling.
+
+        Exact innovation moments with coefficients frozen at the origin. Local
+        kicks propagate ballistically, and the two log-temperature half-flows
+        compose analytically. Excludes force feedback and box safety clipping.
+        """
+        q = state.q
+        p = controls(protocol, q, state.t_ref)
+        # Bound the persistent capture pool. Large training batches already
+        # saturate the device and benefit less from eliminating launch overhead.
+        if (q.is_cuda and q.dtype == torch.float32 and q.numel() <= 3*2048
+                and not torch.cuda.is_current_stream_capturing() and not torch.is_autocast_enabled()
+                and self.field.sigma_v.bias.requires_grad and self.box.bias.requires_grad):
+            inputs = (*state, p, z_law)
+            params = tuple(self.parameters())
+            key = (q.device, torch.is_grad_enabled(), torch.is_inference_mode_enabled(),
+                   tuple(None if t is None else (t.shape, t.dtype, t.requires_grad) for t in inputs),
+                   tuple((w.data_ptr(), w.requires_grad) for w in params))
+            with torch.cuda.device(q.device):
+                if self._spread_graph is None or self._spread_graph.key != key:
+                    self._spread_graph = _SpreadGraph(self, inputs, key)
+                graph = self._spread_graph
+                return _SpreadReplay.apply(graph, *inputs, *params)
+        return self._noise_spread(state, p, z_law)
+
+    def _noise_spread(self, s, p, z_law):
+        t, n = STEP_PS, s.q.size(1)
+        env = self.E_env(relative_controls(p, s.t_ref))
+        fields = self.field(s, env, z_law)
+        summary = self._summary(env, fields.pressure)
+        # tr((P diag(sigma) P)^2)/N for P = I - 11^T/N, per component.
+        sigma = fields.sigma_v
+        var = (1-2/n)*sigma.square().mean(1)+sigma.mean(1).square()/n
+        local = torch.cat((t**3*var, 2*t*var), -1)
+
+        relax, beta = self._bath_params(s, summary, p, z_law, t/2)
+        a = 1-relax
+        decay = torch.cat((a, a.square()), -1)
+        std = torch.cat((beta, beta*(1+a.square()).sqrt()), -1)
+        k0 = center(s.v).square().mean((1, 2))[:, None]
+        target = p[:, 3:4]/s.t_ref
+        median = (decay*k0.clamp_min(1e-12).log()+(1-decay)*target.log()).exp()
+        median = median*(k0 > 0)*(1-p[:, :1])
+        # Paired variance of sqrt(K) and mean absolute difference of two
+        # independent lognormals. Only the first bath moves the positions.
+        thermal = 2*median*(std.square()/4).exp()*torch.expm1(std.square()/4)
+        thermal = torch.cat((t*t*thermal[:, :1], thermal[:, 1:]), -1)
+        micro = (local+thermal).clamp_min(torch.finfo(s.q.dtype).tiny).sqrt()*s.v_ref[:, 0]
+        dk = 2*median[:, 1:]*(std[:, 1:].square()/2).exp()*torch.erf(std[:, 1:]/2)
+        _, box_std = self._box_params(summary, z_law, n, t)
+        return micro, torch.cat((dk, (2/math.sqrt(math.pi))*box_std*p[:, 2:3]), -1)
+
+    def step(self, state, protocol=None, noise=None, z_law=None, *, substeps=None, calibrate_noise=False,
+             checkpointed=False):
         s = state
+        k = self.cfg.substeps if substeps is None else substeps
+        if not isinstance(k, int) or not 1 <= k <= self.cfg.substeps:
+            raise ValueError("Expected a positive substep count within one operator step")
+        dt = STEP_PS/self.cfg.substeps
+        tau = k*dt
         b, n, _ = s.q.shape
         shape = (b, n+1, self.noise_width)
         if noise is None:
-            noise = torch.randn(shape, device=s.q.device, dtype=s.q.dtype)
+            noise = s.q.new_empty(shape).normal_()
         if noise.shape != shape:
             raise ValueError(f"Expected noise shape {shape}")
+        noise = noise.to(s.q)
         p = controls(protocol, s.q, s.t_ref)
-        dt = STEP_PS/self.cfg.substeps
         env = self.E_env(relative_controls(p, s.t_ref))
-        dl = s.dl/self.cfg.substeps
-        for eps in noise.split(3, -1):
-            mid = (s.q+.5*dt*s.v*s.v_ref/s.length).remainder(1)
-            graph = self.field.graph(mid)
-            # At fixed fractional positions the reduced graph is unchanged by both bath half-flows.
-            _, _, _, w, basis = graph
-            summary = torch.cat((env, (w*basis[..., :16:2]).sum(2).mean(1)), -1)
-            v, _ = self._reservoirs(s, s.v, summary, p, z_law, None, dt/2)
-            # Extrapolate the last log increment to evaluate pressure at mid-step.
-            half = s._replace(q=mid, v=v, length=advance_box(s, .5*dl, p))
-            conservative, dissipative, sigma, m, pressure = self.field(half, env, z_law, graph)
-            v = v+dt*(conservative+dissipative)
-            v, length = self._reservoirs(s, v, torch.cat((summary, pressure), -1), p, z_law, eps[:, -1],
-                                         dt/2, dt, calibrate_noise=calibrate_noise)
-            dl = (length/s.length).log()
-            sigma_eff = sigma if calibrate_noise else sigma.detach()
-            v = v+math.sqrt(dt)*center(sigma_eff*center(eps[:, :-1]))
-            q = (mid+.5*dt*v*s.v_ref/length).remainder(1)
-            s = s._replace(q=q, v=v, m=m, length=length)
-        return s._replace(dl=(s.length/state.length).log())
+        local1, local2 = noise[:, :-1].chunk(2, -1)
+        global_eps = noise[:, -1]
+
+        def evaluate(fn, *args, **kwargs):
+            # Recompute one field at a time in backward. A whole-step checkpoint
+            # would rematerialize eleven edge MLPs for the doubled batch at once.
+            if checkpointed and torch.is_grad_enabled():
+                return checkpoint(fn, *args, **kwargs, use_reentrant=False, preserve_rng_state=False)
+            return fn(*args, **kwargs)
+
+        def kick(drift, eps):
+            sigma = drift.sigma_v if calibrate_noise else drift.sigma_v.detach()
+            return (.5*tau)*drift.dissipative+math.sqrt(.5*tau)*center(sigma*center(eps))
+
+        q = s.q
+        idx = self.field.skin_graph(q)
+        start = evaluate(self.field, s, env, z_law, idx)
+        v, _ = self._reservoirs(s, s.v, self._summary(env, start.pressure), p, z_law,
+                                global_eps[:, :1], tau/2, calibrate_noise=calibrate_noise)
+        v = v+kick(start, local1)
+        accel = start.conservative
+        for j in range(1, k+1):
+            v = v+(.5*dt)*accel
+            q = (q+dt*v*s.v_ref/s.length).remainder(1)
+            if j < k and j % self.cfg.skin_rebuild == 0:
+                idx = self.field.skin_graph(q)
+            accel = evaluate(self.field.conservative_forces, q, s.length, s.l_ref, s.types, z_law,
+                             idx=idx, need_node=j == k)
+            if j == k:
+                accel, node, emb, trace = accel
+            accel = accel/s.v_ref
+            v = v+(.5*dt)*accel
+
+        end = self.field.slow_rates(s._replace(q=q, v=v), env, node, emb, trace, z_law)
+        m = s.m.lerp(end.memory, k/self.cfg.substeps) if self.cfg.use_memory else end.memory
+        v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure), p, z_law,
+                                     global_eps[:, 1:3], tau/2, tau, calibrate_noise=calibrate_noise)
+        return s._replace(q=q, v=v, m=m, length=length, dl=(length/s.length).log())
 
     forward = step
 
     def rollout(self, s, steps, protocol=None, z_law=None, *, checkpointed=False, noise=None,
                 calibrate_noise=False):
         for i in range(steps):
-            args = (s, protocol, None if noise is None else noise[i], z_law)
-            if checkpointed and torch.is_grad_enabled():
-                s = checkpoint(self.step, *args, use_reentrant=False, calibrate_noise=calibrate_noise)
-            else:
-                s = self.step(*args, calibrate_noise=calibrate_noise)
+            s = self.step(s, protocol, None if noise is None else noise[i], z_law,
+                          checkpointed=checkpointed, calibrate_noise=calibrate_noise)
             yield s

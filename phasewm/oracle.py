@@ -13,6 +13,8 @@ class Branches(NamedTuple):
     mechanics: tuple | None
     errors: dict
     time_ps: torch.Tensor
+    probe_path: Path | None = None
+    probe_time_ps: torch.Tensor | None = None
 
 
 class Pair(NamedTuple):
@@ -53,24 +55,32 @@ class FastEAMOracle:
 
     @torch.no_grad()
     def branch_short(self, q_phys, v_phys, box_phys, protocol, steps_01ps=1, replicas=2,
-                     greybox=False, seed=0, types=None, material=None):
-        """Return frame zero and every 0.1 ps thereafter. Only greybox requests labels."""
+                     greybox=False, seed=0, types=None, material=None, *,
+                     probe_substeps=0, substeps_per_01ps=10):
+        """Record a short probe and the 0.1 ps grid on one uninterrupted MD clock."""
         if steps_01ps < 0 or replicas < 1:
             raise ValueError("Invalid horizon or replica count")
+        ticks = round(STEP_PS/.001)
+        if (substeps_per_01ps < 1 or not 0 <= probe_substeps <= substeps_per_01ps
+                or (probe_substeps and not steps_01ps) or ticks*probe_substeps % substeps_per_01ps):
+            raise ValueError("Probe must fall on an MD tick in the first 0.1 ps interval")
+        probe_tick = ticks*probe_substeps//substeps_per_01ps
+        sample_ticks = list(range(0, steps_01ps*ticks+1, ticks))
+        if 0 < probe_tick < ticks:
+            sample_ticks.insert(1, probe_tick)
         q = torch.as_tensor(q_phys)
         if not q.is_floating_point():
             q = q.float()
         b, n, _ = q.shape
-        rows, frames = b*replicas, steps_01ps+1
+        rows = b*replicas
         controls = protocol._asdict() if hasattr(protocol, "_asdict") else dict(protocol)
-        ticks = round(STEP_PS/.001)
 
         box = box_sides(box_phys, q)
         v = torch.as_tensor(v_phys, device=q.device).expand_as(q)
         errors = _restart_errors(q, v, box, replicas)
         inputs = [x.cpu().repeat_interleave(replicas, 0).numpy() for x in (q, v, box)]
         tags = None if types is None else torch.as_tensor(types).cpu().expand(b, n).repeat_interleave(replicas, 0).numpy()
-        data = [torch.zeros(rows, frames, *x.shape[1:], dtype=q.dtype) for x in inputs]
+        data = [torch.zeros(rows, len(sample_ticks), *x.shape[1:], dtype=q.dtype) for x in inputs]
         mech = [torch.zeros(rows, *shape, dtype=q.dtype) for shape in ((n, 3), (), (3,))] if greybox else []
         valid = torch.zeros(rows, dtype=torch.bool)
 
@@ -81,11 +91,12 @@ class FastEAMOracle:
                     if greybox:
                         for dst, src in zip(mech, md.eval_forces(), strict=True):
                             dst[lo:hi] = torch.as_tensor(src)
-                    for i in range(frames):
+                    for i, tick in enumerate(sample_ticks):
                         if i:
-                            md.step_block(ticks, dt=.001, ramp_offset=(i-1)*ticks,
+                            start = sample_ticks[i-1]
+                            md.step_block(tick-start, dt=.001, ramp_offset=start,
                                           total_ramp_steps=steps_01ps*ticks, **controls)
-                        if md.elapsed_steps != i*ticks:
+                        if md.elapsed_steps != tick:
                             raise ValueError("Discontinuous MD restart clock")
                         snapshot = md.get_state()
                         for dst, key in zip(data, ("q", "v", "box")):
@@ -121,8 +132,16 @@ class FastEAMOracle:
         for x in data+mech:
             x[~valid] = 1 if x is data[2] else 0
         path = physical_path(*(x.to(q.device) for x in data))
+        time_ps = torch.tensor(sample_ticks, dtype=torch.float64)*.001
+        probe = probe_time = None
+        if probe_tick:
+            probe = path.select((slice(None), slice(2)))
+            probe_time = time_ps[:2]
+            if probe_tick < ticks:
+                path = Path(*(torch.cat((x[:, :1], x[:, 2:]), 1) for x in path))
+                time_ps = torch.cat((time_ps[:1], time_ps[2:]))
         labels = tuple(x.to(q.device) for x in mech) if greybox else None
-        return Branches(path, valid.to(q.device), labels, errors, torch.arange(frames, dtype=torch.float64)*STEP_PS)
+        return Branches(path, valid.to(q.device), labels, errors, time_ps, probe, probe_time)
 
     @torch.no_grad()
     def paired_continuation(self, state_prefix, model, protocol, b_steps=16, r_steps=64,

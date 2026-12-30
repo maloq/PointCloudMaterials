@@ -1,7 +1,7 @@
 """Stream physical particle trajectories from a fixed observed prefix."""
 import torch
 
-from .config import PhaseConfig, ProtocolControl, box_sides, controls, state_to_physical
+from .config import PhaseConfig, PhaseState, ProtocolControl, box_sides, controls, state_to_physical
 from .model import PhaseOperator
 
 
@@ -16,8 +16,51 @@ def load_model(path, device="cpu"):
 
 
 class PhaseSimulator:
-    def __init__(self, model):
+    def __init__(self, model, graphs: bool = True):
         self.model = model.eval()
+        self.graphs = graphs
+        self.graph = self.key = None
+
+    def _run(self, s, noise, p, z):
+        frames = []
+        for eps in noise:
+            s = self.model.step(s, p, eps, z)
+            frames.append(state_to_physical(s))
+        return s, *(torch.stack(xs, 1) for xs in zip(*frames))
+
+    @torch.no_grad()
+    def block(self, s, noise, p, z=None):
+        """Replay a fixed-size chunk, refreshing every prefix-specific input."""
+        if not (self.graphs and s.q.is_cuda and s.q.size(1) <= 16384):
+            return self._run(s, noise, p, z)
+        tensors = (*s, noise, p, z)
+        key = (torch.is_inference_mode_enabled(), noise.device,
+               tuple(None if x is None else (x.shape, x.dtype) for x in tensors))
+        with torch.cuda.device(noise.device):
+            if self.key != key:
+                # Release the previous graph's private memory pool before warmup.
+                self.key = self.graph = self.out = None
+                self.inputs = tuple(None if x is None else x.clone(memory_format=torch.contiguous_format)
+                                    for x in tensors)
+                args = (PhaseState(*self.inputs[:len(s)]), *self.inputs[len(s):])
+                stream = torch.cuda.Stream(device=noise.device)
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    for _ in range(2):
+                        self._run(*args)
+                torch.cuda.current_stream().wait_stream(stream)
+                self.graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(self.graph, stream=stream):
+                    self.out = self._run(*args)
+                self.key = key
+            else:
+                for dst, src in zip(self.inputs, tensors):
+                    if src is not None:
+                        dst.copy_(src)
+            self.graph.replay()
+            # Neither yielded frames nor the next state may alias replay storage.
+            state = PhaseState(*(None if x is None else x.clone() for x in self.out[0]))
+            return state, *(x.clone() for x in self.out[1:])
 
     @torch.no_grad()
     def stream(self, q_hist, v_hist, L_hist, steps, draws=1, types=None, chunk=16, seed=0, protocol=None):
@@ -41,22 +84,23 @@ class PhaseSimulator:
         state = model.initialize(repeat(q_hist), repeat(v_hist), repeat(box), repeat(types), protocol=p)
         rng = torch.Generator(device=state.q.device).manual_seed(seed)
         for start in range(0, steps, chunk):
-            frames = []
-            for _ in range(min(chunk, steps-start)):
-                noise = state.q.new_empty(len(state.q), n+1, model.noise_width).normal_(generator=rng)
-                state = model.step(state, p, noise, z)
-                frames.append(state_to_physical(state))
-            block = tuple(torch.stack(xs, 1) for xs in zip(*frames))
-            if not all(x.isfinite().all() for x in block):
+            size = min(chunk, steps-start)
+            noise = state.q.new_empty(size, len(state.q), n+1, model.noise_width)
+            # Per-frame draws keep a fixed seed invariant to chunk boundaries.
+            for eps in noise:
+                eps.normal_(generator=rng)
+            run = self.block if size == chunk else self._run
+            state, q, v, length = run(state, noise, p, z)
+            if not (q.isfinite().all() & v.isfinite().all() & length.isfinite().all()):
                 raise FloatingPointError("Nonfinite trajectory")
-            yield block
+            yield q, v, length
 
     def __call__(self, *args, **kwargs):
         return tuple(torch.cat(xs, 1) for xs in zip(*self.stream(*args, **kwargs)))
 
 
 def chunked_rollout(model, q_hist, v_hist, L_hist, steps, draws=1, types=None, chunk=16, seed=0,
-                    *, stream=False, simulator=None, protocol=None):
-    sim = simulator or PhaseSimulator(model)
+                    *, graphs=True, stream=False, simulator=None, protocol=None):
+    sim = simulator or PhaseSimulator(model, graphs)
     run = sim.stream if stream else sim
     return run(q_hist, v_hist, L_hist, steps, draws, types, chunk, seed, protocol)
