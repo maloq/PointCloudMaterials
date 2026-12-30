@@ -106,8 +106,12 @@ def _macro_spread(a, b, v_ref, scales, kinetic_scale):
 
 def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=None, *,
                paired=None, checkpointed=True, noise=None, probe_target=None, probe_paired=None,
-               probe_substeps=2):
-    """Provide one archive Path or two same-origin oracle Paths (target, paired)."""
+               probe_substeps=2, defer_ema=False):
+    """Score one archive path or two same-origin oracle paths.
+
+    With defer_ema, return (loss, detached spread means or None) for a single
+    global update after gradient reduction and finite checks.
+    """
     horizon = target.q.size(1)-1
     if horizon < 1:
         raise ValueError("A forecast must include the origin and at least one future frame")
@@ -139,13 +143,15 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     m_spread = torch.stack((global_spread[:, 0]/model.s_dk, global_spread[:, 1]/scales[2]), -1)
     macro = (state.v_ref, scales, model.s_dk)
     mean = _coherent(target, scales, steps)
+    spread_means = None
     if paired is not None:
         other = _coherent(paired, scales, 1)
         obs_spread = _spread(mean, other)
         obs_m = _macro_spread(target, paired, *macro)
-        if model.training and torch.is_grad_enabled():
-            model.aleatoric_spread.lerp_(obs_spread.mean().detach(), .2)
-            model.macro_spread_target.lerp_(obs_m.mean(0).detach(), .2)
+        if defer_ema or (model.training and torch.is_grad_enabled()):
+            spread_means = torch.cat((obs_spread.mean().reshape(1), obs_m.mean(0))).detach()
+            if not defer_ema:
+                model.update_spread_(spread_means)
         calibration = (spread-obs_spread).abs().mean()+(m_spread-obs_m).abs().mean()
         mean = .5*(mean+other)
     else:
@@ -167,7 +173,7 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
         if probe_paired is not None:
             observed = .5*(observed+_coherent(probe_paired, probe_scales, 1))
         loss = loss+F.smooth_l1_loss(predicted, observed)
-    return loss
+    return (loss, spread_means) if defer_ema else loss
 
 
 def greybox_mechanics_loss(force, pe, virial, true_force, true_pe, true_virial, scales):

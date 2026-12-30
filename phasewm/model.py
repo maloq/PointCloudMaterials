@@ -277,6 +277,7 @@ class PhaseOperator(nn.Module):
         self.cfg, self.noise_width = cfg, cfg.noise_width
         self._spread_graph = None
         self._compiled = False
+        self._force_eager = False
         self.register_buffer("operator_step_ps", torch.tensor(STEP_PS, dtype=torch.float64))
         self.register_buffer("code_origin", torch.zeros(cfg.z_law_dim))
         self.register_buffer("s_dl", torch.tensor(5e-4))
@@ -317,7 +318,7 @@ class PhaseOperator(nn.Module):
             dynamic=False)
 
         def compiled_cf(q, length, l_ref, types, z_law, *, idx=None, need_node=False, full_virial=False):
-            if not (q.is_cuda and q.dtype == torch.float32) or full_virial:
+            if self._force_eager or full_virial or not (q.is_cuda and q.dtype == torch.float32):
                 return raw_cf(q, length, l_ref, types, z_law, idx=idx,
                               need_node=need_node, full_virial=full_virial)
             if idx is None:
@@ -328,6 +329,11 @@ class PhaseOperator(nn.Module):
         self.field.conservative_forces = compiled_cf
         self._compiled = True
         return self
+
+    @torch.no_grad()
+    def update_spread_(self, observed):
+        self.aleatoric_spread.lerp_(observed[0], .2)
+        self.macro_spread_target.lerp_(observed[1:], .2)
 
     @torch.no_grad()
     def calibrate_(self, train_prefix):
@@ -435,7 +441,7 @@ class PhaseOperator(nn.Module):
         p = controls(protocol, q, state.t_ref)
         # Bound the persistent capture pool. Large training batches already
         # saturate the device and benefit less from eliminating launch overhead.
-        if (q.is_cuda and q.dtype == torch.float32 and q.numel() <= 3*2048
+        if (not self._force_eager and q.is_cuda and q.dtype == torch.float32 and q.numel() <= 3*2048
                 and not torch.cuda.is_current_stream_capturing() and not torch.is_autocast_enabled()
                 and self.field.sigma_v.bias.requires_grad and self.box.bias.requires_grad):
             inputs = (*state, p, z_law)

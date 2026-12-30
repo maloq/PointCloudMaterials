@@ -5,6 +5,7 @@ run-{clean476,multitemp,discovery} consumes these or the corresponding v8.2 bank
 Only sealed_evaluation reads crystal labels or the held-out CLEAN-476 futures.
 """
 import argparse
+from contextlib import contextmanager
 import csv
 from dataclasses import asdict
 import io
@@ -18,7 +19,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from phasewm import (STEP_PS, ContinuationCritic, ContinuationValue, FastEAMOracle,
+from phasewm import (STEP_PS, ContinuationCritic, ContinuationValue, FastEAMOracle, Pair,
                      Path as Trajectory, PhaseConfig, PhaseOperator, PhaseSimulator, ProtocolControl,
                      greybox_mechanics_loss, phase_loss, physical_path, state_path,
                      state_to_physical, total_mdl_bits)
@@ -28,6 +29,7 @@ from tools.md.generate import MATERIALS, init_bulk, melt_and_verify
 
 
 HISTORY, HORIZON, SIM_CHUNK = 17, 960, 16
+DEFAULT_MICRO_BATCH, DEFAULT_FORK_BATCH = 64, 12
 HOLD = ProtocolControl(eam.MODE_NPT_ISO, 476., 476., .1, 0., .5, MATERIALS["Al"]["beta"])
 HANDOFF, SUFFIX, TANGENT = 16, 64, 4
 TEMPS = {
@@ -235,38 +237,57 @@ def _ddp_info():
     return dist, False, 0, 1
 
 
-def _ddp_step(model, optimizer, ddp, nonfinite_local, row):
-    params = [p for p in model.parameters() if p.requires_grad]
-    if not ddp:
-        if not nonfinite_local:
-            norm = torch.nn.utils.clip_grad_norm_(params, 1., error_if_nonfinite=False)
-            if torch.isfinite(norm):
-                optimizer.step()
-                return True
+class _StepBuffer:
+    """One reusable reduction for already sample-weighted gradients and statistics."""
+    names = ("archive", "code_rate", "live", "mechanical", "tangent", "continuation")
+
+    def __init__(self, model):
+        self.params = [p for p in model.parameters() if p.requires_grad]
+        sizes = [p.numel() for p in self.params]
+        count, n = sum(sizes), len(sizes)
+        layout = (count, n, 1, len(self.names), 3)
+        self.flat = self.params[0].new_zeros(sum(layout))
+        self.grads, self.mask, self.bad, metrics, self.observed = self.flat.split(layout)
+        self.views = [g.view_as(p) for g, p in zip(self.grads.split(sizes), self.params)]
+        self.tail = self.flat[count:]
+        self.metrics = dict(zip(self.names, metrics))
+        self.host_mask = torch.empty(n, dtype=self.flat.dtype, pin_memory=self.flat.is_cuda)
+
+    def record(self, name, value, weight=1.):
+        self.metrics[name].add_(value.detach(), alpha=weight)
+
+    def backward(self, loss):
+        self.bad.add_(~loss.detach().isfinite())
+        loss.backward()
+
+
+@torch.no_grad()
+def _ddp_step(bucket, optimizer, dist):
+    """SUM once, clip globally and expose only participating views to AdamW."""
+    present = [p.grad is not None for p in bucket.params]
+    bucket.host_mask.numpy()[:] = present
+    bucket.mask.copy_(bucket.host_mask, non_blocking=True)
+    if any(present):
+        dst = [g for g, used in zip(bucket.views, present) if used]
+        src = [p.grad for p in bucket.params if p.grad is not None]
+        torch._foreach_copy_(dst, src)
+    if dist is not None:
+        dist.all_reduce(bucket.flat, op=dist.ReduceOp.SUM)
+
+    norm = torch.linalg.vector_norm(bucket.grads)
+    bucket.bad.add_(~norm.isfinite() | ~bucket.tail.isfinite().all())
+    bucket.grads.mul_((1./(norm+1e-6)).clamp_max_(1.))
+    # One device-to-host read for the optimizer decision, mask and log values.
+    values = bucket.tail.tolist()
+    n = len(bucket.params)
+    metrics = dict(zip(bucket.names, values[n+1:]))
+    if values[n]:
         optimizer.zero_grad(set_to_none=True)
-        row["skipped_nonfinite"] = True
-        return False
-    dist, _, _, _ = _ddp_info()
-    flat = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1) for p in params])
-    bad = flat.new_tensor([float(nonfinite_local or not torch.isfinite(flat).all())])
-    dist.all_reduce(bad, op=dist.ReduceOp.MAX)
-    if bad.item() > 0:
-        optimizer.zero_grad(set_to_none=True)
-        row["skipped_nonfinite"] = True
-        return False
-    dist.all_reduce(flat, op=dist.ReduceOp.SUM)
-    offset = 0
-    for p in params:
-        numel = p.numel()
-        p.grad = flat[offset:offset+numel].view_as(p).clone()
-        offset += numel
-    norm = torch.nn.utils.clip_grad_norm_(params, 1., error_if_nonfinite=False)
-    if torch.isfinite(norm):
-        optimizer.step()
-        return True
-    optimizer.zero_grad(set_to_none=True)
-    row["skipped_nonfinite"] = True
-    return False
+        return False, metrics
+    for p, view, used in zip(bucket.params, bucket.views, values[:n]):
+        p.grad = view if used else None
+    optimizer.step()
+    return True, metrics
 
 
 def optimize(loss, network, optimizer, row=None):
@@ -287,10 +308,10 @@ def optimize(loss, network, optimizer, row=None):
 
 def train_readouts(pair, critic, opt_c, row, value=None, opt_v=None):
     """Distinguish MD→MD from WM→MD and distill future scores at the handoff."""
-    ok = pair.valid
-    row["invalid_pairs"] = int((~ok).sum())
-    if not ok.any():
+    row["invalid_pairs"] = int((~pair.valid).sum())
+    if row["invalid_pairs"] == len(pair.valid):
         return None
+    ok = pair.valid.nonzero().flatten() if row["invalid_pairs"] else slice(None)
     real, fake = pair.tau_a.select(ok), pair.tau_b.select(ok)
     joint = Trajectory(*(torch.cat(t) for t in zip(real, fake)))
     critic.train()
@@ -305,9 +326,9 @@ def train_readouts(pair, critic, opt_c, row, value=None, opt_v=None):
         row["D_future"] = float((ta.mean()-tb.mean()).abs())
     if value is not None:
         value.train().requires_grad_(True)
+        a, b = pair.state_a.select(ok), pair.state_b.select(ok)
         for _ in range(3):
-            fit = .5*(F.mse_loss(value(pair.state_a.select(ok)).sigmoid(), ta)
-                      + F.mse_loss(value(pair.state_b.select(ok)).sigmoid(), tb))
+            fit = .5*(F.mse_loss(value(a).sigmoid(), ta)+F.mse_loss(value(b).sigmoid(), tb))
             if not optimize(fit, value, opt_v, row):
                 value.eval().requires_grad_(False)
                 return None
@@ -334,7 +355,7 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
                                  replicas=2, seed=seed, material=mat)
         if not md.valid.all():
             row["tangent_errors"] = md.errors
-            return s.q.new_zeros(())
+            return None
         targets.append(response(md.path))
         rollout = model.rollout(start, TANGENT, ctrl, code, noise=noise, checkpointed=True)
         draws.append(response(state_path([start, *rollout])))
@@ -397,6 +418,87 @@ def _fork_pairs(oracle, handoff, specs, greybox, seed, probe_substeps=0, substep
                     probe_time_ps)
 
 
+def _fork_stats(md, ref, init_scales, dist, rank, world):
+    """Count valid parents and, once, pool elementwise RMS statistics in the same SUM."""
+    n, device = ref.size(2), ref.device
+    valid = (md.valid.reshape(-1, 2).all(1) if md is not None
+             else torch.empty(0, dtype=torch.bool, device=device))
+    stats = torch.zeros(world+(6 if init_scales else 0), dtype=torch.float64, device=device)
+    stats[rank] = valid.sum()
+    if init_scales and md is not None:
+        for i, (x, divisor) in enumerate(zip(md.mechanics, (1, n, n), strict=True)):
+            # Use one frame-zero label per pair. Rejected labels may contain NaNs.
+            values = x[::2].reshape(len(valid), -1).double()/divisor
+            stats[world+i] = values.square().sum(1).masked_fill(~valid, 0).sum()
+            stats[world+3+i] = stats[rank]*values.size(1)
+    if dist is not None:
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+    counts = [int(x) for x in stats[:world].tolist()]
+    local, total = counts[rank], sum(counts)
+    scales = None
+    if init_scales and total:
+        sums, sizes = stats[world:].chunk(2)
+        scales = (sums/sizes).sqrt().clamp_min_(1e-6).to(ref).unbind()
+    keep = valid.nonzero().flatten() if 0 < local < len(valid) else slice(None)
+    return local, total, keep, scales
+
+
+def _replicas(path, keep):
+    """Split parent-major pairs with strided views unless a parent was rejected."""
+    if path is None:
+        return None, None
+    a, b = path.select(slice(0, None, 2)), path.select(slice(1, None, 2))
+    return (a, b) if isinstance(keep, slice) else (a.select(keep), b.select(keep))
+
+
+@contextmanager
+def _eager_for_partial_batch(model, partial):
+    """Keep irregular fork sizes out of Inductor and the spread graph cache."""
+    previous = model._force_eager
+    model._force_eager = previous or partial
+    try:
+        yield
+    finally:
+        model._force_eager = previous
+
+
+def _audit_pairs(model, oracle, audit, prefixes, mats, controls, ids, seed, dist, rank, world):
+    """Generate one pair per rank per round, then fit on rank zero in original order."""
+    if not len(ids):
+        return
+    if dist is not None:
+        # Only the snapshots used by the frozen-operator critic need to cross devices.
+        q = prefixes[0]
+        n, t = q.size(2), audit.snapshots
+        frame_ids = torch.linspace(0, SUFFIX-1, t, device=q.device).round().long()
+        packet = q.new_zeros(1+2*t*(6*n+1))
+        gathered = [torch.empty_like(packet) for _ in range(world)] if rank == 0 else None
+    for base in range(0, len(ids), world):
+        i = base+rank
+        if i < len(ids):
+            idx = ids[i]
+            with torch.no_grad():
+                prefix = tuple(a[idx:idx+1] for a in prefixes)
+                origin = model.initialize(*prefix, protocol=controls[idx])
+                code = model.encode_law(*prefix, controls[idx]) if model.cfg.multi_law else None
+                pair = oracle.paired_continuation(origin, model, controls[idx], HANDOFF, SUFFIX,
+                                                  seed=seed+3000000000+i*300007, z_law=code,
+                                                  material=mats[idx])
+            if dist is None:
+                yield pair
+                continue
+            packet[0] = pair.valid[0]
+            parts = [x.index_select(1, frame_ids).flatten()
+                     for field in zip(pair.tau_a, pair.tau_b) for x in field]
+            torch.cat(parts, out=packet[1:])
+        dist.gather(packet, gather_list=gathered, dst=0)
+        if rank == 0:
+            for buf in gathered[:len(ids)-base]:
+                x, v, length = buf[1:].split((6*t*n, 6*t*n, 2*t))
+                joint = Trajectory(x.view(2, t, n, 3), v.view(2, t, n, 3), length.view(2, t, 1, 1))
+                yield Pair(None, None, joint.select(slice(1)), joint.select(slice(1, 2)), buf[:1].bool())
+
+
 def train(data, model, oracle, args, device):
     """No held-out trajectories, panel outcomes or event labels enter training."""
     duration = verify_split(data)
@@ -405,222 +507,175 @@ def train(data, model, oracle, args, device):
         raise ValueError("Training horizon exceeds bank duration")
     device = torch.device(device)
     dist, ddp, rank, world = _ddp_info()
+    group = dist if ddp else None
     data = _training_bank(data, device)
     offsets = torch.arange(HISTORY+h, device=data["q"].device)
     probe_substeps = args.probe_substeps
     prefixes = frames(data, slice(None), slice(HISTORY), device)
-    scales = model.calibrate_(physical_path(*prefixes))
+    scale_vec = (torch.stack(model.calibrate_(physical_path(*prefixes))) if rank == 0
+                 else prefixes[0].new_empty(3))
     if ddp:
+        dist.broadcast(scale_vec, src=0)
         for tensor in model.state_dict().values():
             dist.broadcast(tensor, src=0)
+    scales = scale_vec.unbind()
     mats, controls, features = conditions(data)
     features = features.to(device)
     rng = np.random.default_rng(args.seed)
     batch = args.batch
-    micro = min(batch, getattr(args, "micro_batch", 128))
-    batch_fork = min(getattr(args, "fork_batch", 2), batch)
+    micro = min(batch, getattr(args, "micro_batch", DEFAULT_MICRO_BATCH))
+    batch_fork = min(getattr(args, "fork_batch", DEFAULT_FORK_BATCH), batch)
+    mdl_beta = args.mdl_beta if model.cfg.multi_law else 0.
+    shard = np.array_split(np.arange(batch), world)[rank]
+    fork_shard = np.array_split(np.arange(batch_fork), world)[rank]
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.mdl_decay)
+    bucket = _StepBuffer(model)
+    greybox = args.arm == "greybox"
+    if greybox:
+        masses = {m: eam.potential(m).mass for m in set(mats)}
     guided = args.arm in ("cont", "greybox")
-    if guided:
+    if guided and rank == 0:
         critic, value = ContinuationCritic(model.cfg).to(device), ContinuationValue(model.cfg).to(device)
         opt_c = torch.optim.AdamW(critic.parameters(), lr=.001, weight_decay=args.mdl_decay)
         opt_v = torch.optim.AdamW(value.parameters(), lr=.001, weight_decay=args.mdl_decay)
+
+    def parents(indices, horizon=0):
+        rows, first = torch.as_tensor(np.stack((ids[indices], starts[indices])), device=offsets.device)
+        x = frames(data, rows[:, None], first[:, None]+offsets[:HISTORY+horizon], device)
+        rows = rows.to(device)
+        p = features[rows]
+        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p)
+        # Later windows always infer the law from the original prefix.
+        z = model.encode_law(*(a[rows] for a in prefixes), p) if model.cfg.multi_law else None
+        target = physical_path(*(a[:, HISTORY-1:] for a in x)) if horizon else None
+        return s, p, z, target
+
     records, mechanical_scales = [], None
-    stream_grads = ddp or batch > micro
     for update in range(1, args.updates+1):
         cur_lr = _step_lr(args.lr, update, args.updates)
-        for group in opt.param_groups:
-            group["lr"] = cur_lr
+        for param_group in opt.param_groups:
+            param_group["lr"] = cur_lr
         ids = rng.integers(len(mats), size=batch)
         starts = rng.integers(duration-h+1, size=batch)
-        shard = np.array_split(np.arange(batch), world)[rank]
-        my_ids, my_starts = ids[shard], starts[shard]
         opt.zero_grad(set_to_none=True)
-        archive_val, rate_val, nonfinite = 0., 0., False
-        sub_s = sub_p = sub_z = sub_loss = None
-        for lo in range(0, len(my_ids), micro):
-            hi = min(len(my_ids), lo+micro)
-            weight = (hi-lo)/batch
-            rows, first = torch.as_tensor(np.stack((my_ids[lo:hi], my_starts[lo:hi])), device=offsets.device)
-            x = frames(data, rows[:, None], first[:, None]+offsets, device)
-            rows = rows.to(device)
-            sub_p = features[rows]
-            sub_s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=sub_p)
-            sub_y = physical_path(*(a[:, HISTORY-1:] for a in x))
-            # Codes are inferred from the same original prefix for every later window.
-            sub_z = model.encode_law(*(a[rows] for a in prefixes), sub_p) if model.cfg.multi_law else None
-            sub_loss = phase_loss(model, sub_s, sub_y, scales, sub_p, sub_z)
-            archive_val += weight*float(sub_loss.detach())
-            if sub_z is not None:
-                rate = torch.log2(1+sub_z.abs()/model.cfg.code_step).mean()
-                rate_val += weight*float(rate.detach())
-                sub_loss = sub_loss+args.mdl_beta*rate
-            if stream_grads:
-                if torch.isfinite(sub_loss):
-                    (weight*sub_loss).backward()
-                else:
-                    nonfinite = True
-        if ddp:
-            stats_vec = torch.tensor([archive_val, rate_val], device=device, dtype=torch.float64)
-            dist.all_reduce(stats_vec, op=dist.ReduceOp.SUM)
-            archive_val, rate_val = float(stats_vec[0]), float(stats_vec[1])
-        row = dict(update=update, lr=round(cur_lr, 8), archive=archive_val, archive_frames=h,
-                   archive_ps=h*STEP_PS, operator_step_ps=STEP_PS, batch=batch, micro_batch=micro,
-                   world_size=world)
-        if model.cfg.multi_law:
-            row["code_rate"] = rate_val
-        s_zero = prefixes[0].new_zeros(())
-        loss = sub_loss if not stream_grads else s_zero
+        bucket.flat.zero_()
+        row = dict(update=update, lr=round(cur_lr, 8), archive_frames=h, archive_ps=h*STEP_PS,
+                   operator_step_ps=STEP_PS, batch=batch, micro_batch=micro, world_size=world)
+        for lo in range(0, len(shard), micro):
+            indices = shard[lo:lo+micro]
+            weight = len(indices)/batch
+            s, p, z, target = parents(indices, h)
+            loss = phase_loss(model, s, target, scales, p, z)
+            bucket.record("archive", loss, weight)
+            if z is not None:
+                rate = torch.log2(1+z.abs()/model.cfg.code_step).mean()
+                bucket.record("code_rate", rate, weight)
+                loss = loss+mdl_beta*rate
+            bucket.backward(weight*loss)
+
         seed = args.seed+update*1000000
-        mat, p = mats[ids[0]], controls[ids[0]]
-        if not stream_grads:
-            s, batch_protocol, z = sub_s, sub_p, sub_z
-            fork_ids = ids[:batch_fork]
-        else:
-            fork_shard = np.array_split(np.arange(batch_fork), world)[rank]
-            fork_ids = ids[fork_shard]
-            if len(fork_shard):
-                f_rows, f_first = torch.as_tensor(np.stack((fork_ids, starts[fork_shard])),
-                                                  device=offsets.device)
-                fx = frames(data, f_rows[:, None], f_first[:, None]+offsets[:HISTORY], device)
-                f_rows = f_rows.to(device)
-                batch_protocol = features[f_rows]
-                s = model.initialize(*fx, protocol=batch_protocol)
-                z = model.encode_law(*(a[f_rows] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
-            else:
-                s = batch_protocol = z = None
-        if rank == 0:
-            if s is not None and not ddp:
-                avail = len(s.q)
-                same_cond = [k for k in range(avail) if mats[ids[k]] == mat and controls[ids[k]] == p][:min(4, avail)]
-                pick_p = torch.tensor(same_cond, device=device, dtype=torch.long)
-                parent, code = s.select(pick_p), None if z is None else z[pick_p]
-            else:
-                same_global = [k for k in range(min(batch, 16)) if mats[ids[k]] == mat and controls[ids[k]] == p][:4]
-                p_rows, p_first = torch.as_tensor(np.stack((ids[same_global], starts[same_global])),
-                                                  device=offsets.device)
-                px = frames(data, p_rows[:, None], p_first[:, None]+offsets[:HISTORY], device)
-                p_rows = p_rows.to(device)
-                p_feat = features[p_rows]
-                parent = model.initialize(*px, protocol=p_feat)
-                code = model.encode_law(*(a[p_rows] for a in prefixes), p_feat) if model.cfg.multi_law else None
-        else:
-            parent = code = None
-        if args.fork_every and (update-1) % args.fork_every == 0:
+        fork = args.fork_every and (update-1) % args.fork_every == 0
+        total_valid = 0
+        if fork:
             depth = (0, 1, 4, 16)[((update-1)//args.fork_every) % 4]
             if args.updates >= 40 and update <= min(25, max(1, args.updates//20)):
                 depth = min(depth, 1)
-            local_n_fork = 0 if s is None else min(len(fork_ids), len(s.q))
-            if local_n_fork:
-                specs = [(mats[i], controls[i]) for i in fork_ids[:local_n_fork]]
-                handoff = s.select(slice(local_n_fork))
-                fork_p = batch_protocol[:local_n_fork]
-                fork_z = None if z is None else z[:local_n_fork]
+            md = None
+            if len(fork_shard):
+                specs = [(mats[i], controls[i]) for i in ids[fork_shard]]
+                handoff, fork_p, fork_z, _ = parents(fork_shard)
                 with torch.no_grad():
                     for handoff in model.rollout(handoff, depth, fork_p, fork_z):
                         pass
-                    md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed+1000*rank,
+                    md = _fork_pairs(oracle, handoff, specs, greybox, seed+1000*rank,
                                      probe_substeps, model.cfg.substeps)
-                valid = md.valid.view(local_n_fork, 2).all(1)
-                local_errors = md.errors
-            else:
-                md = None
-                valid = torch.zeros(0, device=device, dtype=torch.bool)
-                local_errors = {}
-            local_valid = int(valid.sum())
-            total_valid = local_valid
-            if ddp:
-                vc = torch.tensor([local_valid], device=device, dtype=torch.long)
-                dist.all_reduce(vc, op=dist.ReduceOp.SUM)
-                total_valid = int(vc.item())
-                gathered_err = [None]*world
-                dist.all_gather_object(gathered_err, local_errors)
-                merged_errors = {f"r{r}_{k}": v for r, d in enumerate(gathered_err) for k, v in d.items()}
-            else:
-                merged_errors = local_errors
+            local, total_valid, keep, initial = _fork_stats(
+                md, prefixes[0], greybox and mechanical_scales is None, group, rank, world)
+            if initial is not None:
+                mechanical_scales = initial
+            errors = md.errors if md is not None else {}
+            if ddp and total_valid < batch_fork:
+                gathered = [None]*world
+                dist.all_gather_object(gathered, errors)
+                errors = {f"r{r}_{k}": v for r, d in enumerate(gathered) for k, v in d.items()}
             row.update(depth_frames=depth, depth_ps=depth*STEP_PS, fork_frames=1, fork_ps=STEP_PS,
-                       fork_parents=batch_fork, invalid_forks=merged_errors, probe_substeps=probe_substeps,
+                       fork_parents=batch_fork, invalid_forks=errors, probe_substeps=probe_substeps,
                        probe_frames=int(bool(probe_substeps)), probe_ps=probe_substeps*STEP_PS/model.cfg.substeps)
-            live_val, mech_val = 0., 0.
-            if local_valid and total_valid:
-                live_w = local_valid/total_valid
-                handoff = handoff.select(valid)
-                fork_z = None if fork_z is None else fork_z[valid]
-                keep = valid.repeat_interleave(2)
-                pairs = md.path.select(keep)
-                probe = md.probe_path.select(keep) if probe_substeps else None
-                live = phase_loss(model, handoff, pairs.select(slice(0, None, 2)), scales, fork_p[valid], fork_z,
-                                  paired=pairs.select(slice(1, None, 2)), probe_substeps=probe_substeps,
-                                  probe_target=probe.select(slice(0, None, 2)) if probe is not None else None,
-                                  probe_paired=probe.select(slice(1, None, 2)) if probe is not None else None)
-                live_val = live_w*float(live.detach())
-                live_term = live_w*live
-                if args.arm == "greybox":
-                    truth = tuple(t[::2][valid] for t in md.mechanics)
-                    if mechanical_scales is None:
-                        n = handoff.q.size(1)
-                        mechanical_scales = tuple(t.square().mean().sqrt().clamp_min(1e-6)
-                                                  for t in (truth[0], truth[1]/n, truth[2]/n))
-                    mass = handoff.length.new_tensor([eam.potential(m).mass for m, _ in specs])
-                    factor = mass[valid, None, None]/eam.ACCEL_CONV
-                    pred = model.predict_mechanics(handoff._replace(force_scale=factor), fork_z)
-                    mech = greybox_mechanics_loss(*pred, *truth, mechanical_scales)
-                    mech_val = live_w*float(mech.detach())
-                    live_term = live_term+live_w*mech
-                if stream_grads:
-                    if torch.isfinite(live_term):
-                        live_term.backward()
-                    else:
-                        nonfinite = True
-                else:
-                    loss = loss+live_term
-            if ddp and total_valid:
-                dist.all_reduce(model.aleatoric_spread, op=dist.ReduceOp.AVG)
-                dist.all_reduce(model.macro_spread_target, op=dist.ReduceOp.AVG)
-                lm_vec = torch.tensor([live_val, mech_val], device=device, dtype=torch.float64)
-                dist.all_reduce(lm_vec, op=dist.ReduceOp.SUM)
-                live_val, mech_val = float(lm_vec[0]), float(lm_vec[1])
-            if total_valid:
-                row["live"] = live_val
-                if args.arm == "greybox":
-                    row["mechanical"] = mech_val
-            if args.proto_tangents and rank == 0:
+            if local:
+                weight = local/total_valid
+                partial = local < len(fork_shard)
+                if partial:
+                    handoff, fork_p = handoff.select(keep), fork_p[keep]
+                    fork_z = None if fork_z is None else fork_z[keep]
+                a, b = _replicas(md.path, keep)
+                probe_a, probe_b = _replicas(md.probe_path, keep)
+
+                # Checkpoint recomputation must take the same eager/compiled path.
+                with _eager_for_partial_batch(model, partial):
+                    live, observed = phase_loss(
+                        model, handoff, a, scales, fork_p, fork_z, paired=b, probe_substeps=probe_substeps,
+                        probe_target=probe_a, probe_paired=probe_b, defer_ema=True)
+                    bucket.record("live", live, weight)
+                    bucket.observed.add_(observed, alpha=weight)
+                    if greybox:
+                        truth = tuple(x[::2][keep] for x in md.mechanics)
+                        mass = handoff.length.new_tensor([masses[m] for m, _ in specs])
+                        factor = mass[keep, None, None]/eam.ACCEL_CONV
+                        pred = model.predict_mechanics(handoff._replace(force_scale=factor), fork_z)
+                        mech = greybox_mechanics_loss(*pred, *truth, mechanical_scales)
+                        bucket.record("mechanical", mech, weight)
+                        live = live+mech
+                    bucket.backward(weight*live)
+
+        tangent_due = fork and args.proto_tangents
+        cont_due = guided and (update-1) % args.cont_every == 0
+        if rank == 0 and (tangent_due or cont_due):
+            mat, p = mats[ids[0]], controls[ids[0]]
+            same = [i for i, j in enumerate(ids) if mats[j] == mat and controls[j] == p][:4]
+            parent, _, code, _ = parents(same)
+            aux = []
+            if tangent_due:
                 tangent = tangent_loss(model, parent, p, mat, oracle, scales, code, seed+32, row)
-                row["tangent"] = float(tangent.detach())
-                if stream_grads:
-                    if torch.isfinite(tangent):
-                        tangent.backward()
-                    else:
-                        nonfinite = True
-                else:
-                    loss = loss+tangent
-        if guided and (update-1) % args.cont_every == 0 and rank == 0:
-            depth = min(h, 4)
-            pair = oracle.paired_continuation(parent, model, p, depth, SUFFIX, seed+64,
-                                              z_law=code, material=mat)
-            goal = train_readouts(pair, critic, opt_c, row, value, opt_v)
-            if goal is not None:
-                valid_code = None if code is None else code[pair.valid]
-                for end in model.rollout(parent.select(pair.valid), depth, p, valid_code, checkpointed=True):
-                    pass
-                correction = F.mse_loss(value(end).sigmoid(), goal)
-                row.update(continuation=float(correction.detach()), correction_frames=depth,
-                           correction_ps=depth*STEP_PS)
-                if stream_grads:
-                    if torch.isfinite(correction):
-                        correction.backward()
-                    else:
-                        nonfinite = True
-                else:
-                    loss = loss+correction
-        if not stream_grads:
-            optimize(loss, model, opt, row)
-            total_val = float(loss.detach())
-        else:
-            _ddp_step(model, opt, ddp, nonfinite, row)
-            extra_val = sum(float(row.get(k, 0.) or 0.) for k in ("live", "mechanical", "tangent", "continuation"))
-            total_val = archive_val+(args.mdl_beta*rate_val if model.cfg.multi_law else 0.)+extra_val
-        row["loss"] = total_val
+                if tangent is not None and tangent.requires_grad:
+                    aux.append(tangent)
+                    bucket.record("tangent", tangent)
+            if cont_due:
+                depth = min(h, 4)
+                pair = oracle.paired_continuation(parent, model, p, depth, SUFFIX, seed+64,
+                                                  z_law=code, material=mat)
+                goal = train_readouts(pair, critic, opt_c, row, value, opt_v)
+                if goal is not None:
+                    if row["invalid_pairs"]:
+                        keep = pair.valid.nonzero().flatten()
+                        parent = parent.select(keep)
+                        code = None if code is None else code[keep]
+                    for end in model.rollout(parent, depth, p, code, checkpointed=True):
+                        pass
+                    correction = F.mse_loss(value(end).sigmoid(), goal)
+                    aux.append(correction)
+                    bucket.record("continuation", correction)
+                    row.update(correction_frames=depth, correction_ps=depth*STEP_PS)
+            if aux:
+                # The two losses share the differentiable parent memory and law code.
+                bucket.backward(sum(aux))
+
+        accepted, metrics = _ddp_step(bucket, opt, group)
+        if not accepted:
+            row["skipped_nonfinite"] = True
+        elif total_valid:
+            model.update_spread_(bucket.observed)
+        row["archive"] = metrics["archive"]
+        if model.cfg.multi_law:
+            row["code_rate"] = metrics["code_rate"]
+        if total_valid:
+            row["live"] = metrics["live"]
+            if greybox:
+                row["mechanical"] = metrics["mechanical"]
+        if "tangent_protocols" in row:
+            row["tangent"] = metrics["tangent"]
+        if "correction_frames" in row:
+            row["continuation"] = metrics["continuation"]
+        row["loss"] = sum(mdl_beta*v if k == "code_rate" else v for k, v in metrics.items())
         # A skipped update must also be serializable with allow_nan=False.
         row = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in row.items()}
         records.append(row)
@@ -632,30 +687,24 @@ def train(data, model, oracle, args, device):
     audit = ContinuationCritic(model.cfg).to(device)
     if rank == 0:
         opt_a = torch.optim.AdamW(audit.parameters(), lr=.001, weight_decay=args.mdl_decay)
-        for i in range(args.audit_updates):
-            idx = int(rng.integers(len(mats)))
-            with torch.no_grad():
-                prefix = tuple(a[idx:idx+1] for a in prefixes)
-                origin = model.initialize(*prefix, protocol=controls[idx])
-                code = model.encode_law(*prefix, controls[idx]) if model.cfg.multi_law else None
-                pair = oracle.paired_continuation(origin, model, controls[idx], HANDOFF, SUFFIX,
-                                                  seed=args.seed+3000000000+i*300007, z_law=code,
-                                                  material=mats[idx])
-            row = dict(audit_update=i+1)
-            train_readouts(pair, audit, opt_a, row)
-            records.append(row)
+    audit_ids = rng.integers(len(mats), size=args.audit_updates)
+    pairs = _audit_pairs(model, oracle, audit, prefixes, mats, controls, audit_ids, args.seed,
+                         group, rank, world)
+    for i, pair in enumerate(pairs):
+        row = dict(audit_update=i+1)
+        train_readouts(pair, audit, opt_a, row)
+        records.append(row)
     audit.eval()
+    fits = sum("audit_update" in r and "D_future" in r for r in records)
     if ddp:
         for tensor in audit.state_dict().values():
             dist.broadcast(tensor, src=0)
-    fits = sum("audit_update" in r and "D_future" in r for r in records)
-    if ddp:
         fits_vec = torch.tensor([fits], device=device, dtype=torch.long)
         dist.broadcast(fits_vec, src=0)
         fits = int(fits_vec.item())
     return audit, dict(scales=scales, mechanical_scales=mechanical_scales, audit_fits=fits,
-                       critic=critic.state_dict() if guided else None,
-                       value=value.state_dict() if guided else None), records
+                       critic=critic.state_dict() if guided and rank == 0 else None,
+                       value=value.state_dict() if guided and rank == 0 else None), records
 
 
 # Sealed evaluation. Only this section can see labels or the held-out parents.
@@ -801,16 +850,26 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
     def outcomes(path):
         return path.increments()[0][:, 0], path.v[:, -1]
 
-    samples = []
-    for ids in draws.split(eval_batch):
+    dist, ddp, rank, world = _ddp_info()
+    # Keep the original RNG calls on each rank, then evaluate disjoint draws.
+    noise = q.new_empty(len(draws), n+1, model.noise_width)
+    for eps in noise.split(eval_batch):
+        eps.normal_()
+    samples = q.new_zeros(len(draws), 2, n, 3)
+    lo, hi = (math.ceil(len(draws)*r/world) for r in (rank, rank+1))
+    for i in range(lo, hi, eval_batch):
+        part = slice(i, min(i+eval_batch, hi))
+        ids = draws[part]
         start = origin.select(ids)
-        end = model.step(start, HOLD, z_law=None if z is None else z[ids])
-        samples.append(outcomes(state_path([start, end])))
+        end = model.step(start, HOLD, noise=noise[part], z_law=None if z is None else z[ids])
+        samples[part, 0], samples[part, 1] = outcomes(state_path([start, end]))
+    if ddp:
+        dist.all_reduce(samples)
+
     def group(xs):
         return tuple(x.reshape(parents, 8, n, 3) for x in xs)
 
-    dist, ddp, rank, world = _ddp_info()
-    result = audit_metrics(group(outcomes(panel)), group(torch.cat(t) for t in zip(*samples)))
+    result = audit_metrics(group(outcomes(panel)), group(samples.unbind(1)))
     parent_step = min(eval_batch, max(1, math.ceil(len(rows)/world)))
     for null, key in ((False, "D_future_heldout"), (True, "D_future_null")):
         diffs = []
@@ -890,15 +949,20 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
 
 
 @torch.no_grad()
-def prefix_codes(data, model, device):
+def prefix_codes(data, model, device, *, shard=False):
     verify_split(data)
     _, _, features = conditions(data)
-    codes = []
-    for i in range(0, len(features), 4):
+    dist, ddp, rank, world = _ddp_info()
+    if not shard:
+        rank, world = 0, 1
+    codes = data["q"].new_zeros((len(features), model.cfg.z_law_dim), device=device)
+    for i in range(4*rank, len(features), 4*world):
         rows = slice(i, i+4)
         prefix = frames(data, rows, slice(HISTORY), device)
-        codes.append(model.encode_law(*prefix, features[rows].to(device)))
-    return torch.cat(codes)
+        codes[rows] = model.encode_law(*prefix, features[rows].to(device))
+    if shard and ddp:
+        dist.all_reduce(codes)
+    return codes
 
 
 def clustering(train_codes, train_mat, test_codes, test_mat):
@@ -925,7 +989,8 @@ def clustering(train_codes, train_mat, test_codes, test_mat):
 def discovery_evaluation(bank, model, oracle, codes, scales, device, seed, live=True):
     data = bank["test"]
     h = min(model.cfg.max_h, verify_split(data))
-    test_z = prefix_codes(data, model, device)
+    dist, ddp, rank, world = _ddp_info()
+    test_z = prefix_codes(data, model, device, shard=True)
     mats, controls, _ = conditions(data)
     summary = clustering(codes, bank["train"]["material"], test_z, mats)
     rng = np.random.default_rng(seed)
@@ -938,7 +1003,9 @@ def discovery_evaluation(bank, model, oracle, codes, scales, device, seed, live=
     if 2*largest > len(order):
         raise ValueError("Held-out material counts do not permit cross-material shuffling")
     shuffled = dict(zip(order, np.roll(order, largest)))
-    for i, mat in enumerate(mats):
+    generator = torch.Generator(device=device)
+    for i in range(len(mats)*rank//world, len(mats)*(rank+1)//world):
+        mat = mats[i]
         other = int(shuffled[i])
         prefix = frames(data, [i], slice(HISTORY), device)
         protocol = controls[i]
@@ -955,13 +1022,20 @@ def discovery_evaluation(bank, model, oracle, codes, scales, device, seed, live=
                 targets = [forks.path.select([j]) for j in range(2)]
             else:
                 targets = [target]
-            # Common innovations isolate the effect of replacing the inferred code.
+            # True and shuffled codes share innovations keyed by the global case.
+            generator.manual_seed(seed+5000000+4*i+choice)
             noise = torch.randn(2, targets[0].q.size(1)-1, 1, s.q.size(1)+1, model.noise_width,
-                                device=device)
+                                device=device, generator=generator)
             pair = [float(phase_loss(model, s, targets[0], scales, control, test_z[j:j+1],
                                      paired=targets[1] if choice else None, noise=noise))
                     for j in (i, other)]
             errors["interventions" if choice else "archive"].append(pair)
+    if ddp:
+        gathered = [None]*world
+        dist.all_gather_object(gathered, (errors, rejected))
+        errors = {k: [pair for shard, _ in gathered for pair in shard[k]] for k in errors}
+        rejected = [item for _, shard in gathered for item in shard]
+
     def report(values):
         if not values:
             return None
@@ -986,6 +1060,7 @@ def run_bank(args):
         torch.cuda.set_device(local_rank)
         dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=30),
                                 device_id=torch.device(f"cuda:{local_rank}"))
+    oracle = None
     try:
         _, ddp, rank, world = _ddp_info()
         gpu_idx = local_rank if ddp else args.gpu
@@ -1005,8 +1080,15 @@ def run_bank(args):
         audit, training, records = train(data, model, oracle, args, device)
         codes = torch.zeros(1, cfg.z_law_dim, device=device)
         if cfg.multi_law:
-            codes = prefix_codes(data, model, device)
-            model.absorb_code_(codes.mean(0), codes)
+            if rank == 0:
+                codes = prefix_codes(data, model, device)
+                model.absorb_code_(codes.mean(0), codes)
+            else:
+                codes = codes.new_empty(len(data["q"]), cfg.z_law_dim)
+            if ddp:
+                dist.broadcast(codes, src=0)
+                for tensor in model.state_dict().values():
+                    dist.broadcast(tensor, src=0)
         probe = args.probe_substeps if args.fork_every else 0
         meta = dict(arm=args.arm, seed=args.seed, atoms=bank["atoms"], updates=args.updates,
                     probe_substeps=probe, probe_ps=probe*STEP_PS/cfg.substeps, probe_frames=int(bool(probe)),
@@ -1016,7 +1098,8 @@ def run_bank(args):
                     tangent_frames=TANGENT, tangent_ps=TANGENT*STEP_PS,
                     train_parents=len(data["q"]), version=model.version, config=asdict(cfg),
                     mdl_beta=args.mdl_beta if cfg.multi_law else 0., mdl_decay=args.mdl_decay, batch=args.batch,
-                    micro_batch=getattr(args, "micro_batch", 128), fork_batch=getattr(args, "fork_batch", 2),
+                    micro_batch=getattr(args, "micro_batch", DEFAULT_MICRO_BATCH),
+                    fork_batch=getattr(args, "fork_batch", DEFAULT_FORK_BATCH),
                     world_size=world, compiled=bool(getattr(model, "_compiled", False)),
                     fork_every=args.fork_every, cont_every=args.cont_every, audit_updates=args.audit_updates,
                     learning_rate=args.lr, mdl=total_mdl_bits(model, codes, len(data["q"])),
@@ -1036,9 +1119,8 @@ def run_bank(args):
                 atomic(args.out/"ttt_476K_curves.csv", curves)
             name = "summary.json"
         elif task == "discovery" and cfg.multi_law:
-            if rank == 0:
-                meta.update(discovery_evaluation(bank, model, oracle, codes, training["scales"], device,
-                                                 args.seed, live=bool(args.fork_every)))
+            meta.update(discovery_evaluation(bank, model, oracle, codes, training["scales"], device,
+                                             args.seed, live=bool(args.fork_every)))
             name = "discovery_summary.json"
         else:
             name = "train_summary.json"
@@ -1048,6 +1130,8 @@ def run_bank(args):
             dist.barrier()
         return meta
     finally:
+        if oracle is not None:
+            oracle.close()
         if init_ddp and dist.is_initialized():
             dist.destroy_process_group()
 
@@ -1079,21 +1163,22 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=400 if task == "clean476" else 600)
+        run.add_argument("--updates", type=int, default=240 if task == "clean476" else 360)
         run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
-        run.add_argument("--fork-batch", type=int, default=8, help="Live MD fork parents per fork step")
+        run.add_argument("--fork-batch", type=int, default=DEFAULT_FORK_BATCH,
+                         help="Global number of live MD parents per fork step")
         run.add_argument("--probe-substeps", type=int, default=2,
                          help="Inner steps for a live trajectory probe (2 = 0.02 ps, 0 disables)")
         run.add_argument("--cont-every", type=int, default=8)
         run.add_argument("--audit-updates", type=int, default=32 if task == "clean476" else 0)
-        run.add_argument("--lr", type=float, default=.0008)
-        run.add_argument("--batch", type=int, default=64)
-        run.add_argument("--micro-batch", type=int, default=128,
-                         help="Per-backward chunk cap so large batches (e.g. 256) fit in GPU memory")
+        run.add_argument("--lr", type=float, default=.0012)
+        run.add_argument("--batch", type=int, default=192, help="Global archive windows per optimizer update")
+        run.add_argument("--micro-batch", type=int, default=DEFAULT_MICRO_BATCH,
+                         help="Maximum archive windows per backward pass on each rank")
         run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
         run.add_argument("--max-h", type=int, default=6)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
-        run.add_argument("--mdl-decay", type=float, default=.015)
+        run.add_argument("--mdl-decay", type=float, default=.01)
         run.add_argument("--proto-tangents", action="store_true")
         run.add_argument("--multi-law", action=argparse.BooleanOptionalAction, default=task == "discovery")
         run.add_argument("--use-memory", action=argparse.BooleanOptionalAction, default=True)

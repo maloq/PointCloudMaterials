@@ -48,10 +48,33 @@ def _restart_errors(q, v, box, replicas):
 
 class FastEAMOracle:
     def __init__(self, material=None, gpu=0, engine=None):
-        if engine is None:
-            from tools.md.fast_eam_gpu import FastEAMBatchedGPU
-            engine = FastEAMBatchedGPU
-        self.material, self.gpu, self.engine = material, gpu, engine
+        from tools.md.fast_eam_gpu import FastEAMBatchedGPU
+        self.material, self.gpu = material, gpu
+        self._native = FastEAMBatchedGPU
+        self.engine = self._native if engine is None else engine
+        self._pool = {}
+
+    def close(self):
+        while self._pool:
+            self._pool.popitem()[1].close()
+
+    def _run_engine(self, material, n, lo, hi, seed, record):
+        options = dict(batches=hi-lo, device=self.gpu, seed=seed+lo)
+        if self.engine is not self._native:
+            with self.engine(material, n, **options) as md:
+                record(md, lo, hi)
+            return
+
+        key = self.gpu, material, n, hi-lo
+        md = self._pool.get(key)
+        if md is None:
+            md = self._pool[key] = self.engine(material, n, **options)
+        try:
+            # Native set_state resets the clock and Verlet counters and reseeds every replica.
+            record(md, lo, hi, seed=seed+lo)
+        except BaseException:
+            self._pool.pop(key).close()
+            raise
 
     @torch.no_grad()
     def branch_short(self, q_phys, v_phys, box_phys, protocol, steps_01ps=1, replicas=2,
@@ -84,26 +107,28 @@ class FastEAMOracle:
         mech = [torch.zeros(rows, *shape, dtype=q.dtype) for shape in ((n, 3), (), (3,))] if greybox else []
         valid = torch.zeros(rows, dtype=torch.bool)
 
+        def record(md, lo, hi, **restart):
+            md.set_state(*(x[lo:hi] for x in inputs), None if tags is None else tags[lo:hi], **restart)
+            if greybox:
+                for dst, src in zip(mech, md.eval_forces(), strict=True):
+                    dst[lo:hi] = torch.as_tensor(src)
+            for i, tick in enumerate(sample_ticks):
+                if i:
+                    start = sample_ticks[i-1]
+                    md.step_block(tick-start, dt=.001, ramp_offset=start,
+                                  total_ramp_steps=steps_01ps*ticks, **controls)
+                if md.elapsed_steps != tick:
+                    raise ValueError("Discontinuous MD restart clock")
+                snapshot = md.get_state()
+                for dst, key in zip(data, ("q", "v", "box")):
+                    dst[lo:hi, i] = torch.as_tensor(snapshot[key])
+            # Preserve frame-zero labels while validating the final forces.
+            final = md.eval_forces()[0] if greybox and steps_01ps else None
+            valid[lo:hi] = True if final is None else torch.as_tensor(final).isfinite().all((1, 2))
+
         def run(lo, hi):
             try:
-                with self.engine(material or self.material, n, batches=hi-lo, device=self.gpu, seed=seed+lo) as md:
-                    md.set_state(*(x[lo:hi] for x in inputs), None if tags is None else tags[lo:hi])
-                    if greybox:
-                        for dst, src in zip(mech, md.eval_forces(), strict=True):
-                            dst[lo:hi] = torch.as_tensor(src)
-                    for i, tick in enumerate(sample_ticks):
-                        if i:
-                            start = sample_ticks[i-1]
-                            md.step_block(tick-start, dt=.001, ramp_offset=start,
-                                          total_ramp_steps=steps_01ps*ticks, **controls)
-                        if md.elapsed_steps != tick:
-                            raise ValueError("Discontinuous MD restart clock")
-                        snapshot = md.get_state()
-                        for dst, key in zip(data, ("q", "v", "box")):
-                            dst[lo:hi, i] = torch.as_tensor(snapshot[key])
-                    # Preserve frame-zero labels while validating the final forces.
-                    final = md.eval_forces()[0] if greybox and steps_01ps else None
-                    valid[lo:hi] = True if final is None else torch.as_tensor(final).isfinite().all((1, 2))
+                self._run_engine(material or self.material, n, lo, hi, seed, record)
             except RuntimeError as err:
                 # Device errors invalidate the whole batch. Retry to isolate bad rows.
                 if not any(k in str(err).lower() for k in ("eam device error", "overlap", "close contact")):
