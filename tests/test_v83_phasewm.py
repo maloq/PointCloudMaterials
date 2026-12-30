@@ -12,6 +12,7 @@ import torch
 import phasewm as pw
 from phasewm import graph
 from phasewm.graph import gather, geometry, image, radial_basis
+from phasewm.objectives import _coherent, _collective, _macro_spread, _spread
 from tools.liquid import v83_experiment as experiment
 
 
@@ -48,7 +49,10 @@ def test_source_boundary_and_label_seal():
                      "q4", "q6", "harmonic", ".mass"):
             assert word not in src.lower() and word not in ast.dump(tree).lower(), (file, word)
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and not node.level:
+            if isinstance(node, ast.ImportFrom) and node.level:
+                assert node.level == 1 and node.module in {f.stem for f in files}
+                continue
+            if isinstance(node, ast.ImportFrom):
                 modules = [node.module]
             elif isinstance(node, ast.Import):
                 modules = [a.name for a in node.names]
@@ -70,6 +74,22 @@ def test_source_boundary_and_label_seal():
               and "gpu_labels" in ast.unparse(node)]
     sealed = next(n for n in runner.body if getattr(n, "name", "") == "sealed_evaluation")
     assert len(labels) == 1 and labels[0] in list(ast.walk(sealed))
+
+
+def test_default_two_hop_capacity_and_weak_local_damping():
+    model = pw.PhaseOperator()
+    field = model.field
+    assert model.cfg.hidden == 96
+    assert 95_000 <= sum(p.numel() for p in model.parameters()) <= 115_000
+    assert len(Path(pw.model.__file__).read_text(encoding="utf-8").splitlines()) < 330
+    layers = (field.first_in, field.first, field.second_in, field.second, field.read)
+    assert [(l.in_features, l.out_features) for l in layers] == [
+        (18, 96), (96, 24+6), (18+4*24+3*6+1, 96), (96, 96), (96, 1+6+6+24)]
+    assert field.local_in[0].in_features == 96+8+16+25
+    assert not hasattr(field, "drag")
+    assert field.local.bias[0].item() == -4.5
+    assert field.local.weight[1:5].std() < .03*field.local.weight[5:].std()
+    assert not field.local.bias[1:5].any()
 
 
 @pytest.mark.parametrize("multi_law", [False, True])
@@ -151,7 +171,6 @@ def test_symmetries_of_stochastic_step_and_physical_mechanics(kind):
 
 
 def test_scalar_and_polar_memory_from_prefix_and_causal_update():
-    assert pw.PhaseConfig().hidden == 64
     model = pw.PhaseOperator().double()
     q = torch.rand(2, 17, 7, 3, dtype=torch.double)*2
     v = torch.randn_like(q)
@@ -180,7 +199,7 @@ def test_scalar_and_polar_memory_from_prefix_and_causal_update():
         assert a.m.grad[..., sl].norm() > 0
 
 
-@pytest.mark.parametrize("channel", [1, 4])
+@pytest.mark.parametrize("channel", [1, 7])
 @torch.no_grad()
 def test_transverse_three_body_force_and_virial(channel):
     model = pw.PhaseOperator().double()
@@ -191,7 +210,7 @@ def test_transverse_three_body_force_and_virial(channel):
     field = model.field
     field.log_core.fill_(-100.)
     field.first.weight.zero_()
-    field.first.bias[8] = 1.
+    field.first.bias[24] = 1.
     idx = geometry(s.q, model.cfg)[0]
 
     def isolate(_, args, out):
@@ -229,6 +248,9 @@ def test_one_field_shared_by_mechanics_and_every_substep(monkeypatch):
     assert (end.v-s.v).sum(1).abs().max() < 1e-12
     drift = model.field(s, s.q.new_zeros(len(s.q), 8))
     torch.testing.assert_close(drift.conservative*s.v_ref*s.force_scale, mech[0])
+    trace = mech[2].sum(-1, keepdim=True)/s.force_scale[:, 0]
+    torch.testing.assert_close(drift.pressure[:, -1:], trace/(s.q.size(1)*s.v_ref[:, 0].square()))
+    assert drift.pressure[:, :-1].norm() > 0 and trace.norm() > 0
     assert drift.dissipative.sum(1).abs().max() < 1e-12
     assert drift.dissipative.norm(dim=-1).max() < 2
     assert model.operator_step_ps.item() == .1 and model.cfg.timing(16)["forecast_ps"] == 1.6
@@ -319,8 +341,10 @@ def test_symmetric_neighbor_cap_does_not_select_tied_labels():
 
 
 @torch.no_grad()
-def test_second_order_convergence_with_restoring_bath_and_box():
+def test_second_order_convergence_with_bath_and_incremental_box():
     model = pw.PhaseOperator(pw.PhaseConfig(hidden=16)).double()
+    model.box.weight[0, -1] = .05
+    model.box.bias[0] = .15
     q = torch.cartesian_prod(*[torch.arange(3, dtype=torch.double)]*3)[None]*3+.6
     s = model.initialize(q, torch.randn_like(q), 9.)
     s = s._replace(length=1.04*s.length, v=1.1*s.v)
@@ -338,8 +362,31 @@ def test_second_order_convergence_with_restoring_bath_and_box():
 
 
 @torch.no_grad()
+def test_first_local_rates_are_independent_of_neighbor_velocities(monkeypatch):
+    model, s, _ = sample()
+    s = s._replace(m=torch.randn_like(s.m))
+    rates, seen = model.field.rates, []
+
+    def observe(*args):
+        result = rates(*args)
+        seen.append(result)
+        return result
+
+    monkeypatch.setattr(model.field, "rates", observe)
+    changed = s.v.clone()
+    changed[:, 1:] = 5*torch.randn_like(changed[:, 1:])
+    for v in (s.v, changed):
+        model.field(s._replace(v=v), s.q.new_zeros(len(s.q), 8))
+    # Inspect the first rate, before the global momentum projection and midpoint kick.
+    assert len(seen) == 4
+    for original, perturbed in zip(seen[0], seen[2]):
+        torch.testing.assert_close(original[:, 0], perturbed[:, 0], atol=0, rtol=0)
+        assert not torch.allclose(original[:, 1:], perturbed[:, 1:])
+
+
+@torch.no_grad()
 def test_maxwellian_neighbor_velocity_correlation():
-    model = pw.PhaseOperator(pw.PhaseConfig(hidden=16, max_neighbors=32))
+    model = pw.PhaseOperator(pw.PhaseConfig(max_neighbors=32))
     v = torch.randn(12, 125, 3)
     x = torch.cartesian_prod(*[torch.arange(5.)]*3)[None]+torch.randn_like(v)*.035
     s = model.initialize(x, v, 5.)
@@ -351,8 +398,9 @@ def test_maxwellian_neighbor_velocity_correlation():
         local = u[:, :, None]
         return 2*(local*nbr*w).sum()/((local.square()+nbr.square())*w).sum()
 
-    assert abs(correlation(end.v)) < .02
-    assert abs(correlation(end.v)-correlation(s.v)) < .02
+    # Keep the original neighbors fixed to isolate recoil from particle exchange.
+    assert abs(correlation(end.v)) < .015
+    assert abs(correlation(end.v)-correlation(s.v)) < .005
 
 
 @torch.no_grad()
@@ -383,7 +431,7 @@ def test_dimensionless_temperature_and_velocity_rescaling():
     seen = []
     m.E_env.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
     eps = q.new_zeros(2, 8, m.noise_width)
-    summary = q.new_zeros(2, 16)
+    summary = q.new_zeros(2, m.box.in_features)
     results = []
     for state, control in ((a, p), (b, scaled)):
         ctrl = control.features(2, dtype=q.dtype)
@@ -403,12 +451,42 @@ def test_thermal_shock_uses_fixed_prefix_temperature():
     s = model.initialize(*pw.state_to_physical(base), protocol=pw.ProtocolControl(temp_start=400.))
     # New holds have no internal ramp, but differ from the original prefix.
     p = pw.ProtocolControl(temp_start=[200., 800.]).features(2, dtype=s.q.dtype)
-    out, _ = model._reservoirs(s, s.v, s.v.new_zeros(2, 16), p, None, s.v.new_zeros(2, 2), .1)
+    out, _ = model._reservoirs(s, s.v, s.v.new_zeros(2, model.box.in_features), p, None, s.v.new_zeros(2, 2), .1)
     kinetic = out.square().mean((1, 2))
     decay = 1-s.v.new_tensor(-1.).exp()
     torch.testing.assert_close(kinetic, s.v.new_tensor([.5, 2.])**decay)
     assert kinetic[0] < 1 < kinetic[1]
     assert model.step(s, p).t_ref.eq(400.).all()
+
+
+@torch.no_grad()
+def test_unbiased_bath_and_stress_driven_clamped_box():
+    model, s, _ = sample(substeps=1)
+    p = pw.ProtocolControl().features(2, dtype=s.q.dtype)
+    s = s._replace(length=s.l_ref*s.q.new_tensor([.05, -.05]).view(2, 1, 1).exp())
+    noise = s.q.new_zeros(2, 2)
+    summary = torch.randn(2, model.box.in_features, dtype=s.q.dtype)
+    model.bath.weight.normal_()
+    model.bath.bias.fill_(1.)
+    model.box.weight.zero_()
+    model.box.weight[0, 16] = .25
+    model.box.weight[0, -1] = .5
+    summary[:, 16:] = 0
+
+    def update():
+        return model._reservoirs(s, s.v, summary, p, None, noise, pw.STEP_PS)
+
+    # Arbitrary bath outputs cannot move an equilibrium kinetic temperature.
+    velocity, length = update()
+    torch.testing.assert_close(velocity, s.v)
+    torch.testing.assert_close(length, s.length, rtol=0, atol=0)
+    # Equal structural and mechanical signals give the same *increment* at either strain.
+    summary[0, 16], summary[1, -1] = 2., 1.
+    dl = (update()[1]/s.length).log()
+    torch.testing.assert_close(dl, torch.ones_like(dl)*2.5*model.s_dl*s.q.new_tensor(.5).tanh())
+    noise[:, 1] = noise.new_tensor([100., -100.])
+    strain = (update()[1]/s.l_ref).log().flatten()
+    torch.testing.assert_close(strain, s.q.new_tensor([.10, -.10]))
 
 
 @torch.no_grad()
@@ -424,11 +502,12 @@ def test_bath_and_box_variance_scale_as_inverse_population():
         v = torch.randn(1, n, 3)
         v -= v.mean(1, True)
         s = model.initialize(torch.rand_like(v), v, 1.).select(torch.zeros(draws, dtype=torch.long))
-        summary = torch.zeros(draws, 16)
+        summary = torch.zeros(draws, model.box.in_features)
         out, length = model._reservoirs(s, s.v, summary, p, None, eps, .025)
         variances.append(torch.stack((out.square().mean((1, 2)).var(), length.log().var())))
         hot, high = model._reservoirs(s._replace(length=s.length*1.1), s.v*2, summary, p, None, eps*0, .025)
-        assert 1 < hot.square().mean() < 4 and 1 < high.mean() < 1.1
+        assert 1 < hot.square().mean() < 4
+        torch.testing.assert_close(high, s.length*1.1, rtol=0, atol=0)
     assert variances[0].min() > 0
     torch.testing.assert_close(variances[0]/variances[1], torch.full((2,), 8.), rtol=.03, atol=0)
 
@@ -544,6 +623,70 @@ def test_paired_aleatoric_calibration_with_wrong_drift():
     assert (model.step(s, p, noise=eps*0).v-s.v).norm() > .01
 
 
+@pytest.mark.parametrize("checkpointed", [False, True])
+def test_noise_scale_gradients_only_from_one_step_calibration(checkpointed):
+    model, s, _ = sample(n=8, substeps=2)
+    s = s.detach()
+    scales = (.1, 1., .01)
+    noise = s.q.new_empty(2, 4, len(s.q), 9, model.noise_width).normal_()
+
+    def draw(eps, calibrate_noise):
+        steps = 1 if calibrate_noise else 4
+        states = model.rollout(s, steps, noise=eps, checkpointed=checkpointed, calibrate_noise=calibrate_noise)
+        return pw.state_path([s, *states])
+
+    a, b = [draw(eps, False) for eps in noise]
+    target = pw.state_path([s]*5)
+    pw.collective_energy_score(a, b, target, scales, s.v_ref).backward()
+    assert model.field.read.weight.grad[:13].norm() > 0
+    for param in model.field.sigma_v.parameters():
+        assert param.grad is None or not param.grad.any()
+    for head in (model.bath, model.box):
+        assert head.weight.grad[0].norm() > 0
+        assert not head.weight.grad[-1].any() and not head.bias.grad[-1]
+
+    def noise_grads():
+        return [param.grad[-1].clone() for head in (model.field.sigma_v, model.bath, model.box)
+                for param in (head.weight, head.bias)]
+
+    model.zero_grad(set_to_none=True)
+    a1, b1 = [draw(eps, True) for eps in noise]
+    for full, short in ((a, a1), (b, b1)):
+        torch.testing.assert_close(full.select((slice(None), slice(2))), short)
+    micro = _spread(_coherent(a1, scales, 1), _coherent(b1, scales, 1))
+    macro = _macro_spread(a1, b1, s.v_ref, scales, model.s_dk)
+    calibration = .25*((micro-model.aleatoric_spread).abs().mean()+(macro-model.macro_spread_target).abs().mean())
+    calibration.backward()
+    expected = noise_grads()
+    assert all(g.isfinite().all() and g.norm() > 0 for g in expected)
+    model.zero_grad(set_to_none=True)
+    pw.phase_loss(model, s, target, scales, noise=noise, checkpointed=checkpointed).backward()
+    torch.testing.assert_close(noise_grads(), expected)
+
+
+def test_spread_targets_update_only_on_training_pairs():
+    model, s, eps = sample(n=8, substeps=1)
+    s = s.detach()
+    a, b = [pw.state_path([s, model.step(s, noise=e)]).detach() for e in (eps, -eps)]
+    scales = (.1, 1., .01)
+    obs = _spread(_coherent(a, scales, 1), _coherent(b, scales, 1)).mean()
+    obs_m = _macro_spread(a, b, s.v_ref, scales, model.s_dk).mean(0)
+    assert model.aleatoric_spread.item() == pytest.approx(.015)
+    torch.testing.assert_close(model.macro_spread_target, s.q.new_full((2,), .02))
+    initial = model.aleatoric_spread.clone(), model.macro_spread_target.clone()
+    model.eval()
+    pw.phase_loss(model, s, a, scales, paired=b)
+    model.train()
+    with torch.no_grad():
+        pw.phase_loss(model, s, a, scales, paired=b)
+    archive = pw.phase_loss(model, s, a, scales)
+    torch.testing.assert_close((model.aleatoric_spread, model.macro_spread_target), initial)
+    paired = pw.phase_loss(model, s, a, scales, paired=b)
+    torch.testing.assert_close(model.aleatoric_spread, initial[0].lerp(obs, .2))
+    torch.testing.assert_close(model.macro_spread_target, initial[1].lerp(obs_m, .2))
+    (archive+paired).backward()
+
+
 def test_law_prefix_causality_and_exact_absorption():
     m, s, eps = sample(multi_law=True)
     q = torch.rand(2, 20, 14, 3, dtype=torch.double)*5
@@ -586,7 +729,7 @@ def test_six_step_checkpointed_gradient_and_continuation():
         assert grads and all(g.isfinite().all() for g in grads) and sum(g.norm() for g in grads) > 0
 
 
-def test_all_16_collective_steps_and_no_late_velocity_identity_loss():
+def test_all_16_collective_steps_and_atom_permutation_invariance():
     model, s, _ = sample(b=1, n=8)
     path = pw.state_path([s, *model.rollout(s, 16)]).detach()
     truth = pw.state_path([s]*17).detach()
@@ -597,11 +740,33 @@ def test_all_16_collective_steps_and_no_late_velocity_identity_loss():
     loss.backward()
     for grad in (v.grad, length.grad):
         assert grad[:, 1:].abs().sum((2, 3)).gt(0).all()
-    v = path.v.clone()
-    v[:, 3:] = v[:, 3:, torch.randperm(v.size(2))]
-    shuffled = path._replace(v=v)
+    perm = torch.randperm(path.v.size(2))
+    shuffled = path._replace(q=path.q[:, :, perm], v=path.v[:, :, perm])
     error = pw.collective_energy_score(shuffled, shuffled, path, (.1, 1., .01), s.v_ref)
     assert error < 1e-12
+    # A sign flip keeps speeds and kinetic energies identical, but changes the VACF.
+    for k in range(1, 17):
+        v = path.v.clone()
+        v[:, k].neg_()
+        changed = path._replace(v=v)
+        assert pw.collective_energy_score(changed, changed, path, (.1, 1., .01), s.v_ref) > 0
+
+
+def test_collective_vacf_and_unwrapped_msd_profiles():
+    model, s, _ = sample(b=1, n=8)
+    times = torch.arange(5, dtype=s.q.dtype).view(1, -1, 1, 1)
+    # Cross the periodic seam and reverse velocities at every other lag.
+    q = (.95+times*.17).expand(1, 5, 8, 3).remainder(1)
+    v = (s.v*s.v_ref)[:, None]*(-1.)**times
+    path = pw.Path(q, v, s.length[:, None].expand(1, 5, 1, 1))
+    scales = (.5, 1., .01)
+    views = list(_collective(path, scales, s.v_ref, model.cfg, model.s_dk))
+    lag = times.flatten()[1:]
+    vacf = (-1.)**lag
+    msd = (.17*12./scales[0])**2*lag
+    profiles = [x[0] for x in views if x.shape == (1, 4)]
+    assert any(torch.allclose(x, vacf) for x in profiles)
+    assert any(torch.allclose(x, msd) for x in profiles)
 
 
 def test_clock_and_restart_seams():
@@ -642,7 +807,9 @@ def test_optimizer_skips_nonfinite_gradient_and_recovers():
 def test_default_training_batch_and_decay(monkeypatch):
     monkeypatch.setattr(experiment, "run_bank", lambda args: args)
     args = experiment.main(["run-multitemp", "--bank", "unused", "--out", "unused"])
-    assert not args.multi_law and args.batch == 4 and args.mdl_decay == .04
+    assert not args.multi_law and args.batch == 8 and args.fork_every == 5 and args.mdl_decay == .04
+    clean = experiment.main(["run-clean476", "--bank", "unused", "--out", "unused"])
+    assert clean.eval_batch == 16
 
 
 @pytest.mark.parametrize("arm", ["raw", "cont", "greybox"])
@@ -652,14 +819,15 @@ def test_train_arms_and_protocol_forks(arm, monkeypatch):
             return self.v, self.q.sum((1, 2)), self.v.sum(1)
 
     m = pw.PhaseOperator(pw.PhaseConfig(hidden=12, max_h=2, substeps=1))
-    args = SimpleNamespace(arm=arm, updates=1, seed=83, batch=1, fork_every=1, cont_every=1,
+    args = SimpleNamespace(arm=arm, updates=1, seed=83, batch=3, fork_every=1, cont_every=1,
                            audit_updates=0, lr=.0001, mdl_decay=.04, proto_tangents=arm == "raw")
     monkeypatch.setattr(experiment.eam, "potential", lambda mat: SimpleNamespace(mass=1.))
     t = torch.arange(19, dtype=torch.float64)*.1
     grid = torch.cartesian_prod(*[torch.arange(2.)]*3)*5+2
-    data = dict(q=grid+torch.rand(1, 19, 8, 3)*.1, v=torch.randn(1, 19, 8, 3),
-                box=(12+.01*torch.rand(1, 19, 1)).expand(-1, -1, 3), time_ps=t)
+    data = dict(q=grid+torch.rand(3, 19, 8, 3)*.1, v=torch.randn(3, 19, 8, 3),
+                box=(12+.01*torch.rand(3, 19, 1)).expand(-1, -1, 3), time_ps=t)
     oracle = pw.FastEAMOracle(engine=Greybox if arm == "greybox" else Ballistic)
+    monkeypatch.setattr(oracle, "branch_short", Mock(wraps=oracle.branch_short))
     optimizers = Mock(wraps=torch.optim.AdamW)
     monkeypatch.setattr(torch.optim, "AdamW", optimizers)
     refs = []
@@ -668,6 +836,7 @@ def test_train_arms_and_protocol_forks(arm, monkeypatch):
     assert refs and all(t.eq(476.).all() for t in refs)
     assert optimizers.call_args_list[0].kwargs["weight_decay"] == args.mdl_decay
     assert not audit.training and rows[0]["live"] > 0
+    assert rows[0]["fork_parents"] == len(oracle.branch_short.call_args_list[0].args[0]) == 2
     assert ("mechanical" in rows[0]) == (arm == "greybox")
     assert ("continuation" in rows[0]) == (training["value"] is not None) == (arm != "raw")
     if args.proto_tangents:

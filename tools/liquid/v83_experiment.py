@@ -288,6 +288,24 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
     return .5*(distance.mean()-(a-b).norm(dim=1).mean())/math.sqrt(a.size(1))
 
 
+def _fork_pairs(oracle, handoff, specs, greybox, seed):
+    """The native engine shares one material and one protocol across its batch."""
+    def branch(start, stop):
+        mat, p = specs[start]
+        inputs = state_to_physical(handoff.select(slice(start, stop)))
+        return oracle.branch_short(*inputs, p, 1, replicas=2, greybox=greybox,
+                                   seed=seed+2*start, material=mat)
+
+    if len(specs) == 1 or specs[0] == specs[1]:
+        return branch(0, len(specs))
+    # Two distinct conditions still form one parent-major calibration batch.
+    a, b = branch(0, 1), branch(1, 2)
+    return a._replace(path=Trajectory(*(torch.cat(t) for t in zip(a.path, b.path))),
+                      valid=torch.cat((a.valid, b.valid)),
+                      mechanics=tuple(torch.cat(t) for t in zip(a.mechanics, b.mechanics)) if greybox else None,
+                      errors={**a.errors, **{i+2: error for i, error in b.errors.items()}})
+
+
 def train(data, model, oracle, args, device):
     """No held-out trajectories, panel outcomes or event labels enter training."""
     duration = verify_split(data)
@@ -300,6 +318,7 @@ def train(data, model, oracle, args, device):
     features = features.to(device)
     rng = np.random.default_rng(args.seed)
     batch = min(args.batch, len(mats))
+    batch_fork = min(2, batch)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.mdl_decay)
     guided = args.arm in ("cont", "greybox")
     if guided:
@@ -329,27 +348,34 @@ def train(data, model, oracle, args, device):
         parent, code = s.select(slice(1)), None if z is None else z[:1]
         if args.fork_every and (update-1) % args.fork_every == 0:
             depth = (0, 1, 4, 16)[((update-1)//args.fork_every) % 4]
-            handoff = parent
+            specs = [(mats[i], controls[i]) for i in ids[:batch_fork]]
+            handoff = s.select(slice(batch_fork))
+            fork_p = batch_protocol[:batch_fork]
+            fork_z = None if z is None else z[:batch_fork]
             with torch.no_grad():
-                for handoff in model.rollout(parent, depth, p, code):
+                for handoff in model.rollout(handoff, depth, fork_p, fork_z):
                     pass
-                md = oracle.branch_short(*state_to_physical(handoff), p, 1, replicas=2,
-                                         greybox=args.arm == "greybox", seed=seed, material=mat)
+                md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed)
             row.update(depth_frames=depth, depth_ps=depth*STEP_PS, fork_frames=1, fork_ps=STEP_PS,
-                       invalid_forks=md.errors)
-            if md.valid.all():
-                live = phase_loss(model, handoff, md.path.select([0]), scales, p, code,
-                                  paired=md.path.select([1]))
+                       fork_parents=batch_fork, invalid_forks=md.errors)
+            valid = md.valid.view(batch_fork, 2).all(1)
+            if valid.any():
+                handoff = handoff.select(valid)
+                fork_z = None if fork_z is None else fork_z[valid]
+                pairs = md.path.select(valid.repeat_interleave(2))
+                live = phase_loss(model, handoff, pairs.select(slice(0, None, 2)), scales, fork_p[valid], fork_z,
+                                  paired=pairs.select(slice(1, None, 2)))
                 row["live"] = float(live.detach())
                 loss = loss+live
                 if args.arm == "greybox":
-                    truth = tuple(t[:1] for t in md.mechanics)
+                    truth = tuple(t[::2][valid] for t in md.mechanics)
                     if mechanical_scales is None:
                         n = handoff.q.size(1)
                         mechanical_scales = tuple(t.square().mean().sqrt().clamp_min(1e-6)
                                                   for t in (truth[0], truth[1]/n, truth[2]/n))
-                    factor = torch.full_like(handoff.length, eam.potential(mat).mass/eam.ACCEL_CONV)
-                    pred = model.predict_mechanics(handoff._replace(force_scale=factor), code)
+                    mass = handoff.length.new_tensor([eam.potential(m).mass for m, _ in specs])
+                    factor = mass[valid, None, None]/eam.ACCEL_CONV
+                    pred = model.predict_mechanics(handoff._replace(force_scale=factor), fork_z)
                     mech = greybox_mechanics_loss(*pred, *truth, mechanical_scales)
                     row["mechanical"] = float(mech.detach())
                     loss = loss+mech
@@ -444,7 +470,7 @@ def path_diagnostics(x, v, box, cfg, temperature_factor):
         vacf.append((before*after).mean((1, 2, 3))/v2[:, :-lag].mean(1).clamp_min(1e-12))
     rnn = 2**(1/6)  # CLEAN-476 convention
     local = []
-    for q, u in zip(frac[:, 1:].flatten(0, 1).split(16), v[:, 1:].flatten(0, 1).split(16)):
+    for q, u in zip(frac[:, 1:].flatten(0, 1).split(256), v[:, 1:].flatten(0, 1).split(256)):
         idx, _, r, w = geometry(q, cfg)
         valid = w[..., 0] > 0
         radius = r[..., 0].masked_fill(~valid, cfg.cutoff)
@@ -518,7 +544,7 @@ def rollout_batch(model, prefix):
 
 
 @torch.no_grad()
-def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=2):
+def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
     from tools.liquid import gpu_labels
 
     if verify_split(test) != HORIZON or any(p != HOLD for p in conditions(test)[1]):
@@ -760,7 +786,7 @@ def main(argv=None):
         if task == "clean476":
             build.add_argument("--train-parents", type=int, default=16)
             build.add_argument("--test-parents", type=int, default=16)
-            run.add_argument("--eval-batch", type=int, default=2)
+            run.add_argument("--eval-batch", type=int, default=16)
         else:
             build.add_argument("--parents-per-temp", type=int, default=2)
             build.add_argument("--horizon", type=int, default=160 if task == "discovery" else 240)
@@ -771,11 +797,11 @@ def main(argv=None):
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
         run.add_argument("--updates", type=int, default=1000 if task == "clean476" else 1600)
-        run.add_argument("--fork-every", type=int, default=10, help="0 disables live forks for offline runs")
+        run.add_argument("--fork-every", type=int, default=5, help="0 disables live forks for offline runs")
         run.add_argument("--cont-every", type=int, default=20)
         run.add_argument("--audit-updates", type=int, default=32 if task == "clean476" else 0)
         run.add_argument("--lr", type=float, default=.0003)
-        run.add_argument("--batch", type=int, default=4)
+        run.add_argument("--batch", type=int, default=8)
         run.add_argument("--max-h", type=int, default=6)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
         run.add_argument("--mdl-decay", type=float, default=.04)

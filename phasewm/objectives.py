@@ -66,8 +66,12 @@ def _collective(path, scales, v_ref, cfg, kinetic_scale):
         yield ranks/.08
         yield ranks[:, :, :max(1, n//16), :2]/.05
     speed = path.v/v_ref.reshape(b, 1, 1, 1)
+    displacement = dx.cumsum(1)
     yield speed[:, 1:].norm(dim=-1).sort(-1).values
-    yield dx.cumsum(1).norm(dim=-1).sort(-1).values/(sx*lag[:, None])
+    yield displacement.norm(dim=-1).sort(-1).values/(sx*lag[:, None])
+    # Atom-averaged VACF and unwrapped MSD at every lag, in component RMS units.
+    yield (speed[:, :1]*speed[:, 1:]).mean((2, 3))
+    yield displacement.square().mean((2, 3))/(sx*lag).square()
     kinetic = speed.square().mean((2, 3))
     change = (kinetic[:, 1:]-kinetic[:, :1])/(kinetic_scale*lag)
     strain = (path.length[:, 1:]/path.length[:, :1]).log().view(b, k)
@@ -113,25 +117,32 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
         raise ValueError("Replica paths must have matching shapes")
     steps = 1 if paired is not None else min(2, horizon)
 
-    def simulate(k, eps):
+    def simulate(k, eps, *, calibrate_noise=False):
         return state_path([state, *model.rollout(state, k, protocol, z_law,
-                                                 checkpointed=checkpointed, noise=eps)])
+                                                 checkpointed=checkpointed, noise=eps,
+                                                 calibrate_noise=calibrate_noise)])
 
     zeros = state.q.new_zeros(steps, len(state.q), state.q.size(1)+1, model.noise_width)
     drift = _coherent(simulate(steps, zeros), scales, steps)
-    a, b = [simulate(horizon, None if noise is None else noise[i]) for i in range(2)]
-    spread = _spread(_coherent(a, scales, 1), _coherent(b, scales, 1))
+    a, b = [simulate(horizon, None if noise is None else noise[i], calibrate_noise=False) for i in range(2)]
+    # Only same-origin, one-step innovations can supervise the noise amplitudes.
+    a1, b1 = [simulate(1, None if noise is None else noise[i, :1], calibrate_noise=True) for i in range(2)]
+    spread = _spread(_coherent(a1, scales, 1), _coherent(b1, scales, 1))
+    macro = (state.v_ref, scales, model.s_dk)
+    m_spread = _macro_spread(a1, b1, *macro)
     mean = _coherent(target, scales, steps)
     if paired is not None:
         other = _coherent(paired, scales, 1)
-        calibration = (spread-_spread(mean, other)).abs().mean()
-        # Match the two global innovations separately. A biased kinetic drift
-        # must not reward a wider thermostat distribution on identical forks.
-        macro = (state.v_ref, scales, model.s_dk)
-        calibration = calibration+(_macro_spread(a, b, *macro)-_macro_spread(target, paired, *macro)).abs().mean()
+        obs_spread = _spread(mean, other)
+        obs_m = _macro_spread(target, paired, *macro)
+        if model.training and torch.is_grad_enabled():
+            model.aleatoric_spread.lerp_(obs_spread.mean().detach(), .2)
+            model.macro_spread_target.lerp_(obs_m.mean(0).detach(), .2)
+        calibration = (spread-obs_spread).abs().mean()+(m_spread-obs_m).abs().mean()
         mean = .5*(mean+other)
     else:
-        calibration = .05*F.relu(spread-math.sqrt(2)).square().mean()
+        calibration = .25*((spread-model.aleatoric_spread).abs().mean()
+                           +(m_spread-model.macro_spread_target).abs().mean())
     truths = [target] if paired is None else [target, paired]
     score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
                 for y in truths)/len(truths)

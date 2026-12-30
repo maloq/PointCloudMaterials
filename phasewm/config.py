@@ -14,7 +14,7 @@ class PhaseConfig:
     substeps: int = 4
     cutoff: float = 1.60
     max_neighbors: int = 64
-    hidden: int = 64
+    hidden: int = 96
     use_memory: bool = True
     multi_law: bool = False
     z_law_dim: int = 16
