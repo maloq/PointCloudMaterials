@@ -228,6 +228,47 @@ def _step_lr(base_lr, update, total):
     return base_lr*(.05+.475*(1.+math.cos(math.pi*progress)))
 
 
+def _ddp_info():
+    import torch.distributed as dist
+    if dist.is_available() and dist.is_initialized():
+        return dist, True, dist.get_rank(), dist.get_world_size()
+    return dist, False, 0, 1
+
+
+def _ddp_step(model, optimizer, ddp, nonfinite_local, row):
+    params = [p for p in model.parameters() if p.requires_grad]
+    if not ddp:
+        if not nonfinite_local:
+            norm = torch.nn.utils.clip_grad_norm_(params, 1., error_if_nonfinite=False)
+            if torch.isfinite(norm):
+                optimizer.step()
+                return True
+        optimizer.zero_grad(set_to_none=True)
+        row["skipped_nonfinite"] = True
+        return False
+    dist, _, _, _ = _ddp_info()
+    flat = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1) for p in params])
+    bad = flat.new_tensor([float(nonfinite_local or not torch.isfinite(flat).all())])
+    dist.all_reduce(bad, op=dist.ReduceOp.MAX)
+    if bad.item() > 0:
+        optimizer.zero_grad(set_to_none=True)
+        row["skipped_nonfinite"] = True
+        return False
+    dist.all_reduce(flat, op=dist.ReduceOp.SUM)
+    offset = 0
+    for p in params:
+        numel = p.numel()
+        p.grad = flat[offset:offset+numel].view_as(p).clone()
+        offset += numel
+    norm = torch.nn.utils.clip_grad_norm_(params, 1., error_if_nonfinite=False)
+    if torch.isfinite(norm):
+        optimizer.step()
+        return True
+    optimizer.zero_grad(set_to_none=True)
+    row["skipped_nonfinite"] = True
+    return False
+
+
 def optimize(loss, network, optimizer, row=None):
     optimizer.zero_grad(set_to_none=True)
     if torch.isfinite(loss):
@@ -363,11 +404,15 @@ def train(data, model, oracle, args, device):
     if h > duration:
         raise ValueError("Training horizon exceeds bank duration")
     device = torch.device(device)
+    dist, ddp, rank, world = _ddp_info()
     data = _training_bank(data, device)
     offsets = torch.arange(HISTORY+h, device=data["q"].device)
     probe_substeps = args.probe_substeps
     prefixes = frames(data, slice(None), slice(HISTORY), device)
     scales = model.calibrate_(physical_path(*prefixes))
+    if ddp:
+        for tensor in model.state_dict().values():
+            dist.broadcast(tensor, src=0)
     mats, controls, features = conditions(data)
     features = features.to(device)
     rng = np.random.default_rng(args.seed)
@@ -381,18 +426,22 @@ def train(data, model, oracle, args, device):
         opt_c = torch.optim.AdamW(critic.parameters(), lr=.001, weight_decay=args.mdl_decay)
         opt_v = torch.optim.AdamW(value.parameters(), lr=.001, weight_decay=args.mdl_decay)
     records, mechanical_scales = [], None
+    stream_grads = ddp or batch > micro
     for update in range(1, args.updates+1):
         cur_lr = _step_lr(args.lr, update, args.updates)
         for group in opt.param_groups:
             group["lr"] = cur_lr
         ids = rng.integers(len(mats), size=batch)
         starts = rng.integers(duration-h+1, size=batch)
+        shard = np.array_split(np.arange(batch), world)[rank]
+        my_ids, my_starts = ids[shard], starts[shard]
         opt.zero_grad(set_to_none=True)
         archive_val, rate_val, nonfinite = 0., 0., False
-        for lo in range(0, batch, micro):
-            hi = min(batch, lo+micro)
+        sub_s = sub_p = sub_z = sub_loss = None
+        for lo in range(0, len(my_ids), micro):
+            hi = min(len(my_ids), lo+micro)
             weight = (hi-lo)/batch
-            rows, first = torch.as_tensor(np.stack((ids[lo:hi], starts[lo:hi])), device=offsets.device)
+            rows, first = torch.as_tensor(np.stack((my_ids[lo:hi], my_starts[lo:hi])), device=offsets.device)
             x = frames(data, rows[:, None], first[:, None]+offsets, device)
             rows = rows.to(device)
             sub_p = features[rows]
@@ -406,51 +455,95 @@ def train(data, model, oracle, args, device):
                 rate = torch.log2(1+sub_z.abs()/model.cfg.code_step).mean()
                 rate_val += weight*float(rate.detach())
                 sub_loss = sub_loss+args.mdl_beta*rate
-            if batch > micro:
+            if stream_grads:
                 if torch.isfinite(sub_loss):
                     (weight*sub_loss).backward()
                 else:
                     nonfinite = True
+        if ddp:
+            stats_vec = torch.tensor([archive_val, rate_val], device=device, dtype=torch.float64)
+            dist.all_reduce(stats_vec, op=dist.ReduceOp.SUM)
+            archive_val, rate_val = float(stats_vec[0]), float(stats_vec[1])
         row = dict(update=update, lr=round(cur_lr, 8), archive=archive_val, archive_frames=h,
-                   archive_ps=h*STEP_PS, operator_step_ps=STEP_PS, batch=batch, micro_batch=micro)
+                   archive_ps=h*STEP_PS, operator_step_ps=STEP_PS, batch=batch, micro_batch=micro,
+                   world_size=world)
         if model.cfg.multi_law:
             row["code_rate"] = rate_val
-        s_zero = sub_s.q.new_zeros(())
-        loss = sub_loss if batch <= micro else s_zero
+        s_zero = prefixes[0].new_zeros(())
+        loss = sub_loss if not stream_grads else s_zero
         seed = args.seed+update*1000000
         mat, p = mats[ids[0]], controls[ids[0]]
-        if batch <= micro:
+        if not stream_grads:
             s, batch_protocol, z = sub_s, sub_p, sub_z
+            fork_ids = ids[:batch_fork]
         else:
-            f_rows, f_first = torch.as_tensor(np.stack((ids[:batch_fork], starts[:batch_fork])),
-                                              device=offsets.device)
-            fx = frames(data, f_rows[:, None], f_first[:, None]+offsets[:HISTORY], device)
-            f_rows = f_rows.to(device)
-            batch_protocol = features[f_rows]
-            s = model.initialize(*fx, protocol=batch_protocol)
-            z = model.encode_law(*(a[f_rows] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
-        avail = len(s.q)
-        same_cond = [k for k in range(avail) if mats[ids[k]] == mat and controls[ids[k]] == p][:min(4, avail)]
-        pick_p = torch.tensor(same_cond, device=device, dtype=torch.long)
-        parent, code = s.select(pick_p), None if z is None else z[pick_p]
+            fork_shard = np.array_split(np.arange(batch_fork), world)[rank]
+            fork_ids = ids[fork_shard]
+            if len(fork_shard):
+                f_rows, f_first = torch.as_tensor(np.stack((fork_ids, starts[fork_shard])),
+                                                  device=offsets.device)
+                fx = frames(data, f_rows[:, None], f_first[:, None]+offsets[:HISTORY], device)
+                f_rows = f_rows.to(device)
+                batch_protocol = features[f_rows]
+                s = model.initialize(*fx, protocol=batch_protocol)
+                z = model.encode_law(*(a[f_rows] for a in prefixes), batch_protocol) if model.cfg.multi_law else None
+            else:
+                s = batch_protocol = z = None
+        if rank == 0:
+            if s is not None and not ddp:
+                avail = len(s.q)
+                same_cond = [k for k in range(avail) if mats[ids[k]] == mat and controls[ids[k]] == p][:min(4, avail)]
+                pick_p = torch.tensor(same_cond, device=device, dtype=torch.long)
+                parent, code = s.select(pick_p), None if z is None else z[pick_p]
+            else:
+                same_global = [k for k in range(min(batch, 16)) if mats[ids[k]] == mat and controls[ids[k]] == p][:4]
+                p_rows, p_first = torch.as_tensor(np.stack((ids[same_global], starts[same_global])),
+                                                  device=offsets.device)
+                px = frames(data, p_rows[:, None], p_first[:, None]+offsets[:HISTORY], device)
+                p_rows = p_rows.to(device)
+                p_feat = features[p_rows]
+                parent = model.initialize(*px, protocol=p_feat)
+                code = model.encode_law(*(a[p_rows] for a in prefixes), p_feat) if model.cfg.multi_law else None
+        else:
+            parent = code = None
         if args.fork_every and (update-1) % args.fork_every == 0:
             depth = (0, 1, 4, 16)[((update-1)//args.fork_every) % 4]
             if args.updates >= 40 and update <= min(25, max(1, args.updates//20)):
                 depth = min(depth, 1)
-            specs = [(mats[i], controls[i]) for i in ids[:batch_fork]]
-            handoff = s.select(slice(batch_fork))
-            fork_p = batch_protocol[:batch_fork]
-            fork_z = None if z is None else z[:batch_fork]
-            with torch.no_grad():
-                for handoff in model.rollout(handoff, depth, fork_p, fork_z):
-                    pass
-                md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed,
-                                 probe_substeps, model.cfg.substeps)
+            local_n_fork = 0 if s is None else min(len(fork_ids), len(s.q))
+            if local_n_fork:
+                specs = [(mats[i], controls[i]) for i in fork_ids[:local_n_fork]]
+                handoff = s.select(slice(local_n_fork))
+                fork_p = batch_protocol[:local_n_fork]
+                fork_z = None if z is None else z[:local_n_fork]
+                with torch.no_grad():
+                    for handoff in model.rollout(handoff, depth, fork_p, fork_z):
+                        pass
+                    md = _fork_pairs(oracle, handoff, specs, args.arm == "greybox", seed+1000*rank,
+                                     probe_substeps, model.cfg.substeps)
+                valid = md.valid.view(local_n_fork, 2).all(1)
+                local_errors = md.errors
+            else:
+                md = None
+                valid = torch.zeros(0, device=device, dtype=torch.bool)
+                local_errors = {}
+            local_valid = int(valid.sum())
+            total_valid = local_valid
+            if ddp:
+                vc = torch.tensor([local_valid], device=device, dtype=torch.long)
+                dist.all_reduce(vc, op=dist.ReduceOp.SUM)
+                total_valid = int(vc.item())
+                gathered_err = [None]*world
+                dist.all_gather_object(gathered_err, local_errors)
+                merged_errors = {f"r{r}_{k}": v for r, d in enumerate(gathered_err) for k, v in d.items()}
+            else:
+                merged_errors = local_errors
             row.update(depth_frames=depth, depth_ps=depth*STEP_PS, fork_frames=1, fork_ps=STEP_PS,
-                       fork_parents=batch_fork, invalid_forks=md.errors, probe_substeps=probe_substeps,
+                       fork_parents=batch_fork, invalid_forks=merged_errors, probe_substeps=probe_substeps,
                        probe_frames=int(bool(probe_substeps)), probe_ps=probe_substeps*STEP_PS/model.cfg.substeps)
-            valid = md.valid.view(batch_fork, 2).all(1)
-            if valid.any():
+            live_val, mech_val = 0., 0.
+            if local_valid and total_valid:
+                live_w = local_valid/total_valid
                 handoff = handoff.select(valid)
                 fork_z = None if fork_z is None else fork_z[valid]
                 keep = valid.repeat_interleave(2)
@@ -460,8 +553,8 @@ def train(data, model, oracle, args, device):
                                   paired=pairs.select(slice(1, None, 2)), probe_substeps=probe_substeps,
                                   probe_target=probe.select(slice(0, None, 2)) if probe is not None else None,
                                   probe_paired=probe.select(slice(1, None, 2)) if probe is not None else None)
-                row["live"] = float(live.detach())
-                loss = loss+live
+                live_val = live_w*float(live.detach())
+                live_term = live_w*live
                 if args.arm == "greybox":
                     truth = tuple(t[::2][valid] for t in md.mechanics)
                     if mechanical_scales is None:
@@ -472,13 +565,36 @@ def train(data, model, oracle, args, device):
                     factor = mass[valid, None, None]/eam.ACCEL_CONV
                     pred = model.predict_mechanics(handoff._replace(force_scale=factor), fork_z)
                     mech = greybox_mechanics_loss(*pred, *truth, mechanical_scales)
-                    row["mechanical"] = float(mech.detach())
-                    loss = loss+mech
-            if args.proto_tangents:
+                    mech_val = live_w*float(mech.detach())
+                    live_term = live_term+live_w*mech
+                if stream_grads:
+                    if torch.isfinite(live_term):
+                        live_term.backward()
+                    else:
+                        nonfinite = True
+                else:
+                    loss = loss+live_term
+            if ddp and total_valid:
+                dist.all_reduce(model.aleatoric_spread, op=dist.ReduceOp.AVG)
+                dist.all_reduce(model.macro_spread_target, op=dist.ReduceOp.AVG)
+                lm_vec = torch.tensor([live_val, mech_val], device=device, dtype=torch.float64)
+                dist.all_reduce(lm_vec, op=dist.ReduceOp.SUM)
+                live_val, mech_val = float(lm_vec[0]), float(lm_vec[1])
+            if total_valid:
+                row["live"] = live_val
+                if args.arm == "greybox":
+                    row["mechanical"] = mech_val
+            if args.proto_tangents and rank == 0:
                 tangent = tangent_loss(model, parent, p, mat, oracle, scales, code, seed+32, row)
                 row["tangent"] = float(tangent.detach())
-                loss = loss+tangent
-        if guided and (update-1) % args.cont_every == 0:
+                if stream_grads:
+                    if torch.isfinite(tangent):
+                        tangent.backward()
+                    else:
+                        nonfinite = True
+                else:
+                    loss = loss+tangent
+        if guided and (update-1) % args.cont_every == 0 and rank == 0:
             depth = min(h, 4)
             pair = oracle.paired_continuation(parent, model, p, depth, SUFFIX, seed+64,
                                               z_law=code, material=mat)
@@ -490,52 +606,56 @@ def train(data, model, oracle, args, device):
                 correction = F.mse_loss(value(end).sigmoid(), goal)
                 row.update(continuation=float(correction.detach()), correction_frames=depth,
                            correction_ps=depth*STEP_PS)
-                loss = loss+correction
-        if batch <= micro:
+                if stream_grads:
+                    if torch.isfinite(correction):
+                        correction.backward()
+                    else:
+                        nonfinite = True
+                else:
+                    loss = loss+correction
+        if not stream_grads:
             optimize(loss, model, opt, row)
             total_val = float(loss.detach())
         else:
-            has_extra = loss is not s_zero
-            if not nonfinite and (not has_extra or torch.isfinite(loss)):
-                if has_extra:
-                    loss.backward()
-                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=False)
-                if torch.isfinite(grad_norm):
-                    opt.step()
-                else:
-                    opt.zero_grad(set_to_none=True)
-                    row["skipped_nonfinite"] = True
-            else:
-                opt.zero_grad(set_to_none=True)
-                row["skipped_nonfinite"] = True
-            total_val = archive_val+(args.mdl_beta*rate_val if model.cfg.multi_law else 0.)+float(loss.detach())
+            _ddp_step(model, opt, ddp, nonfinite, row)
+            extra_val = sum(float(row.get(k, 0.) or 0.) for k in ("live", "mechanical", "tangent", "continuation"))
+            total_val = archive_val+(args.mdl_beta*rate_val if model.cfg.multi_law else 0.)+extra_val
         row["loss"] = total_val
         # A skipped update must also be serializable with allow_nan=False.
         row = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in row.items()}
         records.append(row)
-        if update % 10 == 0:
+        if rank == 0 and update % 10 == 0:
             print(json.dumps(row), flush=True)
 
     # Fit an independent discriminator on training parents after freezing the operator.
     model.eval()
     audit = ContinuationCritic(model.cfg).to(device)
-    opt_a = torch.optim.AdamW(audit.parameters(), lr=.001, weight_decay=args.mdl_decay)
-    for i in range(args.audit_updates):
-        idx = int(rng.integers(len(mats)))
-        with torch.no_grad():
-            prefix = tuple(a[idx:idx+1] for a in prefixes)
-            origin = model.initialize(*prefix, protocol=controls[idx])
-            code = model.encode_law(*prefix, controls[idx]) if model.cfg.multi_law else None
-            pair = oracle.paired_continuation(origin, model, controls[idx], HANDOFF, SUFFIX,
-                                              seed=args.seed+3000000000+i*300007, z_law=code,
-                                              material=mats[idx])
-        row = dict(audit_update=i+1)
-        train_readouts(pair, audit, opt_a, row)
-        records.append(row)
+    if rank == 0:
+        opt_a = torch.optim.AdamW(audit.parameters(), lr=.001, weight_decay=args.mdl_decay)
+        for i in range(args.audit_updates):
+            idx = int(rng.integers(len(mats)))
+            with torch.no_grad():
+                prefix = tuple(a[idx:idx+1] for a in prefixes)
+                origin = model.initialize(*prefix, protocol=controls[idx])
+                code = model.encode_law(*prefix, controls[idx]) if model.cfg.multi_law else None
+                pair = oracle.paired_continuation(origin, model, controls[idx], HANDOFF, SUFFIX,
+                                                  seed=args.seed+3000000000+i*300007, z_law=code,
+                                                  material=mats[idx])
+            row = dict(audit_update=i+1)
+            train_readouts(pair, audit, opt_a, row)
+            records.append(row)
+    audit.eval()
+    if ddp:
+        for tensor in audit.state_dict().values():
+            dist.broadcast(tensor, src=0)
     fits = sum("audit_update" in r and "D_future" in r for r in records)
-    return audit.eval(), dict(scales=scales, mechanical_scales=mechanical_scales, audit_fits=fits,
-                              critic=critic.state_dict() if guided else None,
-                              value=value.state_dict() if guided else None), records
+    if ddp:
+        fits_vec = torch.tensor([fits], device=device, dtype=torch.long)
+        dist.broadcast(fits_vec, src=0)
+        fits = int(fits_vec.item())
+    return audit, dict(scales=scales, mechanical_scales=mechanical_scales, audit_fits=fits,
+                       critic=critic.state_dict() if guided else None,
+                       value=value.state_dict() if guided else None), records
 
 
 # Sealed evaluation. Only this section can see labels or the held-out parents.
@@ -689,17 +809,27 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
     def group(xs):
         return tuple(x.reshape(parents, 8, n, 3) for x in xs)
 
+    dist, ddp, rank, world = _ddp_info()
     result = audit_metrics(group(outcomes(panel)), group(torch.cat(t) for t in zip(*samples)))
+    parent_step = min(eval_batch, max(1, math.ceil(len(rows)/world)))
     for null, key in ((False, "D_future_heldout"), (True, "D_future_null")):
         diffs = []
         if audit is not None:
-            for i, ids in enumerate(rows.split(eval_batch)):
+            local_diffs = []
+            for i, ids in enumerate(rows.split(parent_step)):
+                if i % world != rank:
+                    continue
                 pair = oracle.paired_continuation(origin.select(ids), model, HOLD, HANDOFF, SUFFIX,
-                                                  seed=seed+700001+i*eval_batch, null=null, material="Al",
+                                                  seed=seed+700001+i*parent_step, null=null, material="Al",
                                                   z_law=None if z is None else z[ids])
                 if pair.valid.any():
                     a, b = (audit(x.select(pair.valid)).sigmoid() for x in (pair.tau_a, pair.tau_b))
-                    diffs.append(a-b)
+                    local_diffs.append((i, (a-b).cpu()))
+            if ddp:
+                gathered = [None]*world
+                dist.all_gather_object(gathered, local_diffs)
+                local_diffs = sorted((item for sub in gathered for item in sub), key=lambda x: x[0])
+            diffs = [d for _, d in local_diffs]
         result[key] = float(torch.cat(diffs).mean().abs()) if diffs else None
         result[key+"_valid_parents"] = sum(len(t) for t in diffs)
 
@@ -707,16 +837,25 @@ def sealed_evaluation(test, model, audit, oracle, device, seed, eval_batch=16):
     physics, counts = {}, []
     simulator = PhaseSimulator(model)
     for name, ids in (("md", rows), ("wm", rows.repeat_interleave(4))):
-        labels, diagnostics = [], []
-        for i, batch in enumerate(ids.split(eval_batch)):
+        chunk_step = min(eval_batch, max(1, math.ceil(len(ids)/world)))
+        local_chunks = []
+        for i, batch in enumerate(ids.split(chunk_step)):
+            if i % world != rank:
+                continue
             if name == "md":
                 x, u, L = frames(test, batch.cpu(), slice(HISTORY-4, None), device)
             else:
                 x, u, L = rollout_batch(model, tuple(a[batch] for a in prefix),
                                         simulator=simulator, seed=seed+i*10007)
             y = gpu_labels.label_trajectories(x, L, "Al", 13, batch_frames=64)
-            labels.append(y[:, 4:, [0, 4]].cpu())
-            diagnostics.append(path_diagnostics(x[:, 3:], u[:, 3:], L[:, 3:], model.cfg, factor))
+            local_chunks.append((i, y[:, 4:, [0, 4]].cpu(),
+                                 path_diagnostics(x[:, 3:], u[:, 3:], L[:, 3:], model.cfg, factor)))
+        if ddp:
+            gathered = [None]*world
+            dist.all_gather_object(gathered, local_chunks)
+            local_chunks = sorted((item for sub in gathered for item in sub), key=lambda x: x[0])
+        labels = [item[1] for item in local_chunks]
+        diagnostics = [item[2] for item in local_chunks]
         counts.append(torch.cat(labels).reshape(parents, -1, HORIZON, 2).numpy())
         physics[name] = physical_audit(diagnostics, parents)
     md, wm = counts
@@ -837,58 +976,80 @@ def discovery_evaluation(bank, model, oracle, codes, scales, device, seed, live=
 
 
 def run_bank(args):
-    device = torch.device("cpu" if args.gpu < 0 else f"cuda:{args.gpu}")
-    if device.type == "cuda":
-        torch.cuda.set_device(device)
-        torch.set_float32_matmul_precision("high")
-    torch.manual_seed(args.seed)
-    task = args.command.removeprefix("run-")
-    bank = load_bank(args.bank, task)
-    cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h)
-    model = PhaseOperator(cfg).to(device)
-    if getattr(args, "compile", False) and device.type == "cuda":
-        model.compile_()
-    oracle = FastEAMOracle(gpu=args.gpu)
-    data = bank["train"]
-    audit, training, records = train(data, model, oracle, args, device)
-    codes = torch.zeros(1, cfg.z_law_dim, device=device)
-    if cfg.multi_law:
-        codes = prefix_codes(data, model, device)
-        model.absorb_code_(codes.mean(0), codes)
-    probe = args.probe_substeps if args.fork_every else 0
-    meta = dict(arm=args.arm, seed=args.seed, atoms=bank["atoms"], updates=args.updates,
-                probe_substeps=probe, probe_ps=probe*STEP_PS/cfg.substeps, probe_frames=int(bool(probe)),
-                audit_fits=training.pop("audit_fits"), archive_frames=cfg.max_h, archive_ps=cfg.max_h*STEP_PS,
-                handoff_frames=HANDOFF, handoff_ps=HANDOFF*STEP_PS, continuation_frames=SUFFIX,
-                continuation_ps=SUFFIX*STEP_PS, proto_tangents=args.proto_tangents,
-                tangent_frames=TANGENT, tangent_ps=TANGENT*STEP_PS,
-                train_parents=len(data["q"]), version=model.version, config=asdict(cfg),
-                mdl_beta=args.mdl_beta if cfg.multi_law else 0., mdl_decay=args.mdl_decay, batch=args.batch,
-                micro_batch=getattr(args, "micro_batch", 128), fork_batch=getattr(args, "fork_batch", 2),
-                compiled=bool(getattr(model, "_compiled", False)),
-                fork_every=args.fork_every, cont_every=args.cont_every, audit_updates=args.audit_updates,
-                learning_rate=args.lr, mdl=total_mdl_bits(model, codes, len(data["q"])),
-                **cfg.timing(verify_split(data)))
-    if task == "clean476":
-        meta["protocol"] = HOLD._asdict()
-    else:
-        meta.update(materials=bank["materials"], temperatures_K=data["temp_K"])
-    atomic(args.out/"checkpoint.pt", dict(meta, model=model.state_dict(), audit=audit.state_dict(), **training))
-    atomic(args.out/"metrics.jsonl", "".join(json.dumps(x, allow_nan=False)+"\n" for x in records))
-    if task == "clean476":
-        stats, curves = sealed_evaluation(bank["test"], model, audit if meta["audit_fits"] else None,
-                                          oracle, device, args.seed+5000000, args.eval_batch)
-        meta.update(stats)
-        atomic(args.out/"ttt_476K_curves.csv", curves)
-        name = "summary.json"
-    elif task == "discovery" and cfg.multi_law:
-        meta.update(discovery_evaluation(bank, model, oracle, codes, training["scales"], device,
-                                         args.seed, live=bool(args.fork_every)))
-        name = "discovery_summary.json"
-    else:
-        name = "train_summary.json"
-    atomic(args.out/name, json.dumps(meta, allow_nan=False, indent=2)+"\n")
-    return meta
+    import datetime
+    import torch.distributed as dist
+
+    world_env = int(os.environ.get("WORLD_SIZE", "1"))
+    local_rank = int(os.environ.get("LOCAL_RANK", str(args.gpu)))
+    init_ddp = world_env > 1 and not dist.is_initialized()
+    if init_ddp:
+        torch.cuda.set_device(local_rank)
+        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=30),
+                                device_id=torch.device(f"cuda:{local_rank}"))
+    try:
+        _, ddp, rank, world = _ddp_info()
+        gpu_idx = local_rank if ddp else args.gpu
+        device = torch.device("cpu" if gpu_idx < 0 else f"cuda:{gpu_idx}")
+        if device.type == "cuda":
+            torch.cuda.set_device(device)
+            torch.set_float32_matmul_precision("high")
+        torch.manual_seed(args.seed+100003*rank)
+        task = args.command.removeprefix("run-")
+        bank = load_bank(args.bank, task)
+        cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h)
+        model = PhaseOperator(cfg).to(device)
+        if getattr(args, "compile", False) and device.type == "cuda":
+            model.compile_()
+        oracle = FastEAMOracle(gpu=gpu_idx)
+        data = bank["train"]
+        audit, training, records = train(data, model, oracle, args, device)
+        codes = torch.zeros(1, cfg.z_law_dim, device=device)
+        if cfg.multi_law:
+            codes = prefix_codes(data, model, device)
+            model.absorb_code_(codes.mean(0), codes)
+        probe = args.probe_substeps if args.fork_every else 0
+        meta = dict(arm=args.arm, seed=args.seed, atoms=bank["atoms"], updates=args.updates,
+                    probe_substeps=probe, probe_ps=probe*STEP_PS/cfg.substeps, probe_frames=int(bool(probe)),
+                    audit_fits=training.pop("audit_fits"), archive_frames=cfg.max_h, archive_ps=cfg.max_h*STEP_PS,
+                    handoff_frames=HANDOFF, handoff_ps=HANDOFF*STEP_PS, continuation_frames=SUFFIX,
+                    continuation_ps=SUFFIX*STEP_PS, proto_tangents=args.proto_tangents,
+                    tangent_frames=TANGENT, tangent_ps=TANGENT*STEP_PS,
+                    train_parents=len(data["q"]), version=model.version, config=asdict(cfg),
+                    mdl_beta=args.mdl_beta if cfg.multi_law else 0., mdl_decay=args.mdl_decay, batch=args.batch,
+                    micro_batch=getattr(args, "micro_batch", 128), fork_batch=getattr(args, "fork_batch", 2),
+                    world_size=world, compiled=bool(getattr(model, "_compiled", False)),
+                    fork_every=args.fork_every, cont_every=args.cont_every, audit_updates=args.audit_updates,
+                    learning_rate=args.lr, mdl=total_mdl_bits(model, codes, len(data["q"])),
+                    **cfg.timing(verify_split(data)))
+        if task == "clean476":
+            meta["protocol"] = HOLD._asdict()
+        else:
+            meta.update(materials=bank["materials"], temperatures_K=data["temp_K"])
+        if rank == 0:
+            atomic(args.out/"checkpoint.pt", dict(meta, model=model.state_dict(), audit=audit.state_dict(), **training))
+            atomic(args.out/"metrics.jsonl", "".join(json.dumps(x, allow_nan=False)+"\n" for x in records))
+        if task == "clean476":
+            stats, curves = sealed_evaluation(bank["test"], model, audit if meta["audit_fits"] else None,
+                                              oracle, device, args.seed+5000000, args.eval_batch)
+            meta.update(stats)
+            if rank == 0:
+                atomic(args.out/"ttt_476K_curves.csv", curves)
+            name = "summary.json"
+        elif task == "discovery" and cfg.multi_law:
+            if rank == 0:
+                meta.update(discovery_evaluation(bank, model, oracle, codes, training["scales"], device,
+                                                 args.seed, live=bool(args.fork_every)))
+            name = "discovery_summary.json"
+        else:
+            name = "train_summary.json"
+        if rank == 0:
+            atomic(args.out/name, json.dumps(meta, allow_nan=False, indent=2)+"\n")
+        if ddp:
+            dist.barrier()
+        return meta
+    finally:
+        if init_ddp and dist.is_initialized():
+            dist.destroy_process_group()
 
 
 def main(argv=None):
