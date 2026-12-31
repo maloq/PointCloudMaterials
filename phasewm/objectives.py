@@ -144,9 +144,7 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     p = controls(protocol, state.q, state.t_ref)
     deterministic = model.rollout(state, steps, p, z_law, checkpointed=checkpointed, noise=zeros,
                                   substeps=rollout_substeps)
-    det_path = state_path([state, *deterministic])
-    drift = _coherent(det_path, scales, steps)
-    pred_box_drift = _box_drift(det_path, scales[2], steps)
+    drift = _coherent(state_path([state, *deterministic]), scales, steps)
 
     # Draw-major layout matches the supplied [2, H, B, N+1, 6] innovations.
     def twice(x):
@@ -165,7 +163,6 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     m_spread = torch.stack((global_spread[:, 0]/model.s_dk, global_spread[:, 1]/scales[2]), -1)
     macro = (state.v_ref, scales, model.s_dk)
     mean = _coherent(target, scales, steps)
-    obs_box_drift = _box_drift(target, scales[2], steps)
     spread_means = None
     if paired is not None:
         other = _coherent(paired, scales, 1)
@@ -177,15 +174,13 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
                 model.update_spread_(spread_means)
         calibration = (spread-obs_spread).abs().mean()+(m_spread-obs_m).abs().mean()
         mean = .5*(mean+other)
-        obs_box_drift = .5*(obs_box_drift+_box_drift(paired, scales[2], steps))
     else:
         calibration = .25*((spread-model.aleatoric_spread).abs().mean()
                            +(m_spread-model.macro_spread_target).abs().mean())
     truths = [target] if paired is None else [target, paired]
     score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
                 for y in truths)/len(truths)
-    loss = (F.smooth_l1_loss(drift, mean)+.15*F.smooth_l1_loss(pred_box_drift, obs_box_drift)
-            +calibration+score)
+    loss = F.smooth_l1_loss(drift, mean)+calibration+score
     if probe_target is not None:
         if probe_target.q.shape != target.q[:, :2].shape or (
                 probe_paired is not None and probe_paired.q.shape != probe_target.q.shape):

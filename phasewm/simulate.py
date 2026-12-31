@@ -63,7 +63,8 @@ class PhaseSimulator:
             return state, *(x.clone() for x in self.out[1:])
 
     @torch.no_grad()
-    def stream(self, q_hist, v_hist, L_hist, steps, draws=1, types=None, chunk=16, seed=0, protocol=None):
+    def stream(self, q_hist, v_hist, L_hist, steps, draws=1, types=None, chunk=16, seed=0, protocol=None,
+               *, z_law=None):
         if min(steps, draws, chunk) < 1:
             raise ValueError("Expected positive steps, draws and chunk size")
         model = self.model
@@ -79,7 +80,14 @@ class PhaseSimulator:
             return x.repeat_interleave(draws, dim=0) if x is not None else None
 
         # All replicas of one prefix share its code and external controls.
-        z = repeat(model.encode_law(q_hist, v_hist, box, p)) if model.cfg.multi_law else None
+        if z_law is not None:
+            z_law = torch.as_tensor(z_law, device=q_hist.device, dtype=q_hist.dtype)
+            b, d = len(q_hist), model.cfg.z_law_dim
+            if z_law.shape not in ((d,), (1, d), (b, d)):
+                raise ValueError(f"Expected a law code of width {d} or one per prefix")
+            z = repeat(z_law.expand(b, d))
+        else:
+            z = repeat(model.encode_law(q_hist, v_hist, box, p)) if model.cfg.multi_law else None
         p = repeat(p)
         state = model.initialize(repeat(q_hist), repeat(v_hist), repeat(box), repeat(types), protocol=p)
         rng = torch.Generator(device=state.q.device).manual_seed(seed)
@@ -100,7 +108,7 @@ class PhaseSimulator:
 
 
 def chunked_rollout(model, q_hist, v_hist, L_hist, steps, draws=1, types=None, chunk=16, seed=0,
-                    *, graphs=True, stream=False, simulator=None, protocol=None):
+                    *, graphs=True, stream=False, simulator=None, protocol=None, z_law=None):
     sim = simulator or PhaseSimulator(model, graphs)
     run = sim.stream if stream else sim
-    return run(q_hist, v_hist, L_hist, steps, draws, types, chunk, seed, protocol)
+    return run(q_hist, v_hist, L_hist, steps, draws, types, chunk, seed, protocol, z_law=z_law)

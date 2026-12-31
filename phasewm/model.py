@@ -411,9 +411,7 @@ class PhaseOperator(nn.Module):
 
     @staticmethod
     def _summary(env, pressure, s=None, v=None):
-        # Reservoir feedback observes the atomic state without fitting the field.
-        p_det = pressure.detach()
-        return torch.cat((env, p_det[:, :8].tanh(), p_det), -1)
+        return torch.cat((env, pressure[:, :8].tanh(), pressure), -1)
 
     def _bath_params(self, s, summary, p, z, dt):
         rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)

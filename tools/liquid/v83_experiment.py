@@ -1238,8 +1238,8 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=160 if task == "clean476" else 240)
-        run.add_argument("--multi-fidelity", action=argparse.BooleanOptionalAction, default=True,
+        run.add_argument("--updates", type=int, default=180 if task == "clean476" else 200)
+        run.add_argument("--multi-fidelity", action=argparse.BooleanOptionalAction, default=False,
                          help="Use two archive frames for the first 60%% of training at full K substeps")
         run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
         run.add_argument("--fork-batch", type=int, default=DEFAULT_FORK_BATCH,

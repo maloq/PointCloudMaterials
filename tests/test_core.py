@@ -14,6 +14,7 @@ from phasewm import graph
 from phasewm.graph import image
 from phasewm.objectives import _box_drift, _cage_ratio
 from tools.liquid import v83_experiment as experiment
+from tools.liquid import v83_hypotheses as hypotheses
 from tools.liquid.v70_eval import load_any_simulator
 
 
@@ -64,6 +65,11 @@ def test_clean_boundaries_and_label_seal():
               and "gpu_labels" in ast.unparse(n)]
     sealed = next(n for n in runner.body if getattr(n, "name", "") == "sealed_evaluation")
     assert len(labels) == 1 and labels[0] in list(ast.walk(sealed))
+    suite = ast.parse(Path(hypotheses.__file__).read_text(encoding="utf-8"))
+    allowed = {node for fn in suite.body if getattr(fn, "name", "") in ("_label_al_trajectories", "_ttt88_row")
+               for node in ast.walk(fn)}
+    assert all(n in allowed for n in ast.walk(suite) if isinstance(n, (ast.Import, ast.ImportFrom))
+               and "gpu_labels" in ast.unparse(n))
 
 
 @torch.no_grad()
@@ -114,7 +120,7 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     later.l_ref.requires_grad_()
     pressure = model.field(later, env).pressure
     summary = model._summary(env, pressure, later, (2*s.v+7.).requires_grad_())
-    assert pressure.requires_grad and not summary.requires_grad
+    assert pressure.requires_grad and summary.requires_grad
     assert summary.shape == (2, 41)
 
     p = pw.ProtocolControl(mode=0)
@@ -146,13 +152,14 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     loss.backward()
     assert torch.isfinite(loss) and model.field.read.weight.grad[:13].norm() > 0
 
-    # Only the deterministic path depends on this log-side error. Its Huber slope is 0.5.
+    # Deterministic coherent drift omits direct box-drift penalties; collective score supervises box paths.
     error = s.q.new_tensor(.5, requires_grad=True)
     det = s._replace(length=s.length*error.exp())
     with patch.object(model, "rollout", side_effect=[[det], [s.select([0, 1, 0, 1])]]) as roll:
         score = pw.phase_loss(model, s, pw.state_path([s, s]), protocol=p, rollout_substeps=4)
     assert [call.kwargs["substeps"] for call in roll.call_args_list] == [4, 4]
-    torch.testing.assert_close(torch.autograd.grad(score, error)[0], .15*error.detach())
+    grad_err = torch.autograd.grad(score, error, allow_unused=True)[0]
+    assert grad_err is None or grad_err.abs().item() == 0.
 
     # Check per-step and cumulative log strains and the detached ratio of batch means.
     q = torch.zeros(2, 3, 32, 3)
@@ -173,13 +180,13 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     with patch.object(experiment, "run_bank", side_effect=lambda args: args):
         cli = ["run-clean476", "--bank", "unused", "--out", str(tmp_path)]
         defaults = experiment.main(cli)
-        disabled = experiment.main([*cli, "--no-multi-fidelity"])
-    assert defaults.multi_fidelity and defaults.strain_probe == 0.
-    assert (defaults.updates, defaults.max_h) == (160, 6)
+        enabled = experiment.main([*cli, "--multi-fidelity"])
+    assert not defaults.multi_fidelity and enabled.multi_fidelity and defaults.strain_probe == 0.
+    assert (defaults.updates, defaults.max_h) == (180, 6)
     full = pw.PhaseConfig(max_h=defaults.max_h)
-    assert experiment._training_fidelity(full, defaults, 96) == (2, None)
-    assert experiment._training_fidelity(full, defaults, 97) == (6, None)
-    assert experiment._training_fidelity(full, disabled, 1) == (6, None)
+    assert experiment._training_fidelity(full, enabled, 108) == (2, None)
+    assert experiment._training_fidelity(full, enabled, 109) == (6, None)
+    assert experiment._training_fidelity(full, defaults, 1) == (6, None)
 
     t = torch.arange(19, dtype=torch.float64) * 0.1
     grid = torch.cartesian_prod(*[torch.arange(2.0)] * 3) * 5.0 + 2.0
@@ -213,6 +220,34 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     q_out = sim(data["q"][:1, :17].to(dev), data["v"][:1, :17].to(dev),
                 data["box"][:1, :17].to(dev), steps=4, chunk=2)[0]
     assert q_out.shape == (1, 4, 8, 3) and q_out.isfinite().all()
+
+    m.eval().requires_grad_(False)
+    prefix = tuple(data[k][:, :17] for k in ("q", "v", "box"))
+    cpu_sim = pw.PhaseSimulator(m, graphs=False)
+    codes = m.encode_law(*prefix)
+    inferred = cpu_sim(*prefix, steps=1, draws=2, seed=7)
+    with patch.object(m, "encode_law", side_effect=AssertionError("Ignored explicit code")):
+        explicit = cpu_sim(*prefix, steps=1, draws=2, seed=7, z_law=codes.double())
+        torch.testing.assert_close(explicit, inferred)
+        shared = pw.chunked_rollout(m, *prefix, steps=1, simulator=cpu_sim, z_law=codes[0])
+        torch.testing.assert_close(shared, cpu_sim(*prefix, steps=1, z_law=codes[:1]))
+
+    p = experiment.HOLD.features(1)
+    s = m.initialize(*(x[:1] for x in prefix), protocol=p)
+    target = pw.physical_path(*(data[k][:1, 16:18] for k in ("q", "v", "box")))
+    window = hypotheses._window(m, s, p, target, 83)
+    scales = tuple(torch.tensor(x) for x in (.1, 1., .01))
+    fit, metrics = hypotheses.optimize_code(lambda z, _: window.loss(m, z, scales), codes[0], steps=1)
+    assert fit.shape == (16,) and fit.norm() <= cfg.z_max
+    assert metrics["loss_otp"] <= min(metrics["loss_encoder"], metrics["loss_zero"])
+    batched, _, _ = hypotheses._score(m, window, torch.stack((codes[0], fit)), scales)
+    torch.testing.assert_close(batched, torch.tensor([metrics["loss_encoder"], metrics["loss_otp"]]))
+    points = torch.zeros(4, cfg.z_law_dim)
+    points[:, 0] = torch.tensor([-.51, -.49, .49, .51])
+    assert hypotheses.ward_labels(points, 2).tolist() == [0, 0, 1, 1]
+    sweep = list(hypotheses.dictionary_sweep(m, points, points, targets=[4, 2, 1], steps=[.1]))
+    assert [r["K_eff"] for r, _, _ in sweep[2:]] == [2, 2, 1]
+    assert sweep[-1][0]["total_mdl_bits"] < sweep[-2][0]["total_mdl_bits"]
 
 
 @torch.no_grad()
