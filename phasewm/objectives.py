@@ -158,8 +158,6 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     a, b = both.select(slice(batch)), both.select(slice(batch, None))
     micro, global_spread = model.predict_noise_spread(state, p, z_law)
     spread = torch.stack((micro[:, 0]/scales[0], micro[:, 1]/scales[1]), -1)
-    if noise is None and n >= 32:
-        spread = spread*_cage_ratio(a, b, scales, spread)
     m_spread = torch.stack((global_spread[:, 0]/model.s_dk, global_spread[:, 1]/scales[2]), -1)
     macro = (state.v_ref, scales, model.s_dk)
     mean = _coherent(target, scales, steps)

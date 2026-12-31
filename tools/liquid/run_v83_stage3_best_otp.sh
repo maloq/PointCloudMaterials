@@ -135,28 +135,34 @@ run_otp s3_otp1_cageratio_h6_k10 \
     --substeps 10 --skin-rebuild 3 --probe-substeps 2 --max-h 6 \
     --fork-every 2 --fork-batch 12 --batch 192 --micro-batch 64 --updates 200
 
-# 2. High-capacity + Full EAM 3rd-shell cutoff (2.28) + K=20 (5 fs Verlet) + Every-step 20fs/100fs live MD forks
-run_otp s3_otp2_wide_c228_k20_densefork \
+# 2. Fast high-capacity + Full EAM 3rd-shell cutoff (2.28) at K=10 (~70 min, direct test of capacity + full cutoff vs Run A)
+run_otp s3_otp2_wide_c228_k10 \
+    --arm raw --hidden 160 --cutoff 2.28 --max-neighbors 104 \
+    --substeps 10 --skin-rebuild 3 --probe-substeps 2 --max-h 6 \
+    --fork-every 2 --fork-batch 18 --batch 192 --micro-batch 32 --updates 220
+
+# 3. High-capacity + Full EAM cutoff (2.28) + K=20 (5 fs Verlet) + 20fs/100fs live MD forks
+run_otp s3_otp3_wide_c228_k20 \
     --arm raw --hidden 160 --cutoff 2.28 --max-neighbors 104 \
     --substeps 20 --skin-rebuild 4 --probe-substeps 4 --max-h 6 \
-    --fork-every 1 --fork-batch 18 --batch 192 --micro-batch 32 --updates 220
+    --fork-every 2 --fork-batch 18 --batch 192 --micro-batch 32 --updates 200
 
-# 3. Long 1.0 ps (H=10) multi-step rollout horizon on wide full-cutoff operator (box_ratio, MSD & nucleation growth)
-run_otp s3_otp3_wide_c228_horizon10 \
+# 4. Long 1.0 ps (H=10) multi-step rollout horizon on wide full-cutoff operator (box_ratio, MSD & nucleation growth)
+run_otp s3_otp4_wide_c228_horizon10 \
     --arm raw --hidden 160 --cutoff 2.28 --max-neighbors 104 \
     --substeps 10 --skin-rebuild 3 --probe-substeps 2 --max-h 10 \
-    --fork-every 1 --fork-batch 18 --batch 192 --micro-batch 32 --updates 180
+    --fork-every 2 --fork-batch 18 --batch 192 --micro-batch 32 --updates 200
 
-# 4. Wide full-cutoff operator + 6.4 ps WM->MD Continuation Value guidance (without noisy proto-tangents)
-run_otp s3_otp4_wide_c228_cont \
+# 5. Wide full-cutoff operator + 6.4 ps WM->MD Continuation Value guidance
+run_otp s3_otp5_wide_c228_cont \
     --arm cont --cont-every 8 --hidden 160 --cutoff 2.28 --max-neighbors 104 \
     --substeps 10 --skin-rebuild 3 --probe-substeps 2 --max-h 6 \
-    --fork-every 1 --fork-batch 18 --batch 192 --micro-batch 32 --updates 180
+    --fork-every 2 --fork-batch 18 --batch 192 --micro-batch 32 --updates 200
 
-# 5. Architectural Upper-Bound Ceiling: Greybox (Forces + PE + Virial) on identical wide K=20 cutoff=2.28 operator
-run_otp s3_otp5_wide_c228_k20_greybox_ceiling \
-    --arm greybox --cont-every 6 --hidden 160 --cutoff 2.28 --max-neighbors 104 \
+# 6. Architectural Upper-Bound Ceiling: Greybox (Forces + PE + Virial) on identical wide K=20 cutoff=2.28 operator
+run_otp s3_otp6_wide_c228_k20_greybox_ceiling \
+    --arm greybox --cont-every 8 --hidden 160 --cutoff 2.28 --max-neighbors 104 \
     --substeps 20 --skin-rebuild 4 --probe-substeps 4 --max-h 6 \
-    --fork-every 1 --fork-batch 18 --batch 192 --micro-batch 32 --updates 180
+    --fork-every 2 --fork-batch 18 --batch 192 --micro-batch 32 --updates 200
 
 exit "$failed"
