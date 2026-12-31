@@ -61,7 +61,7 @@ def _override(bank, mode):
     return bank["tables"][mode]["eval_codes"]
 
 
-def _frozen(path, device, *, compile_model=True):
+def _frozen(path, device, *, compile_model=False):
     model = load_model(path, device).eval().requires_grad_(False)
     if not model.cfg.multi_law:
         raise ValueError("Hypothesis optimization requires a multi-law checkpoint")
@@ -728,12 +728,10 @@ def eval_novel_fe(args, device, oracle=None):
         else:
             ids = one if name == "z_opt_1temp" else list(range(len(fe_train["q"])))
             if name == "lowrank_adapter_fe":
-                current = _frozen(args.ckpt, device, compile_model=False)
+                current = _frozen(args.ckpt, device)
                 for layer in current.modules():
                     if isinstance(layer, ModulatedLinear) and layer.code_dim:
                         params.extend(x.requires_grad_(True) for x in (layer.a, layer.b, layer.m))
-                if torch.device(device).type == "cuda":
-                    current.compile_()
             case = _train_case(current, fe_train, ids, scales, device, oracle, args, args.seed+10000000)
             code, fit = _fit(current, case, args, params)
             current.requires_grad_(False)
