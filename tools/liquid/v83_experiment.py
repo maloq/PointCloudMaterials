@@ -234,10 +234,9 @@ def _step_lr(base_lr, update, total):
 
 
 def _training_fidelity(cfg, args, update):
-    """Return the archive horizon and optional substep override for full frames."""
-    if (getattr(args, "multi_fidelity", False) and cfg.substeps > 4 and args.updates >= 20
-            and update <= int(.68*args.updates)):
-        return min(cfg.max_h, 2), 4
+    """Shorten only the rollout horizon early on; keep full K substeps throughout."""
+    if getattr(args, "multi_fidelity", False) and args.updates >= 20 and update <= int(.60*args.updates):
+        return min(cfg.max_h, 2), None
     return cfg.max_h, None
 
 
@@ -585,8 +584,8 @@ def _train(data, model, oracle, args, device, ddp_info, log):
         x = frames(data, rows[:, None], first[:, None]+offsets[:HISTORY+horizon], device)
         rows = rows.to(device)
         p = features[rows]
-        # All windows share the original trajectory's reference box and law prefix.
-        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p, l_ref=prefixes[2][rows, 0])
+        # Markovian 17-frame window state; multi-law infers code from the original prefix.
+        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p)
         z = model.encode_law(*(a[rows] for a in prefixes), p) if model.cfg.multi_law else None
         target = physical_path(*(a[:, HISTORY-1:] for a in x)) if horizon else None
         return s, p, z, target
@@ -1239,9 +1238,9 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=140 if task == "clean476" else 210)
+        run.add_argument("--updates", type=int, default=160 if task == "clean476" else 240)
         run.add_argument("--multi-fidelity", action=argparse.BooleanOptionalAction, default=True,
-                         help="Use four substeps and up to two archive frames for the first 68%% of training")
+                         help="Use two archive frames for the first 60%% of training at full K substeps")
         run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
         run.add_argument("--fork-batch", type=int, default=DEFAULT_FORK_BATCH,
                          help="Global number of live MD parents per fork step")

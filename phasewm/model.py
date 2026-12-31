@@ -292,7 +292,7 @@ class PhaseOperator(nn.Module):
             self.history = nn.Linear(2*cfg.history_frames, 4, bias=False)
             self.initial_scalars = mlp(3*cfg.history_frames+17, cfg.hidden, 16)
         self.field = InteractionField(cfg)
-        self.box = mod(cfg, 16+24+1+2, 2)
+        self.box = mod(cfg, 16+24+1, 2)
         self.bath = mod(cfg, 16, 2)
         with torch.no_grad():
             for head in (self.bath, self.box):
@@ -300,12 +300,11 @@ class PhaseOperator(nn.Module):
                 head.bias.zero_()
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
-        # Older v8.3 heads lacked the strain and kinetic inputs.
         weight = state_dict.get(prefix+"box.weight")
-        if weight is not None and weight.shape == (2, 41):
+        if weight is not None and weight.shape == (2, 43):
             for key in (prefix+"box.weight", prefix+"box.b"):
                 if key in state_dict:
-                    state_dict[key] = F.pad(state_dict[key], (0, 2))
+                    state_dict[key] = state_dict[key][..., :41]
         super()._load_from_state_dict(state_dict, prefix, *args)
 
     def compile_(self):
@@ -414,12 +413,7 @@ class PhaseOperator(nn.Module):
     def _summary(env, pressure, s=None, v=None):
         # Reservoir feedback observes the atomic state without fitting the field.
         p_det = pressure.detach()
-        if s is None:
-            strain = kinetic = env.new_zeros(len(env), 1)
-        else:
-            strain = 20.*(s.length.detach()/s.l_ref.detach()).log().reshape(-1, 1)
-            kinetic = center((s.v if v is None else v).detach()).square().mean((1, 2)).reshape(-1, 1)-1.
-        return torch.cat((env, p_det[:, :8].tanh(), p_det, strain, kinetic), -1)
+        return torch.cat((env, p_det[:, :8].tanh(), p_det), -1)
 
     def _bath_params(self, s, summary, p, z, dt):
         rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)

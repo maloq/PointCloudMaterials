@@ -115,9 +115,7 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     pressure = model.field(later, env).pressure
     summary = model._summary(env, pressure, later, (2*s.v+7.).requires_grad_())
     assert pressure.requires_grad and not summary.requires_grad
-    assert summary.shape == (2, 43)
-    torch.testing.assert_close(summary[:, -2], 20.*(s.length/later.l_ref).log().flatten())
-    torch.testing.assert_close(summary[:, -1], s.q.new_full((2,), 3.))
+    assert summary.shape == (2, 41)
 
     p = pw.ProtocolControl(mode=0)
     # A single particle moves ballistically, with the same memory target at both resolutions.
@@ -177,10 +175,10 @@ def test_experiment_train_and_shared_simulator(tmp_path):
         defaults = experiment.main(cli)
         disabled = experiment.main([*cli, "--no-multi-fidelity"])
     assert defaults.multi_fidelity and defaults.strain_probe == 0.
-    assert (defaults.updates, defaults.max_h) == (140, 6)
+    assert (defaults.updates, defaults.max_h) == (160, 6)
     full = pw.PhaseConfig(max_h=defaults.max_h)
-    assert experiment._training_fidelity(full, defaults, 95) == (2, 4)
-    assert experiment._training_fidelity(full, defaults, 96) == (6, None)
+    assert experiment._training_fidelity(full, defaults, 96) == (2, None)
+    assert experiment._training_fidelity(full, defaults, 97) == (6, None)
     assert experiment._training_fidelity(full, disabled, 1) == (6, None)
 
     t = torch.arange(19, dtype=torch.float64) * 0.1
