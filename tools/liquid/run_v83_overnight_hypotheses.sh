@@ -123,11 +123,11 @@ train s2_singlelaw_forced discovery "$DISCOVERY_BANK" train_summary --no-multi-l
 train s2_multilaw_beta0 discovery "$DISCOVERY_BANK" discovery_summary --multi-law --mdl-beta 0 --updates 200
 train s2_multilaw_balanced discovery "$DISCOVERY_BANK" discovery_summary --multi-law --mdl-beta 0.002 --proto-tangents --updates 200
 train s2_multilaw_strongmdl discovery "$DISCOVERY_BANK" discovery_summary --multi-law --mdl-beta 0.015 --proto-tangents --updates 200
-optimize s2_opt_pareto_beta0 s2_multilaw_beta0 "$DISCOVERY_BANK"
-optimize s2_opt_pareto_balanced s2_multilaw_balanced "$DISCOVERY_BANK"
-train s2_novel_leave_out_fe discovery "$novel" discovery_summary --multi-law --mdl-beta 0.002 --proto-tangents --updates 180
+optimize s2_opt_pareto_beta0 s2_multilaw_beta0 "$DISCOVERY_BANK" --eval-batch 32
+optimize s2_opt_pareto_balanced s2_multilaw_balanced "$DISCOVERY_BANK" --eval-batch 32
+train s2_novel_leave_out_fe discovery "$novel" discovery_summary --multi-law --mdl-beta 0.002 --updates 180
 run_step s2_eval_novel_fe "$OUT_ROOT/s2_eval_novel_fe/novel_fe_discovery.json" "${hyp[@]}" eval-novel-fe \
-    --bank "$novel" --ckpt "$OUT_ROOT/s2_novel_leave_out_fe/checkpoint.pt" --out "$OUT_ROOT/s2_eval_novel_fe" --gpu 0
+    --bank "$novel" --ckpt "$OUT_ROOT/s2_novel_leave_out_fe/checkpoint.pt" --out "$OUT_ROOT/s2_eval_novel_fe" --eval-batch 32 --gpu 0
 
 scale8192 s2_ttt88_scale8192 s2_multilaw_balanced Al 0 &
 a=$!

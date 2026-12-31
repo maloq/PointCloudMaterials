@@ -5,7 +5,6 @@ and held-out cases. Fitting consumes numeric controls and trajectories only.
 """
 import argparse
 from collections import defaultdict
-from copy import deepcopy
 import csv
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -62,12 +61,14 @@ def _override(bank, mode):
     return bank["tables"][mode]["eval_codes"]
 
 
-def _frozen(path, device):
+def _frozen(path, device, *, compile_model=True):
     model = load_model(path, device).eval().requires_grad_(False)
     if not model.cfg.multi_law:
         raise ValueError("Hypothesis optimization requires a multi-law checkpoint")
     if model.cfg.history_frames != HISTORY or not math.isclose(model.operator_step_ps.item(), STEP_PS):
         raise ValueError("Expected 17 history frames on the 0.1 ps grid")
+    if compile_model and torch.device(device).type == "cuda":
+        model.compile_()
     return model
 
 
@@ -727,10 +728,12 @@ def eval_novel_fe(args, device, oracle=None):
         else:
             ids = one if name == "z_opt_1temp" else list(range(len(fe_train["q"])))
             if name == "lowrank_adapter_fe":
-                current = deepcopy(model)
+                current = _frozen(args.ckpt, device, compile_model=False)
                 for layer in current.modules():
                     if isinstance(layer, ModulatedLinear) and layer.code_dim:
                         params.extend(x.requires_grad_(True) for x in (layer.a, layer.b, layer.m))
+                if torch.device(device).type == "cuda":
+                    current.compile_()
             case = _train_case(current, fe_train, ids, scales, device, oracle, args, args.seed+10000000)
             code, fit = _fit(current, case, args, params)
             current.requires_grad_(False)
@@ -993,6 +996,8 @@ def eval_stage1(args, device, rank, world):
             summary[name] = dict(status="missing", files=absent)
             continue
         model = load_model(path, device)
+        if torch.device(device).type == "cuda":
+            model.compile_()
         sim = PhaseSimulator(model)
         ck = _load(path)
         seen = set(ck.get("temperatures_K", [ck.get("protocol", {}).get("temp_start", 476.)]))
@@ -1119,6 +1124,8 @@ def _ttt88_row(path, args, device, simulator, override, seed):
 def eval_ttt88(args, device):
     """Subsample temperatures, retaining every 0.1 ps frame within each trajectory."""
     model = load_model(args.ckpt, device)
+    if torch.device(device).type == "cuda":
+        model.compile_()
     simulator = PhaseSimulator(model)
     override = _load(args.z_override_pt) if args.z_override_pt else None
     folder = args.bench_root/args.material
@@ -1176,7 +1183,7 @@ def main(argv=None):
         sub.add_argument("--opt-steps", type=int, default=35)
         sub.add_argument("--lr", type=float, default=.05)
         sub.add_argument("--windows-per-step", type=int, default=6)
-        sub.add_argument("--eval-batch", type=int, default=8)
+        sub.add_argument("--eval-batch", type=int, default=32)
         sub.add_argument("--no-live", action="store_true", help="Use only stored trajectories")
 
     p = command("eval-stage1-al", "Compare Al arms on the paired panel and 96 ps test24 forecasts")
