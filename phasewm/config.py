@@ -24,8 +24,12 @@ class PhaseConfig:
     rank: int = 4
     code_step: float = .05
     z_max: float = 2.
+    experts: int = 1
+    router_temp: float = .5
 
     def __post_init__(self):
+        if not isinstance(self.experts, int) or self.experts < 1 or not self.router_temp > 0:
+            raise ValueError("Expected a positive expert count and router temperature")
         if self.cutoff <= .22 or self.skin < 0 or min(
                 self.substeps, self.skin_rebuild, self.history_frames, self.max_h, self.hidden,
                 self.max_neighbors, self.z_law_dim, self.rank, self.code_step, self.z_max) <= 0:

@@ -75,14 +75,15 @@ def _collective(path, scales, v_ref, cfg, kinetic_scale):
     yield torch.stack((dl.view(b, k)/sl, strain/(sl*lag), change), -1)
 
 
-def collective_energy_score(x1, x2, y, scales, v_ref, cfg=PhaseConfig(), kinetic_scale=.1):
+def collective_energy_score(x1, x2, y, scales, v_ref, cfg=PhaseConfig(), kinetic_scale=.1, *, per_window=False):
     """Two-draw unbiased energy score on each joint projection across ALL steps."""
     views = [_collective(p, scales, v_ref, cfg, kinetic_scale) for p in (x1, x2, y)]
     terms = []
     for a, b, t in zip(*views, strict=True):
         def distance(u, v):
             return (u-v).flatten(1).norm(dim=1)/math.sqrt(u[0].numel())
-        terms.append(.5*(distance(a, t)+distance(b, t)-distance(a, b)).mean())
+        term = distance(a, t)+distance(b, t)-distance(a, b)
+        terms.append(.5*(term if per_window else term.mean()))
     return sum(terms)/len(terms)
 
 
@@ -122,12 +123,21 @@ def _macro_spread(a, b, v_ref, scales, kinetic_scale):
 
 def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=None, *,
                paired=None, checkpointed=True, noise=None, probe_target=None, probe_paired=None,
-               probe_substeps=2, defer_ema=False, rollout_substeps=None):
+               probe_substeps=2, defer_ema=False, rollout_substeps=None, per_window=False):
     """Score one archive path or two same-origin oracle paths.
 
     With defer_ema, return (loss, detached spread means or None) for a single
     global update after gradient reduction and finite checks.
+    With per_window, preserve the batch axis for competitive assignment.
     """
+    def average(x):
+        return x.flatten(1).mean(1) if per_window else x.mean()
+
+    def smooth(x, y):
+        if per_window:
+            return average(F.smooth_l1_loss(x, y, reduction="none"))
+        return F.smooth_l1_loss(x, y)
+
     horizon = target.q.size(1)-1
     if horizon < 1:
         raise ValueError("A forecast must include the origin and at least one future frame")
@@ -170,15 +180,16 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
             spread_means = torch.cat((obs_spread.mean().reshape(1), obs_m.mean(0))).detach()
             if not defer_ema:
                 model.update_spread_(spread_means)
-        calibration = (spread-obs_spread).abs().mean()+(m_spread-obs_m).abs().mean()
+        calibration = average((spread-obs_spread).abs())+average((m_spread-obs_m).abs())
         mean = .5*(mean+other)
     else:
-        calibration = .25*((spread-model.aleatoric_spread).abs().mean()
-                           +(m_spread-model.macro_spread_target).abs().mean())
+        calibration = .25*(average((spread-model.aleatoric_spread).abs())
+                           +average((m_spread-model.macro_spread_target).abs()))
     truths = [target] if paired is None else [target, paired]
-    score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
+    score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk,
+                                        per_window=per_window)
                 for y in truths)/len(truths)
-    loss = F.smooth_l1_loss(drift, mean)+calibration+score
+    loss = smooth(drift, mean)+calibration+score
     if probe_target is not None:
         if probe_target.q.shape != target.q[:, :2].shape or (
                 probe_paired is not None and probe_paired.q.shape != probe_target.q.shape):
@@ -190,7 +201,7 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
         observed = _coherent(probe_target, probe_scales, 1)
         if probe_paired is not None:
             observed = .5*(observed+_coherent(probe_paired, probe_scales, 1))
-        loss = loss+F.smooth_l1_loss(predicted, observed)
+        loss = loss+smooth(predicted, observed)
     return (loss, spread_means) if defer_ema else loss
 
 
@@ -211,7 +222,7 @@ class ContinuationCritic(nn.Module):
         self.out = mlp(50*(2*snapshots-1), cfg.hidden, 1)
 
     def forward(self, path):
-        if isinstance(path, PhaseState):
+        if path.q.ndim == 3:
             path = state_path([path])
         b, t, n, _ = path.q.shape
         ids = torch.linspace(0, t-1, self.snapshots, device=path.q.device).round().long()

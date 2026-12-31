@@ -15,6 +15,7 @@ from phasewm.graph import image
 from phasewm.objectives import _box_drift, _cage_ratio
 from tools.liquid import v83_experiment as experiment
 from tools.liquid import v83_hypotheses as hypotheses
+from tools.liquid import v83_piecewise_otp as piecewise
 from tools.liquid.v70_eval import load_any_simulator
 
 
@@ -70,6 +71,9 @@ def test_clean_boundaries_and_label_seal():
                for node in ast.walk(fn)}
     assert all(n in allowed for n in ast.walk(suite) if isinstance(n, (ast.Import, ast.ImportFrom))
                and "gpu_labels" in ast.unparse(n))
+    otp = ast.parse(Path(piecewise.__file__).read_text(encoding="utf-8"))
+    assert not any(isinstance(n, (ast.Import, ast.ImportFrom)) and "gpu_labels" in ast.unparse(n)
+                   for n in ast.walk(otp))
 
 
 @torch.no_grad()
@@ -106,6 +110,44 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
     model.absorb_code_(shift, z_shifted)
     after = model.step(s_loc, p, eps, z_shifted)
     torch.testing.assert_close(after.v, a.v, atol=1e-11, rtol=1e-11)
+
+    # A config saved before routing has exactly the single-expert checkpoint layout.
+    legacy = {k: v for k, v in asdict(model.cfg).items() if k not in ("experts", "router_temp")}
+    clone = pw.PhaseOperator(pw.PhaseConfig(**legacy)).double()
+    assert clone.cfg.experts == 1 and clone.box.in_features == 41 and clone.field.read.out_features == 37
+    assert not any("router" in k for k in clone.state_dict())
+    clone.load_state_dict(model.state_dict(), strict=True)
+    torch.testing.assert_close(clone.step(s_loc, p, eps, z_shifted), after, atol=0, rtol=0)
+    assert clone.moe_balance_loss().item() == 0.
+
+    moe = pw.PhaseOperator(pw.PhaseConfig(hidden=12, experts=4, use_memory=False)).double()
+    assert moe.box.in_features == 43 and moe.field.read.out_features == 4*37
+    assert (moe.field.local.bias.view(4, -1)[:, 0] == -4.5).all()
+    torch.testing.assert_close(moe.field.sigma_v.bias, eps.new_full((4,), -4.6))
+    f = moe.predict_mechanics(s_loc)[0]
+    assert f.sum(1).abs().max() < 1e-12
+    changed = s_loc._replace(v=-s_loc.v, m=torch.ones_like(s_loc.m))
+    torch.testing.assert_close(moe.predict_mechanics(changed)[0], f, atol=0, rtol=0)
+    torch.testing.assert_close(moe.predict_mechanics(s_rot)[0], f[:, perm] @ rot, atol=1e-11, rtol=1e-11)
+    proper = s_rot._replace(q=(-s_rot.q).remainder(1), v=-s_rot.v)
+    torch.testing.assert_close(moe.predict_mechanics(proper)[0], -f[:, perm] @ rot, atol=1e-11, rtol=1e-11)
+    npt = pw.ProtocolControl(mode=2)
+    noisy, transformed = moe.step(s_loc, npt, eps), moe.step(s_rot, npt, eps_rot)
+    torch.testing.assert_close(transformed.v, noisy.v[:, perm] @ rot, atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close(transformed.length, noisy.length, atol=1e-12, rtol=0)
+    moe.field.local.weight.zero_()
+    moe.field.local.bias.view(4, -1)[:, 0] = -1000.
+    end = moe.step(s, p, eps*0.)
+    back = moe.step(end._replace(v=-end.v), p, eps*0.)
+    torch.testing.assert_close(image(back.q-s.q), torch.zeros_like(s.q), atol=1e-12, rtol=0)
+    torch.testing.assert_close(back.v, -s.v, atol=1e-11, rtol=0)
+    with torch.enable_grad():
+        moe.step(s, p, eps, substeps=2, checkpointed=True)
+        balance = moe.moe_balance_loss()
+        assert 1. <= balance <= 4.
+        balance.backward()
+        for gate in (moe.field.pair_router, moe.field.slow_router, moe.macro_router):
+            assert gate[-1].weight.grad.norm() > 0
 
 
 def test_phasewm_loss_spread_and_twenty_fs_probe():
@@ -184,6 +226,7 @@ def test_experiment_train_and_shared_simulator(tmp_path):
                                    "--max-neighbors", "104", "--substeps", "20", "--probe-substeps", "4"])
     assert not defaults.multi_fidelity and enabled.multi_fidelity and defaults.strain_probe == 0.
     assert (defaults.hidden, defaults.cutoff, defaults.substeps) == (96, 2.05, 10)
+    assert defaults.experts == 1
     assert (enabled.hidden, enabled.cutoff, enabled.max_neighbors, enabled.substeps, enabled.probe_substeps) == (
         160, 2.28, 104, 20, 4)
     assert (defaults.updates, defaults.max_h) == (180, 6)
@@ -252,6 +295,76 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     sweep = list(hypotheses.dictionary_sweep(m, points, points, targets=[4, 2, 1], steps=[.1]))
     assert [r["K_eff"] for r, _, _ in sweep[2:]] == [2, 2, 1]
     assert sweep[-1][0]["total_mdl_bits"] < sweep[-2][0]["total_mdl_bits"]
+
+    # Sharp and uneven costs still allocate one unit per window and B/K per specialist.
+    costs = torch.tensor([[0., 10., 8.], [1., 6., 9.], [2., 1., 4.], [0., 5., 4.], [3., 1., 0.]])
+    soft = piecewise.sinkhorn(costs, tau=.15)
+    assert (soft >= 0).all()
+    torch.testing.assert_close(soft.sum(0), torch.full((3,), 5/3))
+    torch.testing.assert_close(soft.sum(1), torch.ones(5))
+
+    # Global member offsets must not erase the best contiguous regimes.
+    regimes = (torch.tensor([2]*4+[0]*6+[1]*5)+torch.arange(3)[:, None]) % 3
+    costs = torch.tensor([0., 20., 80.])-torch.eye(3)[regimes]
+    assert torch.equal(piecewise.balanced_viterbi(costs), regimes)
+    for x in (torch.zeros_like(costs), -torch.eye(3)[torch.arange(45).reshape(3, 15) % 3]):
+        labels = piecewise.balanced_viterbi(x)
+        assert ((labels.diff(dim=1) != 0).sum(1) <= 2).all()
+        assert torch.bincount(labels.flatten(), minlength=3).min() >= .2*labels.numel()
+        for path in labels:
+            assert path.unique_consecutive(return_counts=True)[1].min() >= 3
+
+    ensemble = piecewise.PiecewiseEnsembleOperator(pw.PhaseConfig(hidden=8, substeps=2), 3)
+    logits = ensemble.router(*prefix, experiment.HOLD)
+    assert logits.shape == (2, 3)
+    state = ensemble.initialize(*prefix, protocol=experiment.HOLD)
+    assert torch.equal(state.route, logits.argmax(1))
+    assert torch.equal(state.select([1, 0, 1]).route, state.route[[1, 0, 1]])
+    (-(soft[:2]*logits.log_softmax(1)).sum()).backward()
+    assert ensemble.router.head[-1].weight.grad.norm() > 0
+    stream = piecewise.PiecewiseSimulator(ensemble, graphs=False)
+    # Real integrator, including all 28 channels of memory at the seam.
+    memory = []
+    block = stream.members[0].block
+    def trace(s, *args):
+        result = block(s, *args)
+        memory.append((s.m.clone(), result[0].m.clone()))
+        return result
+    with patch.object(ensemble.router, "forward", return_value=torch.eye(3)[[0, 0]]) as router, \
+            patch.object(stream.members[0], "block", side_effect=trace):
+        actual = stream(*prefix, steps=4, chunk=2, seed=7, protocol=experiment.HOLD)
+    assert router.call_count == 1 and len(memory) == 2
+    assert not torch.equal(*memory[0])
+    torch.testing.assert_close(memory[1][0], memory[0][1], atol=0, rtol=0)
+    expected = stream.members[0](*prefix, steps=4, chunk=4, seed=7, protocol=experiment.HOLD)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    # Exercise all 30 decisions cheaply. One row pushes for three switches,
+    # while the other's weak preference never clears the hysteresis margin.
+    def cheap_block(self, s, noise, p, z=None):
+        end = s._replace(q=s.q+.001, length=s.length+.001)
+        return end, *(x[:, None].expand(-1, len(noise), *x.shape[1:]) for x in pw.state_to_physical(end))
+
+    votes = [torch.stack((20*torch.eye(3)[i], torch.tensor([-20., .2, 0.])))
+             for i in [0]+[1]*4+[2]*4+[0]*21]
+    votes[0][1] = torch.tensor([0., 0., 20.])
+    votes[4][0] = torch.tensor([.2, 0., -20.])  # At frame 128 the EMA still favors the challenger.
+    with patch.object(ensemble.router, "forward", side_effect=votes) as router, \
+            patch.object(ensemble, "initialize", wraps=ensemble.initialize) as init, \
+            patch.object(pw.PhaseSimulator, "block", cheap_block):
+        forecast = stream(*prefix, steps=960, seed=7, protocol=experiment.HOLD)
+    assert router.call_count == 30 and init.call_count == 3
+    assert stream.usage.tolist() == [[1, 0, 1]]*8+[[0, 1, 1]]*8+[[0, 0, 2]]*44
+    assert ensemble.piecewise_meta()["mean_switches_per_96ps"] == 1.
+    for call, frame in zip(init.call_args_list[1:], (128, 256), strict=True):
+        torch.testing.assert_close(call.kwargs["l_ref"], prefix[2][:1, 0])
+        for observed, x in zip(call.args, forecast, strict=True):
+            torch.testing.assert_close(observed, x[:1, frame-17:frame])
+    saved = tmp_path / "piecewise.pt"
+    torch.save(dict(version=ensemble.version, config=asdict(ensemble.cfg), model=ensemble.state_dict(),
+                    protocol=experiment.HOLD._asdict(), piecewise_meta=ensemble.piecewise_meta()), saved)
+    restored = piecewise.load_model(saved)
+    torch.testing.assert_close(restored.router(*prefix, restored.checkpoint_protocol), logits, atol=0, rtol=0)
 
 
 @torch.no_grad()
