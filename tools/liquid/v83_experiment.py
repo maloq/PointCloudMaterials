@@ -1145,7 +1145,9 @@ def run_bank(args):
         torch.manual_seed(args.seed+100003*rank)
         task = args.command.removeprefix("run-")
         bank = load_bank(args.bank, task)
-        cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h)
+        cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h,
+                          hidden=args.hidden, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
+                          substeps=args.substeps, skin_rebuild=args.skin_rebuild)
         model = PhaseOperator(cfg).to(device)
         if getattr(args, "compile", False) and device.type == "cuda":
             model.compile_()
@@ -1256,6 +1258,11 @@ def main(argv=None):
                          help="Maximum archive windows per backward pass on each rank")
         run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
         run.add_argument("--max-h", type=int, default=6)
+        run.add_argument("--hidden", type=int, default=PhaseConfig.hidden)
+        run.add_argument("--cutoff", type=float, default=PhaseConfig.cutoff)
+        run.add_argument("--max-neighbors", type=int, default=PhaseConfig.max_neighbors)
+        run.add_argument("--substeps", type=int, default=PhaseConfig.substeps)
+        run.add_argument("--skin-rebuild", type=int, default=PhaseConfig.skin_rebuild)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
         run.add_argument("--mdl-decay", type=float, default=.01)
         run.add_argument("--proto-tangents", action="store_true")
@@ -1264,7 +1271,8 @@ def main(argv=None):
         run.add_argument("--no-memory", dest="use_memory", action="store_false")
     args = parser.parse_args(argv)
     for k in ("atoms", "parents_per_temp", "test_parents", "train_parents", "horizon", "updates",
-              "cont_every", "max_h", "batch", "micro_batch", "fork_batch", "lr", "eval_batch"):
+              "cont_every", "max_h", "hidden", "cutoff", "max_neighbors", "substeps", "skin_rebuild",
+              "batch", "micro_batch", "fork_batch", "lr", "eval_batch"):
         if getattr(args, k, 1) <= 0:
             parser.error(f"{k} must be positive")
     if args.command == "build-clean476":
@@ -1273,7 +1281,7 @@ def main(argv=None):
         return build_bank(args)
     if min(args.fork_every, args.audit_updates, args.mdl_beta, args.mdl_decay) < 0:
         parser.error("Expected nonnegative fork interval, audit budget and MDL weights")
-    if not 0 <= args.probe_substeps <= PhaseConfig().substeps:
+    if not 0 <= args.probe_substeps <= args.substeps:
         parser.error("Probe must fit within one operator step")
     if not math.isfinite(args.strain_probe) or args.strain_probe < 0:
         parser.error("--strain-probe must be finite and nonnegative")

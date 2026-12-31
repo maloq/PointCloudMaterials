@@ -180,8 +180,12 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     with patch.object(experiment, "run_bank", side_effect=lambda args: args):
         cli = ["run-clean476", "--bank", "unused", "--out", str(tmp_path)]
         defaults = experiment.main(cli)
-        enabled = experiment.main([*cli, "--multi-fidelity"])
+        enabled = experiment.main([*cli, "--multi-fidelity", "--hidden", "160", "--cutoff", "2.28",
+                                   "--max-neighbors", "104", "--substeps", "20", "--probe-substeps", "4"])
     assert not defaults.multi_fidelity and enabled.multi_fidelity and defaults.strain_probe == 0.
+    assert (defaults.hidden, defaults.cutoff, defaults.substeps) == (96, 2.05, 10)
+    assert (enabled.hidden, enabled.cutoff, enabled.max_neighbors, enabled.substeps, enabled.probe_substeps) == (
+        160, 2.28, 104, 20, 4)
     assert (defaults.updates, defaults.max_h) == (180, 6)
     full = pw.PhaseConfig(max_h=defaults.max_h)
     assert experiment._training_fidelity(full, enabled, 108) == (2, None)
