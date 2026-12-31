@@ -300,14 +300,12 @@ class PhaseOperator(nn.Module):
                 head.bias.zero_()
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
-        # Older v8.3 heads used 41 inputs and a drift limit of 2.5 * s_dl.
+        # Older v8.3 heads lacked the strain and kinetic inputs.
         weight = state_dict.get(prefix+"box.weight")
         if weight is not None and weight.shape == (2, 41):
             for key in (prefix+"box.weight", prefix+"box.b"):
                 if key in state_dict:
                     state_dict[key] = F.pad(state_dict[key], (0, 2))
-            if prefix+"s_dl" in state_dict:
-                state_dict[prefix+"s_dl"] = state_dict[prefix+"s_dl"]*(2.5/4.)
         super()._load_from_state_dict(state_dict, prefix, *args)
 
     def compile_(self):
@@ -414,12 +412,14 @@ class PhaseOperator(nn.Module):
 
     @staticmethod
     def _summary(env, pressure, s=None, v=None):
+        # Reservoir feedback observes the atomic state without fitting the field.
+        p_det = pressure.detach()
         if s is None:
             strain = kinetic = env.new_zeros(len(env), 1)
         else:
-            strain = 20.*(s.length/s.l_ref).log().reshape(-1, 1)
-            kinetic = center(s.v if v is None else v).square().mean((1, 2)).reshape(-1, 1)-1.
-        return torch.cat((env, pressure[:, :8].tanh(), pressure, strain, kinetic), -1)
+            strain = 20.*(s.length.detach()/s.l_ref.detach()).log().reshape(-1, 1)
+            kinetic = center((s.v if v is None else v).detach()).square().mean((1, 2)).reshape(-1, 1)-1.
+        return torch.cat((env, p_det[:, :8].tanh(), p_det, strain, kinetic), -1)
 
     def _bath_params(self, s, summary, p, z, dt):
         rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)
@@ -429,7 +429,7 @@ class PhaseOperator(nn.Module):
 
     def _box_params(self, summary, z, n, span):
         mu, scale = self.box(summary, z).chunk(2, -1)
-        drift = (span/STEP_PS)*self.s_dl*4.0*mu.tanh()
+        drift = (span/STEP_PS)*self.s_dl*2.5*mu.tanh()
         std = self.s_dl_fluct*(math.sqrt(span/(STEP_PS*n))/math.log(2))*F.softplus(scale)
         return drift, std
 
@@ -487,7 +487,7 @@ class PhaseOperator(nn.Module):
         a = 1-relax
         decay = torch.cat((a, a.square()), -1)
         std = torch.cat((beta, beta*(1+a.square()).sqrt()), -1)
-        k0 = center(s.v).square().mean((1, 2))[:, None]
+        k0 = center(s.v.detach()).square().mean((1, 2))[:, None]
         target = p[:, 3:4]/s.t_ref
         median = (decay*k0.clamp_min(1e-12).log()+(1-decay)*target.log()).exp()
         median = median*(k0 > 0)*(1-p[:, :1])
@@ -500,14 +500,18 @@ class PhaseOperator(nn.Module):
         _, box_std = self._box_params(summary, z_law, n, t)
         return micro, torch.cat((dk, (2/math.sqrt(math.pi))*box_std*p[:, 2:3]), -1)
 
-    def step(self, state, protocol=None, noise=None, z_law=None, *, substeps=None, calibrate_noise=False,
-             checkpointed=False):
+    def step(self, state, protocol=None, noise=None, z_law=None, *, substeps=None, full_step: bool = False,
+             calibrate_noise=False, checkpointed=False):
+        """Explicit substeps use the base tick for probes or span 0.1 ps with full_step."""
         s = state
         k = self.cfg.substeps if substeps is None else substeps
         if not isinstance(k, int) or not 1 <= k <= self.cfg.substeps:
             raise ValueError("Expected a positive substep count within one operator step")
-        dt = STEP_PS/self.cfg.substeps
-        tau = k*dt
+        if substeps is None or full_step:
+            dt, tau = STEP_PS/k, STEP_PS
+        else:
+            dt = STEP_PS/self.cfg.substeps
+            tau = k*dt
         b, n, _ = s.q.shape
         shape = (b, n+1, self.noise_width)
         if noise is None:
@@ -551,7 +555,9 @@ class PhaseOperator(nn.Module):
             v = v+(.5*dt)*accel
 
         end = self.field.slow_rates(s._replace(q=q, v=v), env, node, emb, trace, z_law)
-        m = s.m.lerp(end.memory, k/self.cfg.substeps) if self.cfg.use_memory else end.memory
+        m = end.memory
+        if self.cfg.use_memory and not full_step and k < self.cfg.substeps:
+            m = s.m.lerp(m, k/self.cfg.substeps)
         v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure, s, v), p, z_law,
                                      global_eps[:, 1:3], tau/2, tau, calibrate_noise=calibrate_noise)
         return s._replace(q=q, v=v, m=m, length=length, dl=(length/s.length).log())
@@ -559,8 +565,10 @@ class PhaseOperator(nn.Module):
     forward = step
 
     def rollout(self, s, steps, protocol=None, z_law=None, *, checkpointed=False, noise=None,
-                calibrate_noise=False):
+                calibrate_noise=False, substeps=None):
+        """Each forecast frame spans 0.1 ps at the requested integration resolution."""
         for i in range(steps):
             s = self.step(s, protocol, None if noise is None else noise[i], z_law,
+                          substeps=substeps, full_step=substeps is not None,
                           checkpointed=checkpointed, calibrate_noise=calibrate_noise)
             yield s

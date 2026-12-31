@@ -8,12 +8,14 @@ import argparse
 from contextlib import contextmanager, nullcontext
 import csv
 from dataclasses import asdict
+import functools
 import io
 import json
 import math
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -231,6 +233,14 @@ def _step_lr(base_lr, update, total):
     return base_lr*(.05+.475*(1.+math.cos(math.pi*progress)))
 
 
+def _training_fidelity(cfg, args, update):
+    """Return the archive horizon and optional substep override for full frames."""
+    if (getattr(args, "multi_fidelity", False) and cfg.substeps > 4 and args.updates >= 20
+            and update <= int(.68*args.updates)):
+        return min(cfg.max_h, 2), 4
+    return cfg.max_h, None
+
+
 def _ddp_info():
     import torch.distributed as dist
     if dist.is_available() and dist.is_initialized():
@@ -338,7 +348,7 @@ def train_readouts(pair, critic, opt_c, row, value=None, opt_v=None):
     return ta
 
 
-def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
+def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row, *, substeps=None):
     """Score paired finite differences in intensive observables with common random numbers."""
     def response(path):
         k = path.v.square().mean((2, 3))
@@ -358,7 +368,8 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
             row["tangent_errors"] = md.errors
             return None
         targets.append(response(md.path))
-        rollout = model.rollout(start, TANGENT, ctrl, code, noise=noise, checkpointed=True)
+        rollout = model.rollout(start, TANGENT, ctrl, code, noise=noise, checkpointed=True,
+                                substeps=substeps)
         draws.append(response(state_path([start, *rollout])))
 
     def contrasts(outputs):
@@ -372,14 +383,14 @@ def tangent_loss(model, s, p, mat, oracle, scales, z, seed, row):
     return .5*(distance.mean()-(a-b).norm(dim=1).mean())/math.sqrt(a.size(1))
 
 
-def _strain_probe(handoff, protocol, seed):
+def _strain_probe(handoff, protocol, seed, amp=0.):
     """Perturb only the second half of a local fork shard, at fixed fractional positions."""
     batch = len(handoff.q)
-    if batch < 2:
+    if batch < 2 or amp == 0:
         return handoff
     device = handoff.length.device
     rng = torch.Generator(device=device).manual_seed(seed)
-    eps = torch.empty_like(handoff.length).uniform_(-.012, .012, generator=rng)
+    eps = torch.empty_like(handoff.length).uniform_(-amp, amp, generator=rng)
     select = (torch.arange(batch, device=device) >= batch//2) & (protocol[:, 2] > .5)
     length = torch.where(select[:, None, None], advance_box(handoff, eps, protocol), handoff.length)
     return handoff._replace(length=length)
@@ -537,6 +548,7 @@ def _train(data, model, oracle, args, device, ddp_info, log):
     data = _training_bank(data, device)
     offsets = torch.arange(HISTORY+h, device=data["q"].device)
     probe_substeps = args.probe_substeps
+    strain_probe = getattr(args, "strain_probe", 0.)
     prefixes = frames(data, slice(None), slice(HISTORY), device)
     scale_vec = (torch.stack(model.calibrate_(physical_path(*prefixes))) if rank == 0
                  else prefixes[0].new_empty(3))
@@ -554,6 +566,9 @@ def _train(data, model, oracle, args, device, ddp_info, log):
     mdl_beta = args.mdl_beta if model.cfg.multi_law else 0.
     shard = np.array_split(np.arange(batch), world)[rank]
     fork_shard = np.array_split(np.arange(batch_fork), world)[rank]
+    # Avoid recomputing the field in backward for tiny CPU windows only.
+    n = data["q"].size(2)
+    edges = max(micro, len(fork_shard))*n*min(n, model.cfg.max_neighbors)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.mdl_decay)
     bucket = _StepBuffer(model)
     greybox = args.arm == "greybox"
@@ -587,20 +602,25 @@ def _train(data, model, oracle, args, device, ddp_info, log):
         return row
 
     for update in range(1, args.updates+1):
+        cur_h, cur_substeps = _training_fidelity(model.cfg, args, update)
+        k = cur_substeps or model.cfg.substeps
+        checkpointed = device.type != "cpu" or edges*cur_h*(k+1) > 4096
         cur_lr = _step_lr(args.lr, update, args.updates)
         for param_group in opt.param_groups:
             param_group["lr"] = cur_lr
         ids = rng.integers(len(mats), size=batch)
-        starts = rng.integers(duration-h+1, size=batch)
+        starts = rng.integers(duration-cur_h+1, size=batch)
         opt.zero_grad(set_to_none=True)
         bucket.flat.zero_()
-        row = dict(update=update, lr=round(cur_lr, 8), archive_frames=h, archive_ps=h*STEP_PS,
+        row = dict(update=update, lr=round(cur_lr, 8), archive_frames=cur_h, archive_ps=cur_h*STEP_PS,
+                   rollout_substeps=k,
                    operator_step_ps=STEP_PS, batch=batch, micro_batch=micro, world_size=world)
         for lo in range(0, len(shard), micro):
             indices = shard[lo:lo+micro]
             weight = len(indices)/batch
-            s, p, z, target = parents(indices, h)
-            loss = phase_loss(model, s, target, scales, p, z)
+            s, p, z, target = parents(indices, cur_h)
+            loss = phase_loss(model, s, target, scales, p, z, rollout_substeps=cur_substeps,
+                              checkpointed=checkpointed)
             bucket.record("archive", loss, weight)
             if z is not None:
                 rate = torch.log2(1+z.abs()/model.cfg.code_step).mean()
@@ -620,9 +640,10 @@ def _train(data, model, oracle, args, device, ddp_info, log):
                 specs = [(mats[i], controls[i]) for i in ids[fork_shard]]
                 handoff, fork_p, fork_z, _ = parents(fork_shard)
                 with torch.no_grad():
-                    for handoff in model.rollout(handoff, depth, fork_p, fork_z):
+                    for handoff in model.rollout(handoff, depth, fork_p, fork_z, substeps=cur_substeps):
                         pass
-                    handoff = _strain_probe(handoff, fork_p, seed+1000*rank+17)
+                    if strain_probe > 0:
+                        handoff = _strain_probe(handoff, fork_p, seed+1000*rank+17, amp=strain_probe)
                     md = _fork_pairs(oracle, handoff, specs, greybox, seed+1000*rank,
                                      probe_substeps, model.cfg.substeps)
             local, total_valid, keep, initial = _fork_stats(
@@ -650,7 +671,8 @@ def _train(data, model, oracle, args, device, ddp_info, log):
                 with _eager_for_partial_batch(model, partial):
                     live, observed = phase_loss(
                         model, handoff, a, scales, fork_p, fork_z, paired=b, probe_substeps=probe_substeps,
-                        probe_target=probe_a, probe_paired=probe_b, defer_ema=True)
+                        probe_target=probe_a, probe_paired=probe_b, defer_ema=True,
+                        rollout_substeps=cur_substeps, checkpointed=checkpointed)
                     bucket.record("live", live, weight)
                     bucket.observed.add_(observed, alpha=weight)
                     if greybox:
@@ -671,13 +693,19 @@ def _train(data, model, oracle, args, device, ddp_info, log):
             parent, _, code, _ = parents(same)
             aux = []
             if tangent_due:
-                tangent = tangent_loss(model, parent, p, mat, oracle, scales, code, seed+32, row)
+                tangent = tangent_loss(model, parent, p, mat, oracle, scales, code, seed+32, row,
+                                       substeps=cur_substeps)
                 if tangent is not None and tangent.requires_grad:
                     aux.append(tangent)
                     bucket.record("tangent", tangent)
             if cont_due:
-                depth = min(h, 4)
-                pair = oracle.paired_continuation(parent, model, p, depth, SUFFIX, seed+64,
+                depth = min(cur_h, 4)
+                # Bind the same resolution for the oracle's WM branch and the correction.
+                continuation = model
+                if cur_substeps is not None:
+                    continuation = SimpleNamespace(initialize=model.initialize, noise_width=model.noise_width,
+                                                   rollout=functools.partial(model.rollout, substeps=cur_substeps))
+                pair = oracle.paired_continuation(parent, continuation, p, depth, SUFFIX, seed+64,
                                                   z_law=code, material=mat)
                 goal = train_readouts(pair, critic, opt_c, row, value, opt_v)
                 if goal is not None:
@@ -685,7 +713,7 @@ def _train(data, model, oracle, args, device, ddp_info, log):
                         keep = pair.valid.nonzero().flatten()
                         parent = parent.select(keep)
                         code = None if code is None else code[keep]
-                    for end in model.rollout(parent, depth, p, code, checkpointed=True):
+                    for end in continuation.rollout(parent, depth, p, code, checkpointed=True):
                         pass
                     correction = F.mse_loss(value(end).sigmoid(), goal)
                     aux.append(correction)
@@ -723,7 +751,8 @@ def _train(data, model, oracle, args, device, ddp_info, log):
             if log is not None and args.updates >= 40 and update == args.updates//2:
                 snapshot = dict(version=model.version, config=asdict(model.cfg), model=model.state_dict(),
                                 update=update, arm=args.arm, seed=args.seed, scales=scales,
-                                archive_frames=h, archive_ps=h*STEP_PS, **model.cfg.timing(h))
+                                archive_frames=cur_h, archive_ps=cur_h*STEP_PS,
+                                rollout_substeps=row["rollout_substeps"], **model.cfg.timing(cur_h))
                 if getattr(args, "command", None) == "run-clean476":
                     snapshot["protocol"] = HOLD._asdict()
                 atomic(Path(args.out)/f"checkpoint_u{update:04d}.pt", snapshot)
@@ -1137,6 +1166,8 @@ def run_bank(args):
                     dist.broadcast(tensor, src=0)
         probe = args.probe_substeps if args.fork_every else 0
         meta = dict(arm=args.arm, seed=args.seed, atoms=bank["atoms"], updates=args.updates,
+                    multi_fidelity=getattr(args, "multi_fidelity", False),
+                    strain_probe=getattr(args, "strain_probe", 0.),
                     probe_substeps=probe, probe_ps=probe*STEP_PS/cfg.substeps, probe_frames=int(bool(probe)),
                     audit_fits=training.pop("audit_fits"), archive_frames=cfg.max_h, archive_ps=cfg.max_h*STEP_PS,
                     handoff_frames=HANDOFF, handoff_ps=HANDOFF*STEP_PS, continuation_frames=SUFFIX,
@@ -1208,12 +1239,16 @@ def main(argv=None):
                 build.add_argument("--materials", default="Al,Ni,Fe")
         run.add_argument("--bank", type=Path, required=True)
         run.add_argument("--arm", choices=("raw", "cont", "greybox"), default="raw")
-        run.add_argument("--updates", type=int, default=160 if task == "clean476" else 240)
+        run.add_argument("--updates", type=int, default=140 if task == "clean476" else 210)
+        run.add_argument("--multi-fidelity", action=argparse.BooleanOptionalAction, default=True,
+                         help="Use four substeps and up to two archive frames for the first 68%% of training")
         run.add_argument("--fork-every", type=int, default=2, help="0 disables live forks for offline runs")
         run.add_argument("--fork-batch", type=int, default=DEFAULT_FORK_BATCH,
                          help="Global number of live MD parents per fork step")
         run.add_argument("--probe-substeps", type=int, default=2,
                          help="Inner steps for a live trajectory probe (2 = 0.02 ps, 0 disables)")
+        run.add_argument("--strain-probe", type=float, default=0.,
+                         help="Maximum absolute log-side strain for live NPT probes (0 disables)")
         run.add_argument("--cont-every", type=int, default=8)
         run.add_argument("--audit-updates", type=int, default=32 if task == "clean476" else 0)
         run.add_argument("--lr", type=float, default=.0012)
@@ -1221,7 +1256,7 @@ def main(argv=None):
         run.add_argument("--micro-batch", type=int, default=DEFAULT_MICRO_BATCH,
                          help="Maximum archive windows per backward pass on each rank")
         run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
-        run.add_argument("--max-h", type=int, default=8)
+        run.add_argument("--max-h", type=int, default=6)
         run.add_argument("--mdl-beta", type=float, default=1e-3)
         run.add_argument("--mdl-decay", type=float, default=.01)
         run.add_argument("--proto-tangents", action="store_true")
@@ -1241,6 +1276,8 @@ def main(argv=None):
         parser.error("Expected nonnegative fork interval, audit budget and MDL weights")
     if not 0 <= args.probe_substeps <= PhaseConfig().substeps:
         parser.error("Probe must fit within one operator step")
+    if not math.isfinite(args.strain_probe) or args.strain_probe < 0:
+        parser.error("--strain-probe must be finite and nonnegative")
     if not args.fork_every and (args.arm == "greybox" or args.proto_tangents):
         parser.error("Greybox labels and protocol tangents require live forks")
     return run_bank(args)

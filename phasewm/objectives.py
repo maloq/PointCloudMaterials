@@ -122,7 +122,7 @@ def _macro_spread(a, b, v_ref, scales, kinetic_scale):
 
 def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=None, *,
                paired=None, checkpointed=True, noise=None, probe_target=None, probe_paired=None,
-               probe_substeps=2, defer_ema=False):
+               probe_substeps=2, defer_ema=False, rollout_substeps=None):
     """Score one archive path or two same-origin oracle paths.
 
     With defer_ema, return (loss, detached spread means or None) for a single
@@ -142,7 +142,8 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
         raise ValueError("A paired probe requires a probe target")
     zeros = state.q.new_zeros(steps, batch, n+1, model.noise_width)
     p = controls(protocol, state.q, state.t_ref)
-    deterministic = model.rollout(state, steps, p, z_law, checkpointed=checkpointed, noise=zeros)
+    deterministic = model.rollout(state, steps, p, z_law, checkpointed=checkpointed, noise=zeros,
+                                  substeps=rollout_substeps)
     det_path = state_path([state, *deterministic])
     drift = _coherent(det_path, scales, steps)
     pred_box_drift = _box_drift(det_path, scales[2], steps)
@@ -153,7 +154,8 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
 
     initial = PhaseState(*map(twice, state))
     eps = None if noise is None else noise.transpose(0, 1).flatten(1, 2)
-    draws = model.rollout(initial, horizon, twice(p), twice(z_law), checkpointed=checkpointed, noise=eps)
+    draws = model.rollout(initial, horizon, twice(p), twice(z_law), checkpointed=checkpointed, noise=eps,
+                          substeps=rollout_substeps)
     both = state_path([initial, *draws])
     a, b = both.select(slice(batch)), both.select(slice(batch, None))
     micro, global_spread = model.predict_noise_spread(state, p, z_law)
@@ -182,7 +184,8 @@ def phase_loss(model, state, target, scales=(1., 1., 1.), protocol=None, z_law=N
     truths = [target] if paired is None else [target, paired]
     score = sum(collective_energy_score(a, b, y, scales, state.v_ref, model.cfg, model.s_dk)
                 for y in truths)/len(truths)
-    loss = F.smooth_l1_loss(drift, mean)+F.smooth_l1_loss(pred_box_drift, obs_box_drift)+calibration+score
+    loss = (F.smooth_l1_loss(drift, mean)+.15*F.smooth_l1_loss(pred_box_drift, obs_box_drift)
+            +calibration+score)
     if probe_target is not None:
         if probe_target.q.shape != target.q[:, :2].shape or (
                 probe_paired is not None and probe_paired.q.shape != probe_target.q.shape):

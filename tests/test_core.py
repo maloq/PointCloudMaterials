@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
@@ -108,12 +109,31 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     later = model.initialize(*pw.state_to_physical(s), l_ref=ref)
     torch.testing.assert_close(later.l_ref, .99*s.length)
     assert not torch.allclose(later.m, s.m)
-    summary = model._summary(s.q.new_zeros(2, 8), s.q.new_zeros(2, 25), later, 2*s.v+7.)
+    env = s.q.new_zeros(2, 8)
+    later.length.requires_grad_()
+    later.l_ref.requires_grad_()
+    pressure = model.field(later, env).pressure
+    summary = model._summary(env, pressure, later, (2*s.v+7.).requires_grad_())
+    assert pressure.requires_grad and not summary.requires_grad
     assert summary.shape == (2, 43)
     torch.testing.assert_close(summary[:, -2], 20.*(s.length/later.l_ref).log().flatten())
     torch.testing.assert_close(summary[:, -1], s.q.new_full((2,), 3.))
 
     p = pw.ProtocolControl(mode=0)
+    # A single particle moves ballistically, with the same memory target at both resolutions.
+    with torch.no_grad():
+        one = model.initialize(s.q[:1, :1]*12., s.v[:1, :1], 12.)
+        zero = s.q.new_zeros(1, 2, model.noise_width)
+        coarse = model.step(one, p, zero, substeps=4, full_step=True)
+        fine = model.step(one, p, zero)
+        probe = model.step(one, p, zero, substeps=2)
+        speed = one.v*one.v_ref/one.length
+        torch.testing.assert_close(image(coarse.q-one.q), .1*speed)
+        torch.testing.assert_close(image(probe.q-one.q), .02*speed)
+        assert not torch.allclose(one.m, fine.m)
+        torch.testing.assert_close(coarse.m, fine.m)
+        torch.testing.assert_close(probe.m, one.m.lerp(fine.m, .2))
+
     oracle = pw.FastEAMOracle(engine=_BallisticEngine)
     forks = oracle.branch_short(*pw.state_to_physical(s), p, replicas=2, probe_substeps=2)
     assert forks.valid.all() and forks.probe_time_ps.tolist() == [0.0, 0.02] and forks.time_ps.tolist() == [0.0, 0.1]
@@ -121,12 +141,20 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
         model, s,
         forks.path.select(slice(0, None, 2)), (0.1, 1.0, 0.01), p,
         paired=forks.path.select(slice(1, None, 2)),
-        probe_substeps=2,
+        probe_substeps=2, rollout_substeps=4,
         probe_target=forks.probe_path.select(slice(0, None, 2)),
         probe_paired=forks.probe_path.select(slice(1, None, 2)),
     )
     loss.backward()
     assert torch.isfinite(loss) and model.field.read.weight.grad[:13].norm() > 0
+
+    # Only the deterministic path depends on this log-side error. Its Huber slope is 0.5.
+    error = s.q.new_tensor(.5, requires_grad=True)
+    det = s._replace(length=s.length*error.exp())
+    with patch.object(model, "rollout", side_effect=[[det], [s.select([0, 1, 0, 1])]]) as roll:
+        score = pw.phase_loss(model, s, pw.state_path([s, s]), protocol=p, rollout_substeps=4)
+    assert [call.kwargs["substeps"] for call in roll.call_args_list] == [4, 4]
+    torch.testing.assert_close(torch.autograd.grad(score, error)[0], .15*error.detach())
 
     # Check per-step and cumulative log strains and the detached ratio of batch means.
     q = torch.zeros(2, 3, 32, 3)
@@ -144,6 +172,17 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
 
 
 def test_experiment_train_and_shared_simulator(tmp_path):
+    with patch.object(experiment, "run_bank", side_effect=lambda args: args):
+        cli = ["run-clean476", "--bank", "unused", "--out", str(tmp_path)]
+        defaults = experiment.main(cli)
+        disabled = experiment.main([*cli, "--no-multi-fidelity"])
+    assert defaults.multi_fidelity and defaults.strain_probe == 0.
+    assert (defaults.updates, defaults.max_h) == (140, 6)
+    full = pw.PhaseConfig(max_h=defaults.max_h)
+    assert experiment._training_fidelity(full, defaults, 95) == (2, 4)
+    assert experiment._training_fidelity(full, defaults, 96) == (6, None)
+    assert experiment._training_fidelity(full, disabled, 1) == (6, None)
+
     t = torch.arange(19, dtype=torch.float64) * 0.1
     grid = torch.cartesian_prod(*[torch.arange(2.0)] * 3) * 5.0 + 2.0
     data = dict(q=grid + 0.1 * torch.rand(2, 19, 8, 3), v=torch.randn(2, 19, 8, 3),
@@ -156,13 +195,15 @@ def test_experiment_train_and_shared_simulator(tmp_path):
                            lr=5e-4, mdl_beta=1e-3, mdl_decay=0.04, proto_tangents=False)
     _, _, rows = experiment.train(data, m, pw.FastEAMOracle(engine=_BallisticEngine), args, "cpu")
     assert rows[0]["live"] > 0 and rows[0]["fork_parents"] == 3
+    assert (rows[0]["archive_frames"], rows[0]["archive_ps"], rows[0]["rollout_substeps"]) == (2, .2, 4)
     assert json.loads((tmp_path/"metrics.jsonl").read_text(encoding="utf-8")) == rows[0]
 
     start = m.initialize(*(data[k][:, 0] for k in ("q", "v", "box"))).select([0, 1, 0, 1])
     controls = experiment.HOLD.features(4)
     controls[2] = pw.ProtocolControl(mode=1).features(1)[0]
-    probed = experiment._strain_probe(start, controls, 83)
-    torch.testing.assert_close(probed.length, experiment._strain_probe(start, controls, 83).length)
+    assert experiment._strain_probe(start, controls, 83, amp=defaults.strain_probe) is start
+    probed = experiment._strain_probe(start, controls, 83, amp=.012)
+    torch.testing.assert_close(probed.length, experiment._strain_probe(start, controls, 83, amp=.012).length)
     assert torch.equal(probed.length[:3], start.length[:3])
     assert 0 < (probed.length[3]/start.length[3]).log().abs().item() <= .012
     assert torch.equal(probed.q, start.q) and torch.equal(probed.l_ref, start.l_ref)
