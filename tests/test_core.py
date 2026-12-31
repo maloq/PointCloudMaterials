@@ -112,13 +112,19 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
     torch.testing.assert_close(after.v, a.v, atol=1e-11, rtol=1e-11)
 
     # A config saved before routing has exactly the single-expert checkpoint layout.
-    legacy = {k: v for k, v in asdict(model.cfg).items() if k not in ("experts", "router_temp")}
+    legacy = {k: v for k, v in asdict(model.cfg).items() if k not in ("experts", "router_temp", "mod_gain")}
     clone = pw.PhaseOperator(pw.PhaseConfig(**legacy)).double()
     assert clone.cfg.experts == 1 and clone.box.in_features == 41 and clone.field.read.out_features == 37
     assert not any("router" in k for k in clone.state_dict())
     clone.load_state_dict(model.state_dict(), strict=True)
     torch.testing.assert_close(clone.step(s_loc, p, eps, z_shifted), after, atol=0, rtol=0)
     assert clone.moe_balance_loss().item() == 0.
+
+    high_mod = pw.PhaseOperator(pw.PhaseConfig(hidden=12, multi_law=True, rank=8, mod_gain=4., use_memory=False)).double()
+    z_hi = z.clone()
+    out_hi = high_mod.step(s_loc, p, eps, z_hi)
+    high_mod.absorb_code_(z_hi.mean(0), z_hi)
+    torch.testing.assert_close(high_mod.step(s_loc, p, eps, z_hi).v, out_hi.v, atol=1e-11, rtol=1e-11)
 
     moe = pw.PhaseOperator(pw.PhaseConfig(hidden=12, experts=4, use_memory=False)).double()
     assert moe.box.in_features == 43 and moe.field.read.out_features == 4*37

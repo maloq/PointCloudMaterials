@@ -13,16 +13,17 @@ def bounded_code(z, z_max=2., step=.05):
 
 
 class ModulatedLinear(nn.Linear):
-    def __init__(self, in_features, out_features, code_dim=16, rank=4):
+    def __init__(self, in_features, out_features, code_dim=16, rank=4, gain=1.):
         super().__init__(in_features, out_features)
-        self.code_dim = code_dim
+        self.code_dim, self.gain = code_dim, gain
         if code_dim:
             self.a = nn.Parameter(torch.randn(out_features, rank))
             self.b = nn.Parameter(torch.randn(rank, in_features))
             self.m = nn.Parameter(torch.randn(rank, code_dim))
 
     def factors(self):
-        return tuple(x/x.norm().clamp_min(1.) for x in (self.a, self.b, self.m))
+        a, b, m = (x/x.norm().clamp_min(1.) for x in (self.a, self.b, self.m))
+        return a*self.gain, b, m
 
     def forward(self, x, z=None):
         out = super().forward(x)

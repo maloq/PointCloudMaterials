@@ -30,7 +30,7 @@ def mlp(a, h, b):
 
 
 def mod(cfg, a, b):
-    return ModulatedLinear(a, b, cfg.z_law_dim if cfg.multi_law else 0, cfg.rank)
+    return ModulatedLinear(a, b, cfg.z_law_dim if cfg.multi_law else 0, cfg.rank, cfg.mod_gain)
 
 
 def _mix(values, gate):

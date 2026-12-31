@@ -1184,7 +1184,8 @@ def run_bank(args, *, model_factory=PhaseOperator, fit=train):
         bank = load_bank(args.bank, task)
         cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h,
                           hidden=args.hidden, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
-                          substeps=args.substeps, skin_rebuild=args.skin_rebuild, experts=args.experts)
+                          substeps=args.substeps, skin_rebuild=args.skin_rebuild, experts=args.experts,
+                          rank=args.rank, mod_gain=args.mod_gain)
         model = model_factory(cfg).to(device)
         if getattr(args, "compile", False) and device.type == "cuda":
             model.compile_()
@@ -1283,6 +1284,8 @@ def add_run_options(run, task):
     run.add_argument("--max-neighbors", type=int, default=PhaseConfig.max_neighbors)
     run.add_argument("--substeps", type=int, default=PhaseConfig.substeps)
     run.add_argument("--skin-rebuild", type=int, default=PhaseConfig.skin_rebuild)
+    run.add_argument("--rank", type=int, default=PhaseConfig.rank)
+    run.add_argument("--mod-gain", type=float, default=PhaseConfig.mod_gain)
     run.add_argument("--mdl-beta", type=float, default=1e-3)
     run.add_argument("--mdl-decay", type=float, default=.01)
     run.add_argument("--proto-tangents", action="store_true")
@@ -1294,7 +1297,8 @@ def add_run_options(run, task):
 def validate_args(parser, args):
     for k in ("atoms", "parents_per_temp", "test_parents", "train_parents", "horizon", "updates",
               "cont_every", "max_h", "hidden", "cutoff", "max_neighbors", "substeps", "skin_rebuild",
-              "experts", "num_specialists", "batch", "micro_batch", "fork_batch", "lr", "eval_batch"):
+              "experts", "num_specialists", "rank", "mod_gain", "batch", "micro_batch", "fork_batch",
+              "lr", "eval_batch"):
         if getattr(args, k, 1) <= 0:
             parser.error(f"{k} must be positive")
     if args.command.startswith("build-"):
