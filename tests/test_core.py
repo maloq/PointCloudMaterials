@@ -477,13 +477,13 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     assert restored.b0.net[-1].weight.norm() > 0 and restored.b1.net[-1].weight.norm() > 0
     if torch.cuda.is_available():
         # Two full chunks refresh all plans/noise on replay, followed by an eager tail.
-        restored.cuda()
-        inputs = tuple(x.cuda() for x in prefix)
+        restored.double().cuda()
+        inputs = tuple(x.double().cuda() for x in prefix)
         eager, cached = (pw.HierarchicalSimulator(restored, "coupled", graphs=g) for g in (False, True))
         torch.testing.assert_close(cached(*inputs, steps=33, seed=92), eager(*inputs, steps=33, seed=92))
         assert cached._key is not None
         del eager, cached
-        restored.cpu()
+        restored.float().cpu()
     with torch.no_grad():
         # Explicit noise and per-frame seeded draws must agree with nonzero guidance.
         s = restored.e0.initialize(*(x[:1] for x in prefix), protocol=p)
