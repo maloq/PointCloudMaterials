@@ -67,14 +67,24 @@ def _frequency_shells(g, device, dtype):
         return (mask/mask.sum(1, True)).to(device)
 
 
-def _field_features(path):
+def _field_features(path, scales=None):
     from .hierarchy import face_average
 
     b, t, g = path.shells.shape[:3]
     if t < 2:
         raise ValueError("Include the conditioning field and at least one future field")
-    physical = torch.cat((path.shells, path.kin), -1)
-    fields = torch.cat((physical, path.A), -1)
+    if scales is None:
+        physical = torch.cat((path.shells, path.kin), -1)
+        fields = torch.cat((physical, path.A), -1)
+        dl_s = dk_s = 1.
+    else:
+        s = scales.to(device=path.shells.device, dtype=path.shells.dtype).clamp_min(1e-5)
+        raw_phys = torch.cat((path.shells.log1p(), path.kin[..., :2].log1p(), path.kin[..., 2:]), -1)
+        raw_all = torch.cat((raw_phys, path.A), -1)
+        base = raw_all[:, :1].mean((2, 3, 4), keepdim=True)
+        fields = (raw_all - base) / s[:37]
+        physical = fields[..., :21]
+        dl_s, dk_s = s[37], s[38]
     u = fields[:, 1:]
     u1 = face_average(u)
     contrast = (u1-u).norm(dim=-1, keepdim=True)
@@ -88,19 +98,21 @@ def _field_features(path):
     # of the averaged powers so large displacements do not saturate the kernel.
     work = x if x.dtype == torch.float64 else x.float()
     power = torch.fft.fftn(work, dim=(-4, -3, -2), norm="forward").abs().square()
-    spectrum = _frequency_shells(g, power.device, power.dtype) @ power.flatten(2, 4)
+    spectrum = (_frequency_shells(g, power.device, power.dtype) @ power.flatten(2, 4)).to(x.dtype)
     spatial = torch.cat((pooled, mean, std, spectrum.flatten(-2).log1p()), -1)
     log_l = path.length.reshape(b, t).clamp_min(1e-12).log()
     log_k = path.K.reshape(b, t).clamp_min(1e-12).log()
-    global_path = torch.stack((log_l, log_k, path.dlogL.reshape(b, t)), -1)[:, 1:]
+    global_path = torch.stack(((log_l - log_l[:, :1]) / dl_s,
+                               (log_k - log_k[:, :1]) / dk_s,
+                               path.dlogL.reshape(b, t) / dl_s), -1)[:, 1:]
     return change[:, 0], spatial, global_path
 
 
-def _encode(path, cfg):
+def _encode(path, cfg, scales=None):
     if isinstance(path, torch.Tensor):
         return (path.reshape(-1, 1) if path.ndim < 2 else path,)
     if hasattr(path, "shells"):
-        return _field_features(path)
+        return _field_features(path, scales)
     b, t, n, _ = path.q.shape
     if t < 2:
         raise ValueError("Include the conditioning frame and at least one future frame")
@@ -123,20 +135,31 @@ def _encode(path, cfg):
     return joint, joint[:, 0], patches.view(b, t-1, -1), global_path
 
 
-def _distance(d2):
-    # 1 - k without subtracting nearly equal floats for close predictions.
+def _rbf(d2):
     return -((-8*d2).expm1()+(-.5*d2).expm1()+(-d2/32).expm1())/3
 
 
-def _kernel_distance(x, y):
+def _distance(d2):
+    # Combine multi-bandwidth Gaussian RBF with smoothed Energy distance so both
+    # drift and innovation variance receive O(1) proper-score gradients across scales.
+    energy = (d2.clamp_min(0.)+1e-6).sqrt()-1e-3
+    return .5*(_rbf(d2)+energy)
+
+
+def _pair_d2(x, y):
     if len(x) == 1:
-        return _distance((x[0]-y[0]).square().flatten(1).mean(1))
+        return (x[0]-y[0]).square().flatten(1).mean(1)
     if len(x) == 3:
-        # A joint Gaussian kernel retains cross-time and cross-feature dependence.
-        # Only the first increment is matched at corresponding cell indices.
         first, spatial, macro = ((u-v).square().flatten(1).mean(1) for u, v in zip(x, y, strict=True))
         h = x[1].size(1)
-        return _distance((first+h*(spatial+macro))/(1+2*h))
+        return (first+h*(spatial+macro))/(1+2*h)
+    return None
+
+
+def _kernel_distance(x, y):
+    d2 = _pair_d2(x, y)
+    if d2 is not None:
+        return _distance(d2)
     h = x[0].size(1)
     full, first, patches, macro = ((u-v).square() for u, v in zip(x, y, strict=True))
     global_dist = macro.mean((1, 2))
@@ -149,24 +172,35 @@ def _kernel_distance(x, y):
     return (joint+aligned+h*(spatial+global_score))/(2+2*h)
 
 
-def kernel_value(x, y, *, cfg=PhaseConfig()):
-    """One unit-diagonal joint kernel value per common conditioning origin."""
-    return 1-_kernel_distance(_encode(x, cfg), _encode(y, cfg))
+def _psd_distance(x, y):
+    d2 = _pair_d2(x, y)
+    if d2 is not None:
+        return _rbf(d2)
+    h = x[0].size(1)
+    full, first, patches, macro = ((u-v).square() for u, v in zip(x, y, strict=True))
+    global_dist = macro.mean((1, 2))
+    return (_rbf(full.flatten(1).mean(1)+global_dist)+_rbf(first.mean(-1)).mean(1)
+            +h*(_rbf(patches.mean((1, 2)))+_rbf(global_dist)))/(2+2*h)
+
+
+def kernel_value(x, y, *, cfg=PhaseConfig(), scales=None):
+    """One unit-diagonal positive-definite joint kernel value per common origin."""
+    return 1-_psd_distance(_encode(x, cfg, scales), _encode(y, cfg, scales))
 
 
 @torch.no_grad()
-def kernel_gram(paths, *, cfg=PhaseConfig()):
-    """Empirical diagnostics on a small sample. Build the spatial patches only once."""
-    features = _encode(paths, cfg)
+def kernel_gram(paths, *, cfg=PhaseConfig(), scales=None):
+    """Positive-definite RKHS Gram matrix for orthogonal error decomposition."""
+    features = _encode(paths, cfg, scales)
     n = len(features[0])
     gram = torch.eye(n, dtype=features[0].dtype, device=features[0].device)
     for i in range(1, n):
-        row = _kernel_distance(tuple(x[:i] for x in features), tuple(x[i:i+1] for x in features))
+        row = _psd_distance(tuple(x[:i] for x in features), tuple(x[i:i+1] for x in features))
         gram[i, :i] = gram[:i, i] = 1-row
     return gram
 
 
-def multiscale_kernel_score(draw_a, draw_b, target, *, cfg=PhaseConfig(), per_window=False):
+def multiscale_kernel_score(draw_a, draw_b, target, *, cfg=PhaseConfig(), scales=None, per_window=False):
     """Strictly proper two-draw score for the joint law of encoded observations.
 
     Physical paths and stacked records include the same frame zero. Draws must
@@ -174,6 +208,6 @@ def multiscale_kernel_score(draw_a, draw_b, target, *, cfg=PhaseConfig(), per_wi
     After the first field increment, only spatially invariant features enter
     the score, so it cannot identify locations discarded by that projection.
     """
-    a, b, y = (_encode(x, cfg) for x in (draw_a, draw_b, target))
+    a, b, y = (_encode(x, cfg, scales) for x in (draw_a, draw_b, target))
     score = _kernel_distance(a, y)+_kernel_distance(b, y)-_kernel_distance(a, b)
     return score if per_window else score.mean()

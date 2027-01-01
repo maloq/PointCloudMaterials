@@ -91,8 +91,8 @@ def temporal_draw(model, level, target, p, z, *, memory=None, conditioning=None)
     return stack_records(path)
 
 
-def _proper(model, sample, target):
-    return multiscale_kernel_score(sample(), sample(), target, cfg=model.cfg)
+def _proper(model, sample, target, *, scales=None):
+    return multiscale_kernel_score(sample(), sample(), target, cfg=model.cfg, scales=scales)
 
 
 def _projection_loss(model, stage, data, rows, meso, rng, device):
@@ -168,7 +168,7 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
         if shift not in paths:
             paths[shift] = macro_path(model, paths["meso"], shift, data=data)
         target = paths[shift].select(rows)
-        return _proper(model, lambda: temporal_draw(model, 2, target, p, z), target)
+        return _proper(model, lambda: temporal_draw(model, 2, target, p, z), target, scales=model.e2.scales)
 
     meso = paths["meso"].select(rows)
     if stage == "C":
@@ -176,7 +176,7 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
         j = int(rng.integers(meso.A.size(1)-h))
         target = _at(meso, slice(j, j+h+1))
         m = _history(model.e1, meso, j, z)
-        return _proper(model, lambda: temporal_draw(model, 1, target, p, z, memory=m), target)
+        return _proper(model, lambda: temporal_draw(model, 1, target, p, z, memory=m), target, scales=model.e1.scales)
 
     # Alternate generated and observed plans. Each stochastic forecast gets
     # its own plans, but the two bridges within a draw share the macro plan.
@@ -208,7 +208,7 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
         return fields, state_path(states), cost
 
     a, b = sample(), sample()
-    bridge1 = multiscale_kernel_score(a[0], b[0], target, cfg=model.cfg)
+    bridge1 = multiscale_kernel_score(a[0], b[0], target, cfg=model.cfg, scales=model.e1.scales)
     bridge0 = multiscale_kernel_score(a[1], b[1], observed, cfg=model.cfg)
     return bridge1+bridge0+.02*(a[2]+b[2])/2
 
@@ -510,7 +510,8 @@ def _law_objective(model, origin, p, target, seed):
             else:
                 torch.default_generator.manual_seed(seed)
             a, b = draw(z), draw(z)
-        return multiscale_kernel_score(a, b, target, cfg=model.cfg, per_window=True)
+        sc = model.e2.scales if origin is None else None
+        return multiscale_kernel_score(a, b, target, cfg=model.cfg, scales=sc, per_window=True)
     return score
 
 
@@ -636,7 +637,7 @@ def mz_decomposition(model, target, draws, memory, prefix):
     # orthogonal. M is the empirical two-draw model mean for each parent.
     c, f = projector(coarse), projector(refined)
     paths = FieldRecord(*(torch.cat(xs) for xs in zip(target, *draws, strict=True)))
-    gram = kernel_gram(paths, cfg=model.cfg).double().cpu()
+    gram = kernel_gram(paths, cfg=model.cfg, scales=model.e2.scales).double().cpu()
 
     def squared_norm(weights):
         size = weights.size(1)

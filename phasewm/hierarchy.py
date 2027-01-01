@@ -197,6 +197,7 @@ class TemporalFieldOperator(nn.Module):
             for head in (self.omega, self.gamma):
                 head.weight.mul_(.05)
                 head.bias.zero_()
+            self.omega.bias[self.noise_width:].fill_(-2.2)
 
     @torch.no_grad()
     def calibrate_(self, path):
