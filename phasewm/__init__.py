@@ -7,6 +7,9 @@ from .objectives import (ContinuationCritic, ContinuationValue, Path, calibrate_
                          physical_path, state_path)
 from .oracle import Branches, FastEAMOracle, Pair
 from .simulate import PhaseSimulator, chunked_rollout, load_model
+from .hierarchy import (HMZPhaseWM, HierarchicalSimulator, MZProjector, PlanBridge,
+                        Record, TemporalOperator, stack_records)
+from .scoring import multiscale_kernel_score
 
 NAME = "PhaseWM"
 VERSION = "8.3"
@@ -22,6 +25,8 @@ def timing(steps=HORIZON):
 
 __all__ = [
     "NAME", "VERSION", "HISTORY", "HORIZON", "timing",
+    "HMZPhaseWM", "HierarchicalSimulator", "MZProjector", "PlanBridge", "Record",
+    "TemporalOperator", "stack_records", "multiscale_kernel_score",
     "PhaseSimulator", "chunked_rollout", "load_model",
     "STEP_PS", "PhaseConfig", "PhaseState", "ProtocolControl", "state_to_physical",
     "ModulatedLinear", "bounded_code", "total_mdl_bits", "InteractionField",

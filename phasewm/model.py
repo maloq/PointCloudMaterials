@@ -33,20 +33,21 @@ def mod(cfg, a, b):
     return ModulatedLinear(a, b, cfg.z_law_dim if cfg.multi_law else 0, cfg.rank, cfg.mod_gain)
 
 
-def _mix(values, gate):
-    if gate is None:
-        return values
-    experts = values.unflatten(-1, (gate.size(-1), -1))
-    return (experts*gate.unsqueeze(-1)).sum(-2)
-
-
 class LawEncoder(nn.Module):
     """Infer a single time-independent code using only the observed prefix."""
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
-        self.temporal = nn.GRU(17+4+9, cfg.hidden, batch_first=True)
+        self.temporal = nn.GRU(17+4+8, cfg.hidden, batch_first=True)
         self.project = nn.Linear(cfg.hidden, cfg.z_law_dim)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        # Older encoders appended an extra material-specific protocol column.
+        key = prefix+"temporal.weight_ih_l0"
+        weight = state_dict.get(key)
+        if weight is not None and weight.shape == (3*self.cfg.hidden, 30):
+            state_dict[key] = weight[:, :self.temporal.input_size]
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
     def forward(self, q, v, length, protocol):
         b, t, n, _ = q.shape
@@ -60,7 +61,7 @@ class LawEncoder(nn.Module):
         p = controls(protocol, q)
         stats = torch.stack(((rms/p[:, 4:5].sqrt()).log(), (length.reshape(b, t)/n**(1/3)).log(),
                              (u*lag).mean((2, 3)), (u-lag).norm(dim=-1).mean(2)), -1)
-        p = torch.cat((relative_controls(p, p[:, 4:5]), p[:, 8:]), -1)[:, None].expand(-1, t, -1)
+        p = relative_controls(p, p[:, 4:5])[:, None].expand(-1, t, -1)
         _, h = self.temporal(torch.cat((torch.cat(pooled).view(b, t, -1), stats, p), -1))
         return bounded_code(self.project(h[-1]), self.cfg.z_max, self.cfg.code_step)
 
@@ -88,27 +89,23 @@ class InteractionField(nn.Module):
         h = cfg.hidden
         self.first_in, self.first = mod(cfg, 18, h), mod(cfg, h, 24+6)
         self.second_in, self.second = mod(cfg, 18+4*24+3*6+1, h), mod(cfg, h, h)
-        e = cfg.experts
-        self.read = mod(cfg, h, e*37)
+        self.read = mod(cfg, h, 1+6+6+24)
         self.embedding = mlp(24+24, h, h)
         self.energy = mod(cfg, h, 1)
         self.log_core = nn.Parameter(torch.tensor(-6.))
         # Gram matrix of one velocity and four polar memory vectors.
         memory_width = 16+16+4+4*5 if cfg.use_memory else 0
         self.local_in = mlp(h+8+16+5*5, 2*h, h)
-        self.local = mod(cfg, h, e*(5+memory_width))
-        self.sigma_v = mod(cfg, h+8, e)
-        if e > 1:
-            self.pair_router = mlp(24+6, h, e)
-            self.slow_router = mlp(h+8+16, h, e)
+        self.local = mod(cfg, h, 1+4+memory_width)
+        self.sigma_v = mod(cfg, h+8, 1)
         with torch.no_grad():
-            self.local.weight.view(e, -1, h)[:, :5].mul_(.02)
-            self.local.bias.view(e, -1)[:, 0].fill_(-4.5)
-            self.local.bias.view(e, -1)[:, 1:5].zero_()
+            self.local.weight[:5].mul_(.02)
+            self.local.bias[0] = -4.5
+            self.local.bias[1:5].zero_()
             self.sigma_v.bias.fill_(-4.6)
             self.sigma_v.weight.mul_(.05)
-            self.read.weight.view(e, 37, h)[:, :13].mul_(.05)
-            self.read.bias.view(e, 37)[:, :13].zero_()
+            self.read.weight[:13].mul_(.05)
+            self.read.bias[:13].zero_()
 
     def skin_graph(self, q):
         return radius_graph(q, self.cfg.cutoff+self.cfg.skin, self.cfg.max_neighbors)
@@ -117,12 +114,7 @@ class InteractionField(nn.Module):
         enabled = self.cfg.amp_bf16 and q.is_cuda and q.dtype == torch.float32
         return torch.autocast("cuda", dtype=torch.bfloat16, enabled=enabled, cache_enabled=False)
 
-    def _slow_gate(self, context, m):
-        if self.cfg.experts > 1:
-            logits = self.slow_router(torch.cat((context, m[..., :16]), -1))
-            return (logits/self.cfg.router_temp).softmax(-1)
-
-    def rates(self, v, m, context, z_law=None, gate=None):
+    def rates(self, v, m, context, z_law=None):
         """One-body rates before projecting the kick onto zero total momentum."""
         scalars, polar = m[..., :16], m[..., 16:].unflatten(-1, (4, 3))
         basis = torch.cat((bound(v).unsqueeze(-2), polar), -2)
@@ -130,7 +122,6 @@ class InteractionField(nn.Module):
         inputs = torch.cat((context, scalars, gram.flatten(-2)), -1)
         with self._amp(v):
             local = self.local(F.silu(self.local_in(inputs)), z_law).to(v.dtype)
-        local = _mix(local, self._slow_gate(context, m) if gate is None else gate)
         feedback = (local[..., 1:5].tanh()[..., None]*polar).sum(-2)
         diss = bound(feedback-F.softplus(local[..., :1])*v)
         if not self.cfg.use_memory:
@@ -142,7 +133,7 @@ class InteractionField(nn.Module):
         return diss, torch.cat((ds, dp.flatten(-2)), -1)/STEP_PS
 
     def conservative_forces(self, q, length, l_ref, types, z_law, *, idx=None, need_node=False,
-                            full_virial=False, return_gate=False):
+                            full_virial=False):
         """One shared pair field in physical acceleration units, independent of v and m."""
         if self.cfg.multi_law and z_law is None:
             raise ValueError("Supply the inferred prefix code")
@@ -160,9 +151,6 @@ class InteractionField(nn.Module):
         scalar, filt = (w*first).split((24, 6), -1)
         h = scalar.sum(2)
         vectors = filt.transpose(-1, -2) @ unit
-        if self.cfg.experts > 1:
-            logits = self.pair_router(torch.cat((h, vectors.norm(dim=-1)), -1))
-            g = (logits/self.cfg.router_temp).softmax(-1)
         hj, vj = gather(h, idx), gather(vectors, idx)
         hi, vi = h[:, :, None].expand_as(hj), vectors[:, :, None]
         axis = unit.unsqueeze(-2)
@@ -172,9 +160,6 @@ class InteractionField(nn.Module):
         with self._amp(q):
             hidden = F.silu(self.second(F.silu(self.second_in(features, z_law)), z_law))
             readout = self.read(hidden, z_law)
-        if self.cfg.experts > 1:
-            # The same gate weights both endpoints, irrespective of edge direction.
-            readout = _mix(readout, .5*(g[:, :, None]+gather(g, idx)))
         tau, alpha_i, alpha_j = readout[..., :13].to(q.dtype).split((1, 6, 6), -1)
         # Project the combined moment once, then apply opposite endpoint impulses.
         moment = (alpha_i[..., None]*vi+alpha_j[..., None]*vj).sum(-2)
@@ -193,34 +178,27 @@ class InteractionField(nn.Module):
             virial = -(dr.flatten(1, 2).transpose(1, 2) @ pair_vec.flatten(1, 2))*ell
             return accel, self.energy(embedding, z_law).squeeze(-1), virial
         trace = -(dr*pair_vec).sum((1, 2, 3))[:, None]*ell[:, 0]
-        result = (accel, node, embedding, trace)
-        return (*result, g.mean((0, 1))) if return_gate and self.cfg.experts > 1 else result
+        return accel, node, embedding, trace
 
-    def slow_rates(self, s, env, node, embedding, virial_trace, z_law, *, return_gate=False):
+    def slow_rates(self, s, env, node, embedding, virial_trace, z_law):
         n = s.q.size(1)
         stress = virial_trace/(n*s.v_ref[:, 0].square().clamp_min(1e-12))
         pressure = torch.cat((node.mean(1), stress), -1)
         context = torch.cat((embedding, env[:, None].expand(-1, n, -1)), -1)
+        sigma = F.softplus(self.sigma_v(context, z_law))
         m = s.m if self.cfg.use_memory else torch.zeros_like(s.m)
-        gate = self._slow_gate(context, m)
-        sigma = F.softplus(_mix(self.sigma_v(context, z_law), gate))
-        diss, dm = self.rates(s.v, m, context, z_law, gate)
-        result = SlowRates(center(diss), m+STEP_PS*dm, sigma, pressure)
-        return (result, gate.mean((0, 1))) if return_gate and gate is not None else result
+        diss, dm = self.rates(s.v, m, context, z_law)
+        return SlowRates(center(diss), m+STEP_PS*dm, sigma, pressure)
 
-    def forward(self, s, env=None, z_law=None, idx=None, *, return_gates=False):
-        return_gates = return_gates and self.cfg.experts > 1
+    def forward(self, s, env=None, z_law=None, idx=None):
         output = self.conservative_forces(s.q, s.length, s.l_ref, s.types, z_law, idx=idx,
-                                          need_node=True, full_virial=env is None, return_gate=return_gates)
+                                          need_node=True, full_virial=env is None)
         if env is None:
             accel, potential, virial = output
             return accel*s.force_scale, potential, virial*s.force_scale
-        accel, node, embedding, trace = output[:4]
-        rates = self.slow_rates(s, env, node, embedding, trace, z_law, return_gate=return_gates)
-        if return_gates:
-            rates, slow = rates
-        result = Dynamics(accel/s.v_ref, rates.dissipative, rates.sigma_v, rates.memory, rates.pressure)
-        return (result, output[4], slow) if return_gates else result
+        accel, node, embedding, trace = output
+        rates = self.slow_rates(s, env, node, embedding, trace, z_law)
+        return Dynamics(accel/s.v_ref, rates.dissipative, rates.sigma_v, rates.memory, rates.pressure)
 
 
 class _SpreadModule(nn.Module):
@@ -322,12 +300,8 @@ class PhaseOperator(nn.Module):
             self.history = nn.Linear(2*cfg.history_frames, 4, bias=False)
             self.initial_scalars = mlp(3*cfg.history_frames+17, cfg.hidden, 16)
         self.field = InteractionField(cfg)
-        e = cfg.experts
-        self.box = mod(cfg, 43 if e > 1 else 41, e*2)
-        self.bath = mod(cfg, 16, e*2)
-        if e > 1:
-            self.macro_router = mlp(self.box.in_features, cfg.hidden, e)
-        self._moe_gates = ()
+        self.box = mod(cfg, 16+24+1, 2)
+        self.bath = mod(cfg, 16, 2)
         with torch.no_grad():
             for head in (self.bath, self.box):
                 head.weight.mul_(.01)
@@ -335,7 +309,7 @@ class PhaseOperator(nn.Module):
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
         weight = state_dict.get(prefix+"box.weight")
-        if self.cfg.experts == 1 and weight is not None and weight.shape == (2, 43):
+        if weight is not None and weight.shape == (2, 43):
             for key in (prefix+"box.weight", prefix+"box.b"):
                 if key in state_dict:
                     state_dict[key] = state_dict[key][..., :41]
@@ -356,20 +330,17 @@ class PhaseOperator(nn.Module):
             dynamic=False)
         fast_outer = torch.compile(
             lambda q, length, l_ref, types, z_law, idx: raw_cf(
-                q, length, l_ref, types, z_law, idx=idx, need_node=True, full_virial=False,
-                return_gate=self.cfg.experts > 1),
+                q, length, l_ref, types, z_law, idx=idx, need_node=True, full_virial=False),
             dynamic=False)
 
-        def compiled_cf(q, length, l_ref, types, z_law, *, idx=None, need_node=False, full_virial=False,
-                        return_gate=False):
+        def compiled_cf(q, length, l_ref, types, z_law, *, idx=None, need_node=False, full_virial=False):
             if self._force_eager or full_virial or not (q.is_cuda and q.dtype == torch.float32):
                 return raw_cf(q, length, l_ref, types, z_law, idx=idx,
-                              need_node=need_node, full_virial=full_virial, return_gate=return_gate)
+                              need_node=need_node, full_virial=full_virial)
             if idx is None:
                 idx = self.field.skin_graph(q)
             fn = fast_outer if need_node else fast_inner
-            output = fn(q, length, l_ref, types, z_law, idx)
-            return output[:4] if need_node and not return_gate else output
+            return fn(q, length, l_ref, types, z_law, idx)
 
         self.field.conservative_forces = compiled_cf
         self._compiled = True
@@ -446,45 +417,26 @@ class PhaseOperator(nn.Module):
         force, pe, virial = self.field(state, None, z_law)
         return force, pe, virial if full_virial else virial.diagonal(dim1=1, dim2=2)
 
-    def _summary(self, env, pressure, s=None, v=None):
-        # MoE exposes two more bounded learned node coordinates to the global router.
-        width = 10 if self.cfg.experts > 1 else 8
-        return torch.cat((env, pressure[:, :width].tanh(), pressure), -1)
+    @staticmethod
+    def _summary(env, pressure, s=None, v=None):
+        return torch.cat((env, pressure[:, :8].tanh(), pressure), -1)
 
-    def _macro_gate(self, summary):
-        if self.cfg.experts > 1:
-            return (self.macro_router(summary)/self.cfg.router_temp).softmax(-1)
-
-    def moe_balance_loss(self):
-        """Average squared expert load at both outer endpoints of the latest rollout."""
-        if not self._moe_gates:
-            return self.s_dl.new_tensor(float(self.cfg.experts > 1))
-        return self.cfg.experts*torch.stack(self._moe_gates).square().sum(-1).mean()
-
-    def _track_moe(self, q):
-        return (self.cfg.experts > 1 and torch.is_grad_enabled()
-                and not (q.is_cuda and torch.cuda.is_current_stream_capturing()))
-
-    def _bath_params(self, s, summary, p, z, dt, gate=None):
-        if gate is None and self.cfg.experts > 1:
-            gate = self._macro_gate(summary)
-        rate, scale = _mix(self.bath(summary[:, :16], z), gate).chunk(2, -1)
+    def _bath_params(self, s, summary, p, z, dt):
+        rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)
         rate = F.softplus(rate)*(-p[:, 6:7]).exp()/(math.log(2)*STEP_PS)
         std = (-2*torch.expm1(-2*dt*rate)/(3*s.q.size(1))).sqrt()
         return -torch.expm1(-dt*rate), std*F.softplus(scale)/math.log(2)
 
-    def _box_params(self, summary, z, n, span, gate=None):
-        if gate is None and self.cfg.experts > 1:
-            gate = self._macro_gate(summary)
-        mu, scale = _mix(self.box(summary, z), gate).chunk(2, -1)
+    def _box_params(self, summary, z, n, span):
+        mu, scale = self.box(summary, z).chunk(2, -1)
         drift = (span/STEP_PS)*self.s_dl*2.5*mu.tanh()
         std = self.s_dl_fluct*(math.sqrt(span/(STEP_PS*n))/math.log(2))*F.softplus(scale)
         return drift, std
 
     def _reservoirs(self, s, v, summary, p, z, global_noise, dt, box_dt=None, *, calibrate_noise=False,
-                    gate=None):
+                    dl_rate=None):
         """One thermal half-flow. Only the closing flow carries a box innovation."""
-        relax, std = self._bath_params(s, summary, p, z, dt, gate)
+        relax, std = self._bath_params(s, summary, p, z, dt)
         fluct = center(v)
         k = fluct.square().mean((1, 2)).clamp_min(1e-12)[:, None]
         log_k = relax*((p[:, 3:4]/s.t_ref).log()-k.log())
@@ -492,7 +444,10 @@ class PhaseOperator(nn.Module):
         velocity = s.v.mean(1, True)+fluct*(.5*log_k*(1-p[:, :1])).exp()[:, None]
         if global_noise.size(1) == 1:
             return velocity, s.length
-        drift, std = self._box_params(summary, z, v.size(1), dt if box_dt is None else box_dt, gate)
+        span = dt if box_dt is None else box_dt
+        drift, std = self._box_params(summary, z, v.size(1), span)
+        if dl_rate is not None:
+            drift = drift+span*dl_rate
         dl = drift+(std if calibrate_noise else std.detach())*global_noise[:, 1:2]
         return velocity, advance_box(s, dl[:, None], p)
 
@@ -532,8 +487,7 @@ class PhaseOperator(nn.Module):
         var = (1-2/n)*sigma.square().mean(1)+sigma.mean(1).square()/n
         local = torch.cat((t**3*var, 2*t*var), -1)
 
-        gate = self._macro_gate(summary)
-        relax, beta = self._bath_params(s, summary, p, z_law, t/2, gate)
+        relax, beta = self._bath_params(s, summary, p, z_law, t/2)
         a = 1-relax
         decay = torch.cat((a, a.square()), -1)
         std = torch.cat((beta, beta*(1+a.square()).sqrt()), -1)
@@ -547,12 +501,16 @@ class PhaseOperator(nn.Module):
         thermal = torch.cat((t*t*thermal[:, :1], thermal[:, 1:]), -1)
         micro = (local+thermal).clamp_min(torch.finfo(s.q.dtype).tiny).sqrt()*s.v_ref[:, 0]
         dk = 2*median[:, 1:]*(std[:, 1:].square()/2).exp()*torch.erf(std[:, 1:]/2)
-        _, box_std = self._box_params(summary, z_law, n, t, gate)
+        _, box_std = self._box_params(summary, z_law, n, t)
         return micro, torch.cat((dk, (2/math.sqrt(math.pi))*box_std*p[:, 2:3]), -1)
 
     def step(self, state, protocol=None, noise=None, z_law=None, *, substeps=None, full_step: bool = False,
-             calibrate_noise=False, checkpointed=False):
-        """Explicit substeps use the base tick for probes or span 0.1 ps with full_step."""
+             calibrate_noise=False, checkpointed=False, guidance=None):
+        """Explicit substeps use the base tick for probes or span 0.1 ps with full_step.
+
+        Guidance supplies centered reduced velocity and log-side rates per ps,
+        plus a log multiplier for local noise. It only acts on the outer flows.
+        """
         s = state
         k = self.cfg.substeps if substeps is None else substeps
         if not isinstance(k, int) or not 1 <= k <= self.cfg.substeps:
@@ -573,6 +531,10 @@ class PhaseOperator(nn.Module):
         env = self.E_env(relative_controls(p, s.t_ref))
         local1, local2 = noise[:, :-1].chunk(2, -1)
         global_eps = noise[:, -1]
+        dl_rate = None
+        if guidance is not None:
+            dv_rate, dl_rate, sigma_log = guidance
+            gain = sigma_log.exp()
 
         def evaluate(fn, *args, **kwargs):
             # Recompute one field at a time in backward. A whole-step checkpoint
@@ -583,20 +545,16 @@ class PhaseOperator(nn.Module):
 
         def kick(drift, eps):
             sigma = drift.sigma_v if calibrate_noise else drift.sigma_v.detach()
-            return (.5*tau)*drift.dissipative+math.sqrt(.5*tau)*center(sigma*center(eps))
+            diss = drift.dissipative
+            if guidance is not None:
+                diss, sigma = diss+dv_rate, sigma*gain
+            return (.5*tau)*diss+math.sqrt(.5*tau)*center(sigma*center(eps))
 
         q = s.q
         idx = self.field.skin_graph(q)
-        track = self._track_moe(q)
-        if self._moe_gates and not track and not (q.is_cuda and torch.cuda.is_current_stream_capturing()):
-            self._moe_gates = ()
-        start = evaluate(self.field, s, env, z_law, idx, return_gates=track)
-        if track:
-            start, pair0, slow0 = start
-        summary = self._summary(env, start.pressure, s, s.v)
-        macro0 = self._macro_gate(summary)
-        v, _ = self._reservoirs(s, s.v, summary, p, z_law, global_eps[:, :1], tau/2,
-                                calibrate_noise=calibrate_noise, gate=macro0)
+        start = evaluate(self.field, s, env, z_law, idx)
+        v, _ = self._reservoirs(s, s.v, self._summary(env, start.pressure, s, s.v), p, z_law,
+                                global_eps[:, :1], tau/2, calibrate_noise=calibrate_noise)
         v = v+kick(start, local1)
         accel = start.conservative
         for j in range(1, k+1):
@@ -605,27 +563,19 @@ class PhaseOperator(nn.Module):
             if j < k and j % self.cfg.skin_rebuild == 0:
                 idx = self.field.skin_graph(q)
             accel = evaluate(self.field.conservative_forces, q, s.length, s.l_ref, s.types, z_law,
-                             idx=idx, need_node=j == k, return_gate=track and j == k)
+                             idx=idx, need_node=j == k)
             if j == k:
-                if track:
-                    pair1 = accel[4]
-                accel, node, emb, trace = accel[:4]
+                accel, node, emb, trace = accel
             accel = accel/s.v_ref
             v = v+(.5*dt)*accel
 
-        end = self.field.slow_rates(s._replace(q=q, v=v), env, node, emb, trace, z_law, return_gate=track)
-        if track:
-            end, slow1 = end
+        end = self.field.slow_rates(s._replace(q=q, v=v), env, node, emb, trace, z_law)
         m = end.memory
         if self.cfg.use_memory and not full_step and k < self.cfg.substeps:
             m = s.m.lerp(m, k/self.cfg.substeps)
-        summary = self._summary(env, end.pressure, s, v)
-        macro1 = self._macro_gate(summary)
-        v, length = self._reservoirs(s, v+kick(end, local2), summary, p, z_law, global_eps[:, 1:3],
-                                     tau/2, tau, calibrate_noise=calibrate_noise, gate=macro1)
-        if track:
-            # Keep all bookkeeping outside compiled kernels and checkpoint recomputation.
-            self._moe_gates = (pair0, slow0, macro0.mean(0), pair1, slow1, macro1.mean(0))
+        v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure, s, v), p, z_law,
+                                     global_eps[:, 1:3], tau/2, tau, calibrate_noise=calibrate_noise,
+                                     dl_rate=dl_rate)
         return s._replace(q=q, v=v, m=m, length=length, dl=(length/s.length).log())
 
     forward = step
@@ -633,13 +583,8 @@ class PhaseOperator(nn.Module):
     def rollout(self, s, steps, protocol=None, z_law=None, *, checkpointed=False, noise=None,
                 calibrate_noise=False, substeps=None):
         """Each forecast frame spans 0.1 ps at the requested integration resolution."""
-        gates = [] if self._track_moe(s.q) else None
         for i in range(steps):
             s = self.step(s, protocol, None if noise is None else noise[i], z_law,
                           substeps=substeps, full_step=substeps is not None,
                           checkpointed=checkpointed, calibrate_noise=calibrate_noise)
-            if gates is not None:
-                gates.extend(self._moe_gates)
             yield s
-        if gates is not None:
-            self._moe_gates = tuple(gates)

@@ -251,14 +251,11 @@ class _StepBuffer:
     """One reusable reduction for already sample-weighted gradients and statistics."""
     names = ("archive", "code_rate", "live", "mechanical", "tangent", "continuation")
 
-    def __init__(self, model, extra_names=(), observations=3):
-        self.names += tuple(extra_names)
-        if model.cfg.experts > 1:
-            self.names += ("moe_balance",)
+    def __init__(self, model):
         self.params = [p for p in model.parameters() if p.requires_grad]
         sizes = [p.numel() for p in self.params]
         count, n = sum(sizes), len(sizes)
-        layout = (count, n, 1, len(self.names), observations)
+        layout = (count, n, 1, len(self.names), 3)
         self.flat = self.params[0].new_zeros(sum(layout))
         self.grads, self.mask, self.bad, metrics, self.observed = self.flat.split(layout)
         self.views = [g.view_as(p) for g, p in zip(self.grads.split(sizes), self.params)]
@@ -294,7 +291,6 @@ def _ddp_step(bucket, optimizer, dist):
     values = bucket.tail.tolist()
     n = len(bucket.params)
     metrics = dict(zip(bucket.names, values[n+1:]))
-    bucket.host_observed = values[n+1+len(bucket.names):]
     if values[n]:
         optimizer.zero_grad(set_to_none=True)
         return False, metrics
@@ -527,7 +523,7 @@ def _audit_pairs(model, oracle, audit, prefixes, mats, controls, ids, seed, dist
                 yield Pair(None, None, joint.select(slice(1)), joint.select(slice(1, 2)), buf[:1].bool())
 
 
-def train(data, model, oracle, args, device, *, competition=None):
+def train(data, model, oracle, args, device):
     """No held-out trajectories, panel outcomes or event labels enter training."""
     ddp_info = _ddp_info()
     _, _, rank, _ = ddp_info
@@ -537,10 +533,10 @@ def train(data, model, oracle, args, device, *, competition=None):
         out.mkdir(parents=True, exist_ok=True)
         stream = (out/"metrics.jsonl").open("w", encoding="utf-8")
     with stream as log:
-        return _train(data, model, oracle, args, device, ddp_info, log, competition)
+        return _train(data, model, oracle, args, device, ddp_info, log)
 
 
-def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
+def _train(data, model, oracle, args, device, ddp_info, log):
     duration = verify_split(data)
     h = model.cfg.max_h
     if h > duration:
@@ -573,7 +569,7 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
     n = data["q"].size(2)
     edges = max(micro, len(fork_shard))*n*min(n, model.cfg.max_neighbors)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.mdl_decay)
-    bucket = _StepBuffer(model) if competition is None else competition.buffer(model)
+    bucket = _StepBuffer(model)
     greybox = args.arm == "greybox"
     if greybox:
         masses = {m: eam.potential(m).mass for m in set(mats)}
@@ -583,22 +579,15 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
         opt_c = torch.optim.AdamW(critic.parameters(), lr=.001, weight_decay=args.mdl_decay)
         opt_v = torch.optim.AdamW(value.parameters(), lr=.001, weight_decay=args.mdl_decay)
 
-    def read_windows(rows, first, horizon):
-        rows, first = torch.as_tensor(np.stack((rows, first)), device=offsets.device)
+    def parents(indices, horizon=0):
+        rows, first = torch.as_tensor(np.stack((ids[indices], starts[indices])), device=offsets.device)
         x = frames(data, rows[:, None], first[:, None]+offsets[:HISTORY+horizon], device)
         rows = rows.to(device)
         p = features[rows]
-        target = physical_path(*(a[:, HISTORY-1:] for a in x)) if horizon else None
-        return tuple(a[:, :HISTORY] for a in x), p, rows, target
-
-    def windows(indices, horizon):
-        return read_windows(ids[indices], starts[indices], horizon)
-
-    def parents(indices, horizon=0):
-        prefix, p, rows, target = windows(indices, horizon)
         # Markovian 17-frame window state; multi-law infers code from the original prefix.
-        s = model.initialize(*prefix, protocol=p)
+        s = model.initialize(*(a[:, :HISTORY] for a in x), protocol=p)
         z = model.encode_law(*(a[rows] for a in prefixes), p) if model.cfg.multi_law else None
+        target = physical_path(*(a[:, HISTORY-1:] for a in x)) if horizon else None
         return s, p, z, target
 
     records, mechanical_scales, last_live = [], None, None
@@ -618,33 +607,25 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
         cur_lr = _step_lr(args.lr, update, args.updates)
         for param_group in opt.param_groups:
             param_group["lr"] = cur_lr
+        ids = rng.integers(len(mats), size=batch)
+        starts = rng.integers(duration-cur_h+1, size=batch)
         opt.zero_grad(set_to_none=True)
         bucket.flat.zero_()
         row = dict(update=update, lr=round(cur_lr, 8), archive_frames=cur_h, archive_ps=cur_h*STEP_PS,
                    rollout_substeps=k,
                    operator_step_ps=STEP_PS, batch=batch, micro_batch=micro, world_size=world)
-        if competition is not None:
-            ids, starts = competition.sample(model, read_windows, rng, len(mats), duration, scales, row)
-            competition.archive(model, bucket, windows, shard, scales, row, checkpointed)
-        else:
-            ids = rng.integers(len(mats), size=batch)
-            starts = rng.integers(duration-cur_h+1, size=batch)
-            for lo in range(0, len(shard), micro):
-                indices = shard[lo:lo+micro]
-                weight = len(indices)/batch
-                s, p, z, target = parents(indices, cur_h)
-                loss = phase_loss(model, s, target, scales, p, z, rollout_substeps=cur_substeps,
-                                  checkpointed=checkpointed)
-                bucket.record("archive", loss, weight)
-                if model.cfg.experts > 1:
-                    balance = model.moe_balance_loss()
-                    bucket.record("moe_balance", balance, weight)
-                    loss = loss+.01*balance
-                if z is not None:
-                    rate = torch.log2(1+z.abs()/model.cfg.code_step).mean()
-                    bucket.record("code_rate", rate, weight)
-                    loss = loss+mdl_beta*rate
-                bucket.backward(weight*loss)
+        for lo in range(0, len(shard), micro):
+            indices = shard[lo:lo+micro]
+            weight = len(indices)/batch
+            s, p, z, target = parents(indices, cur_h)
+            loss = phase_loss(model, s, target, scales, p, z, rollout_substeps=cur_substeps,
+                              checkpointed=checkpointed)
+            bucket.record("archive", loss, weight)
+            if z is not None:
+                rate = torch.log2(1+z.abs()/model.cfg.code_step).mean()
+                bucket.record("code_rate", rate, weight)
+                loss = loss+mdl_beta*rate
+            bucket.backward(weight*loss)
 
         seed = args.seed+update*1000000
         fork = args.fork_every and (update-1) % args.fork_every == 0
@@ -686,17 +667,11 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
                 probe_a, probe_b = _replicas(md.probe_path, keep)
 
                 # Checkpoint recomputation must take the same eager/compiled path.
-                context = (competition.live_context(model) if competition is not None
-                           else _eager_for_partial_batch(model, partial))
-                with context:
-                    if competition is None:
-                        live, observed = phase_loss(
-                            model, handoff, a, scales, fork_p, fork_z, paired=b, probe_substeps=probe_substeps,
-                            probe_target=probe_a, probe_paired=probe_b, defer_ema=True,
-                            rollout_substeps=cur_substeps, checkpointed=checkpointed)
-                    else:
-                        live, observed = competition.live(model, handoff, fork_p, a, b, probe_a, probe_b,
-                                                          scales, checkpointed)
+                with _eager_for_partial_batch(model, partial):
+                    live, observed = phase_loss(
+                        model, handoff, a, scales, fork_p, fork_z, paired=b, probe_substeps=probe_substeps,
+                        probe_target=probe_a, probe_paired=probe_b, defer_ema=True,
+                        rollout_substeps=cur_substeps, checkpointed=checkpointed)
                     bucket.record("live", live, weight)
                     bucket.observed.add_(observed, alpha=weight)
                     if greybox:
@@ -750,13 +725,9 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
         accepted, metrics = _ddp_step(bucket, opt, group)
         if not accepted:
             row["skipped_nonfinite"] = True
-        elif total_valid and competition is None:
+        elif total_valid:
             model.update_spread_(bucket.observed)
-        if competition is not None:
-            competition.finish(model, bucket, metrics, row, accepted and total_valid)
         row["archive"] = metrics["archive"]
-        if model.cfg.experts > 1:
-            row["moe_balance"] = metrics["moe_balance"]
         if model.cfg.multi_law:
             row["code_rate"] = metrics["code_rate"]
         if total_valid:
@@ -767,8 +738,7 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
             row["tangent"] = metrics["tangent"]
         if "correction_frames" in row:
             row["continuation"] = metrics["continuation"]
-        weights = {"code_rate": mdl_beta, "moe_balance": .01}
-        row["loss"] = sum(weights.get(k, 1.)*v for k, v in metrics.items())
+        row["loss"] = sum(mdl_beta*v if k == "code_rate" else v for k, v in metrics.items())
         row = record(row)
         if rank == 0:
             if row.get("live") is not None:
@@ -784,8 +754,6 @@ def _train(data, model, oracle, args, device, ddp_info, log, competition=None):
                                 rollout_substeps=row["rollout_substeps"], **model.cfg.timing(cur_h))
                 if getattr(args, "command", None) == "run-clean476":
                     snapshot["protocol"] = HOLD._asdict()
-                if competition is not None:
-                    snapshot["piecewise_meta"] = dict(num_specialists=model.num_specialists)
                 atomic(Path(args.out)/f"checkpoint_u{update:04d}.pt", snapshot)
 
     # Fit an independent discriminator on training parents after freezing the operator.
@@ -918,8 +886,6 @@ def physical_audit(batches, parents):
 
 def rollout_batch(model, prefix, *, simulator=None, seed=0):
     """Keep four causal label-context frames and all 960 free-running samples."""
-    if hasattr(model, "piecewise_simulator"):
-        simulator = model.piecewise_simulator()
     simulator = simulator or PhaseSimulator(model)
     output = [x.new_empty(len(x), HORIZON+4, *x.shape[2:]) for x in prefix]
     for dst, x in zip(output, prefix):
@@ -1157,7 +1123,7 @@ def discovery_evaluation(bank, model, oracle, codes, scales, device, seed, live=
     return summary
 
 
-def run_bank(args, *, model_factory=PhaseOperator, fit=train):
+def run_bank(args):
     import datetime
     import torch.distributed as dist
 
@@ -1184,14 +1150,14 @@ def run_bank(args, *, model_factory=PhaseOperator, fit=train):
         bank = load_bank(args.bank, task)
         cfg = PhaseConfig(use_memory=args.use_memory, multi_law=args.multi_law, max_h=args.max_h,
                           hidden=args.hidden, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
-                          substeps=args.substeps, skin_rebuild=args.skin_rebuild, experts=args.experts,
+                          substeps=args.substeps, skin_rebuild=args.skin_rebuild,
                           rank=args.rank, mod_gain=args.mod_gain)
-        model = model_factory(cfg).to(device)
+        model = PhaseOperator(cfg).to(device)
         if getattr(args, "compile", False) and device.type == "cuda":
             model.compile_()
         oracle = FastEAMOracle(gpu=gpu_idx)
         data = bank["train"]
-        audit, training, _ = fit(data, model, oracle, args, device)
+        audit, training, _ = train(data, model, oracle, args, device)
         codes = torch.zeros(1, cfg.z_law_dim, device=device)
         if cfg.multi_law:
             if rank == 0:
@@ -1224,17 +1190,11 @@ def run_bank(args, *, model_factory=PhaseOperator, fit=train):
             meta["protocol"] = HOLD._asdict()
         else:
             meta.update(materials=bank["materials"], temperatures_K=data["temp_K"])
-        if hasattr(model, "piecewise_meta"):
-            meta["piecewise_meta"] = model.piecewise_meta()
         if rank == 0:
             atomic(args.out/"checkpoint.pt", dict(meta, model=model.state_dict(), audit=audit.state_dict(), **training))
         if task == "clean476":
             stats, curves = sealed_evaluation(bank["test"], model, audit if meta["audit_fits"] else None,
                                               oracle, device, args.seed+5000000, args.eval_batch)
-            if hasattr(model, "piecewise_meta"):
-                meta["piecewise_meta"] = model.piecewise_meta()
-                if rank == 0:
-                    atomic(args.out/"checkpoint.pt", dict(meta, model=model.state_dict(), audit=audit.state_dict(), **training))
             meta.update(stats)
             if rank == 0:
                 atomic(args.out/"ttt_476K_curves.csv", curves)
@@ -1278,7 +1238,6 @@ def add_run_options(run, task):
                      help="Maximum archive windows per backward pass on each rank")
     run.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     run.add_argument("--max-h", type=int, default=6)
-    run.add_argument("--experts", type=int, default=PhaseConfig.experts)
     run.add_argument("--hidden", type=int, default=PhaseConfig.hidden)
     run.add_argument("--cutoff", type=float, default=PhaseConfig.cutoff)
     run.add_argument("--max-neighbors", type=int, default=PhaseConfig.max_neighbors)
@@ -1297,7 +1256,7 @@ def add_run_options(run, task):
 def validate_args(parser, args):
     for k in ("atoms", "parents_per_temp", "test_parents", "train_parents", "horizon", "updates",
               "cont_every", "max_h", "hidden", "cutoff", "max_neighbors", "substeps", "skin_rebuild",
-              "experts", "num_specialists", "rank", "mod_gain", "batch", "micro_batch", "fork_batch",
+              "rank", "mod_gain", "batch", "micro_batch", "fork_batch",
               "lr", "eval_batch"):
         if getattr(args, k, 1) <= 0:
             parser.error(f"{k} must be positive")

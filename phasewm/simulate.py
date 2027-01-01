@@ -1,15 +1,25 @@
 """Stream physical particle trajectories from a fixed observed prefix."""
+from dataclasses import fields
 import torch
 
 from .config import PhaseConfig, PhaseState, ProtocolControl, box_sides, controls, state_to_physical
 from .model import PhaseOperator
 
+LEGACY_ROUTING_KEY = "experts"
+
+
+def checkpoint_config(config):
+    """Keep supported settings from monolithic checkpoints across format revisions."""
+    if config.get(LEGACY_ROUTING_KEY, 1) != 1:
+        raise ValueError("Unsupported multi-expert checkpoint, expected experts == 1")
+    return PhaseConfig(**{f.name: config[f.name] for f in fields(PhaseConfig) if f.name in config})
+
 
 def load_model(path, device="cpu"):
     ck = torch.load(path, map_location=device, weights_only=True)
-    if not str(ck.get("version", "")).startswith(("8.3", "v8.3")):
-        raise ValueError("Expected a PhaseWM v8.3 checkpoint")
-    model = PhaseOperator(PhaseConfig(**ck["config"]))
+    if "piecewise_meta" in ck or not str(ck.get("version", "")).startswith(("8.3", "v8.3")):
+        raise ValueError("Expected a monolithic PhaseWM v8.3 checkpoint")
+    model = PhaseOperator(checkpoint_config(ck["config"]))
     model.load_state_dict(ck["model"])
     model.checkpoint_protocol = ProtocolControl(**ck["protocol"]) if "protocol" in ck else None
     return model.to(device).eval()

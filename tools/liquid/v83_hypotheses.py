@@ -972,17 +972,10 @@ def _al_arm(spec):
 
 
 def _load_sim(path, device):
-    ck = _load(path)
-    if ck.get("version") == "v8.3-PiecewiseOTP":
-        from .v83_piecewise_otp import load_model as load_piecewise
-        model = load_piecewise(path, device)
-        if torch.device(device).type == "cuda":
-            model.compile_()
-        return model, model.piecewise_simulator(), ck
     model = load_model(path, device)
     if torch.device(device).type == "cuda":
         model.compile_()
-    return model, PhaseSimulator(model), ck
+    return model, PhaseSimulator(model)
 
 
 def eval_stage1(args, device, rank, world):
@@ -1007,7 +1000,8 @@ def eval_stage1(args, device, rank, world):
             missing.extend(absent)
             summary[name] = dict(status="missing", files=absent)
             continue
-        model, sim, ck = _load_sim(path, device)
+        model, sim = _load_sim(path, device)
+        ck = _load(path)
         seen = set(ck.get("temperatures_K", [ck.get("protocol", {}).get("temp_start", 476.)]))
         bits = ck.get("mdl", {}).get("total_bits")
         if bits is None:
@@ -1131,7 +1125,7 @@ def _ttt88_row(path, args, device, simulator, override, seed):
 @torch.no_grad()
 def eval_ttt88(args, device):
     """Subsample temperatures, retaining every 0.1 ps frame within each trajectory."""
-    model, simulator, _ = _load_sim(args.ckpt, device)
+    model, simulator = _load_sim(args.ckpt, device)
     override = _load(args.z_override_pt) if args.z_override_pt else None
     folder = args.bench_root/args.material
     files = sorted(folder.glob("T*.npz"), key=lambda p: float(p.stem[1:]))

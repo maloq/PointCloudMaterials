@@ -1,4 +1,4 @@
-"""Five fast core contract tests covering PhaseWM v8.3, LagWM v7.0, and experiment pipelines."""
+"""Five core contracts for atomic, temporal and legacy trajectory operators."""
 import ast
 from dataclasses import asdict
 import json
@@ -7,15 +7,17 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+import pytest
 
 import lagwm
 import phasewm as pw
 from phasewm import graph
 from phasewm.graph import image
 from phasewm.objectives import _box_drift, _cage_ratio
+from phasewm.simulate import LEGACY_ROUTING_KEY
 from tools.liquid import v83_experiment as experiment
 from tools.liquid import v83_hypotheses as hypotheses
-from tools.liquid import v83_piecewise_otp as piecewise
+from tools.liquid import v90_hmz as hmz
 from tools.liquid.v70_eval import load_any_simulator
 
 
@@ -61,19 +63,13 @@ def test_clean_boundaries_and_label_seal():
         src = file.read_text(encoding="utf-8").lower()
         for word in (*forbidden, "lagwm", "gpu_labels", "q4", "q6", "harmonic", ".mass"):
             assert word not in src, (file.name, word)
-    runner = ast.parse(Path(experiment.__file__).read_text(encoding="utf-8"))
-    labels = [n for n in ast.walk(runner) if isinstance(n, (ast.Import, ast.ImportFrom))
-              and "gpu_labels" in ast.unparse(n)]
-    sealed = next(n for n in runner.body if getattr(n, "name", "") == "sealed_evaluation")
-    assert len(labels) == 1 and labels[0] in list(ast.walk(sealed))
-    suite = ast.parse(Path(hypotheses.__file__).read_text(encoding="utf-8"))
-    allowed = {node for fn in suite.body if getattr(fn, "name", "") in ("_label_al_trajectories", "_ttt88_row")
-               for node in ast.walk(fn)}
-    assert all(n in allowed for n in ast.walk(suite) if isinstance(n, (ast.Import, ast.ImportFrom))
-               and "gpu_labels" in ast.unparse(n))
-    otp = ast.parse(Path(piecewise.__file__).read_text(encoding="utf-8"))
-    assert not any(isinstance(n, (ast.Import, ast.ImportFrom)) and "gpu_labels" in ast.unparse(n)
-                   for n in ast.walk(otp))
+    for module, allowed in ((experiment, {"sealed_evaluation"}), (hmz, {"sealed_evaluation"}),
+                            (hypotheses, {"_label_al_trajectories", "_ttt88_row"})):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        imports = {n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                   and "gpu_labels" in ast.unparse(n)}
+        sealed = {n for fn in tree.body if getattr(fn, "name", "") in allowed for n in ast.walk(fn)}
+        assert imports and imports <= sealed
 
 
 @torch.no_grad()
@@ -111,14 +107,10 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
     after = model.step(s_loc, p, eps, z_shifted)
     torch.testing.assert_close(after.v, a.v, atol=1e-11, rtol=1e-11)
 
-    # A config saved before routing has exactly the single-expert checkpoint layout.
-    legacy = {k: v for k, v in asdict(model.cfg).items() if k not in ("experts", "router_temp", "mod_gain")}
-    clone = pw.PhaseOperator(pw.PhaseConfig(**legacy)).double()
-    assert clone.cfg.experts == 1 and clone.box.in_features == 41 and clone.field.read.out_features == 37
-    assert not any("router" in k for k in clone.state_dict())
+    clone = pw.PhaseOperator(model.cfg).double()
+    assert clone.box.in_features == 41 and clone.field.read.out_features == 37
     clone.load_state_dict(model.state_dict(), strict=True)
     torch.testing.assert_close(clone.step(s_loc, p, eps, z_shifted), after, atol=0, rtol=0)
-    assert clone.moe_balance_loss().item() == 0.
 
     high_mod = pw.PhaseOperator(pw.PhaseConfig(hidden=12, multi_law=True, rank=8, mod_gain=4., use_memory=False)).double()
     z_hi = z.clone()
@@ -126,34 +118,82 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
     high_mod.absorb_code_(z_hi.mean(0), z_hi)
     torch.testing.assert_close(high_mod.step(s_loc, p, eps, z_hi).v, out_hi.v, atol=1e-11, rtol=1e-11)
 
-    moe = pw.PhaseOperator(pw.PhaseConfig(hidden=12, experts=4, use_memory=False)).double()
-    assert moe.box.in_features == 43 and moe.field.read.out_features == 4*37
-    assert (moe.field.local.bias.view(4, -1)[:, 0] == -4.5).all()
-    torch.testing.assert_close(moe.field.sigma_v.bias, eps.new_full((4,), -4.6))
-    f = moe.predict_mechanics(s_loc)[0]
-    assert f.sum(1).abs().max() < 1e-12
-    changed = s_loc._replace(v=-s_loc.v, m=torch.ones_like(s_loc.m))
-    torch.testing.assert_close(moe.predict_mechanics(changed)[0], f, atol=0, rtol=0)
-    torch.testing.assert_close(moe.predict_mechanics(s_rot)[0], f[:, perm] @ rot, atol=1e-11, rtol=1e-11)
-    proper = s_rot._replace(q=(-s_rot.q).remainder(1), v=-s_rot.v)
-    torch.testing.assert_close(moe.predict_mechanics(proper)[0], -f[:, perm] @ rot, atol=1e-11, rtol=1e-11)
-    npt = pw.ProtocolControl(mode=2)
-    noisy, transformed = moe.step(s_loc, npt, eps), moe.step(s_rot, npt, eps_rot)
-    torch.testing.assert_close(transformed.v, noisy.v[:, perm] @ rot, atol=1e-10, rtol=1e-10)
-    torch.testing.assert_close(transformed.length, noisy.length, atol=1e-12, rtol=0)
-    moe.field.local.weight.zero_()
-    moe.field.local.bias.view(4, -1)[:, 0] = -1000.
-    end = moe.step(s, p, eps*0.)
-    back = moe.step(end._replace(v=-end.v), p, eps*0.)
-    torch.testing.assert_close(image(back.q-s.q), torch.zeros_like(s.q), atol=1e-12, rtol=0)
-    torch.testing.assert_close(back.v, -s.v, atol=1e-11, rtol=0)
-    with torch.enable_grad():
-        moe.step(s, p, eps, substeps=2, checkpointed=True)
-        balance = moe.moe_balance_loss()
-        assert 1. <= balance <= 4.
-        balance.backward()
-        for gate in (moe.field.pair_router, moe.field.slow_router, moe.macro_router):
-            assert gate[-1].weight.grad.norm() > 0
+    hierarchy = pw.HMZPhaseWM(e0=model).double()
+    controls = p.features(2, dtype=s.q.dtype)
+
+    def project(state):
+        path = pw.state_path([state._replace(q=(state.q+(i-16)*.0001*state.v).remainder(1))
+                              for i in range(17)])
+        w = hierarchy.pi1(path)
+        c = hierarchy.pi2(pw.stack_records([w]*4))
+        return w, c
+
+    w, c = project(s_loc)
+    for op, record, width in ((hierarchy.e1, w, 36), (hierarchy.e2, c, 44)):
+        noise = torch.randn(2, len(perm)+1, 23, dtype=s.q.dtype)
+        mem = op.observe(record, z_law=z)
+        assert mem.shape == (2, len(perm), width)
+        nxt = op(record, mem, controls, z, noise=noise)
+        torch.testing.assert_close(nxt.D.sum(1), torch.zeros_like(nxt.D[:, 0]), atol=1e-12, rtol=0)
+        # Test the edge scatter before centering, with a directed neighbor list.
+        idx = graph.radius_graph(record.q, op.cfg.cutoff, 3)
+        node = torch.randn(*record.q.shape[:2], op.node.out_features, dtype=s.q.dtype)
+        pair, local, _ = op._interaction(record.q, idx, node, noise[:, :-1, :3], z)
+        assert pair.norm() > 0 and local.size(-1) == 24 and pair.sum(1).abs().max() < 1e-12
+        for transform in (rot, -rot):
+            state = s_rot._replace(q=(s_loc.q[:, perm] @ transform).remainder(1),
+                                   v=s_loc.v[:, perm] @ transform)
+            transformed = project(state)[op.level-1]
+            torch.testing.assert_close(transformed.A, record.A[:, perm], atol=1e-12, rtol=1e-12)
+            altered = noise.clone()
+            altered[:, :-1] = noise[:, perm]
+            altered[:, :-1, :3] = noise[:, perm, :3] @ transform
+            other = op(transformed, op.observe(transformed, z_law=z), controls, z, noise=altered)
+            torch.testing.assert_close(other.D, nxt.D[:, perm] @ transform, atol=1e-12, rtol=1e-12)
+            torch.testing.assert_close(other.A, nxt.A[:, perm], atol=1e-12, rtol=1e-12)
+    guided = hierarchy.guided_step(s_loc, controls, eps, z_shifted, w, hierarchy.e1.observe(w),
+                                   c, hierarchy.e2.observe(c))
+    torch.testing.assert_close(guided, after, atol=0, rtol=0)
+
+    field = hierarchy.e0.field
+    proposal = c._replace(D=torch.zeros_like(c.D))
+    with patch.object(field, "skin_graph", wraps=field.skin_graph) as skin, \
+            patch.object(field, "conservative_forces", wraps=field.conservative_forces) as forces:
+        hierarchy.polish(c, proposal, s_loc.l_ref, z, hierarchy.spacing_floor(c))
+    assert skin.call_count == 1 and forces.call_count == 5
+    assert all(call.kwargs["idx"] is forces.call_args_list[0].kwargs["idx"] for call in forces.call_args_list)
+
+    # One exactly coincident proposal triggers the fallback. The distant pair
+    # can travel farther than half its original clearance without a collision.
+    grid = torch.cartesian_prod(*[torch.arange(4, dtype=s.q.dtype)]*3)
+    previous = (grid/4).repeat(2, 1, 1)
+    previous[1, 16, 0] -= .04
+    floor = hierarchy.spacing_floor(w._replace(q=previous))
+    torch.testing.assert_close(floor, previous.new_tensor([.77, .90*.84]).view(2, 1, 1)/4)
+    motion = torch.zeros_like(previous)
+    motion[0, 0, 0], motion[0, 16, 0] = .5, -.5
+    motion[:, 10, 0], motion[:, 26, 0] = -.17, .17
+    proposed = (previous+motion/4).remainder(1)
+    result = hierarchy._separate(previous, proposed, motion, proposed, floor)
+    torch.testing.assert_close(result[:, [10, 26]], motion[:, [10, 26]])
+    torch.testing.assert_close(result[0, 0, 0], result.new_tensor(.115))
+    endpoint = (previous+result/4).remainder(1)
+    stats = hmz._path_stats(torch.stack((previous, endpoint), 1)*4, previous.new_full((2, 2, 3), 4))
+    assert (stats[:, 2] == 0).all()
+
+    # A third atom proposes to occupy a site that the clamped pair will reclaim.
+    # Only the resulting chain of contacts should be affected.
+    proposed[0, [0, 16]] = 1.5/4
+    proposed[0, 1] = previous[0, 0]
+    proposed[0, 2] = previous[0, 1]
+    raw = 4*image(proposed-previous)
+    mixed = hierarchy._separate(previous, proposed, raw, proposed, floor)
+    endpoint = (previous+mixed/4).remainder(1)
+    assert hmz._path_stats(torch.stack((previous, endpoint), 1), previous.new_ones(2, 2, 3))[0, 2] == 0
+    torch.testing.assert_close(mixed[0, 26]-mixed[0, 10], raw[0, 26]-raw[0, 10])
+    if torch.cuda.is_available():
+        gpu = hierarchy._separate(*(x.float().cuda() for x in (previous, proposed, raw, proposed, floor)))
+        torch.testing.assert_close(gpu.cpu(), mixed.float(), atol=1e-6, rtol=1e-6)
 
 
 def test_phasewm_loss_spread_and_twenty_fs_probe():
@@ -223,6 +263,37 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     assert not ratio.requires_grad
     torch.testing.assert_close(ratio, torch.tensor([.5, 1.5]))
 
+    # Exact expectation over two independent draws and one binary observation.
+    def risk(prob):
+        forecast = torch.tensor([1-prob, prob])
+        weights = forecast[:, None, None]*forecast[None, :, None]*torch.tensor([.3, .7])
+        outcomes = torch.cartesian_prod(*[torch.arange(2.)]*3)
+        scores = pw.multiscale_kernel_score(*outcomes.T, per_window=True)
+        return weights.flatten() @ scores
+
+    assert risk(.7) < min(risk(.4), risk(.9))
+    from phasewm.scoring import patch_embedding
+    grid = torch.cartesian_prod(*[torch.arange(4.)]*3)
+    clustered = (grid[:, 0] == 0).float()
+    scattered = (grid.sum(1) % 4 == 0).float()
+    assert clustered.sum() == scattered.sum() == 16
+    features = patch_embedding(grid.expand(2, -1, -1)/4, torch.stack((clustered, scattered)))
+    assert (features[0]-features[1]).norm() > .01
+    # Two periodic lattices with opposite neighbor pairs at radii (13,16)/29
+    # and (11,18)/29 of the cutoff. The switch satisfies w(t)+w(1-t)=1.
+    n = 96
+    directions = torch.tensor([[1, 7, 36], [1, 4, 15]])
+    lattice = ((torch.arange(n)[:, None]*directions[:, None]) % n).double()/n
+    cfg = pw.PhaseConfig(cutoff=29*2**.5/n**(2/3), max_neighbors=4)
+    _, dr, r, weights = graph.geometry(lattice, cfg)
+    assert weights.sum(2).sub(2).abs().max() < 1e-12 and (dr*weights).sum(2).abs().max() < 1e-12
+    assert not torch.allclose(r[0], r[1])
+    shells = patch_embedding(lattice, lattice.new_zeros(2, n, 1), cfg)
+    assert (shells[0]-shells[1]).norm() > .01
+    draws = [pw.state_path([s, model.step(s, p, substeps=1, calibrate_noise=True)]) for _ in range(2)]
+    proper = pw.multiscale_kernel_score(*draws, pw.state_path([s, s]))
+    assert torch.autograd.grad(proper, model.field.sigma_v.weight)[0].norm() > 0
+
 
 def test_experiment_train_and_shared_simulator(tmp_path):
     with patch.object(experiment, "run_bank", side_effect=lambda args: args):
@@ -232,7 +303,6 @@ def test_experiment_train_and_shared_simulator(tmp_path):
                                    "--max-neighbors", "104", "--substeps", "20", "--probe-substeps", "4"])
     assert not defaults.multi_fidelity and enabled.multi_fidelity and defaults.strain_probe == 0.
     assert (defaults.hidden, defaults.cutoff, defaults.substeps) == (96, 2.05, 10)
-    assert defaults.experts == 1
     assert (enabled.hidden, enabled.cutoff, enabled.max_neighbors, enabled.substeps, enabled.probe_substeps) == (
         160, 2.28, 104, 20, 4)
     assert (defaults.updates, defaults.max_h) == (180, 6)
@@ -267,7 +337,15 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     assert torch.equal(probed.q, start.q) and torch.equal(probed.l_ref, start.l_ref)
 
     ckpt = tmp_path / "v83.pt"
-    torch.save(dict(version=m.version, config=asdict(cfg), model=m.state_dict()), ckpt)
+    legacy = {**asdict(cfg), LEGACY_ROUTING_KEY: 1, "obsolete_field": True}
+    weights = m.state_dict()
+    key = "E_law.temporal.weight_ih_l0"
+    weights[key] = torch.nn.functional.pad(weights[key], (0, 1), value=5.)
+    torch.save(dict(version=m.version, config=legacy, model=weights), ckpt)
+    bad = tmp_path/"unsupported.pt"
+    torch.save(dict(version=m.version, config={**legacy, LEGACY_ROUTING_KEY: 4}, model=weights), bad)
+    with pytest.raises(ValueError, match="multi-expert"):
+        pw.load_model(bad)
     loaded, sim = load_any_simulator(ckpt, "cuda" if torch.cuda.is_available() else "cpu")
     dev = next(loaded.parameters()).device
     q_out = sim(data["q"][:1, :17].to(dev), data["v"][:1, :17].to(dev),
@@ -278,6 +356,9 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     prefix = tuple(data[k][:, :17] for k in ("q", "v", "box"))
     cpu_sim = pw.PhaseSimulator(m, graphs=False)
     codes = m.encode_law(*prefix)
+    assert m.E_law.temporal.input_size == 29
+    torch.testing.assert_close(m.encode_law(*prefix, pw.ProtocolControl(compressibility=.5)), codes)
+    torch.testing.assert_close(pw.load_model(ckpt).encode_law(*prefix), codes)
     inferred = cpu_sim(*prefix, steps=1, draws=2, seed=7)
     with patch.object(m, "encode_law", side_effect=AssertionError("Ignored explicit code")):
         explicit = cpu_sim(*prefix, steps=1, draws=2, seed=7, z_law=codes.double())
@@ -302,75 +383,43 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     assert [r["K_eff"] for r, _, _ in sweep[2:]] == [2, 2, 1]
     assert sweep[-1][0]["total_mdl_bits"] < sweep[-2][0]["total_mdl_bits"]
 
-    # Sharp and uneven costs still allocate one unit per window and B/K per specialist.
-    costs = torch.tensor([[0., 10., 8.], [1., 6., 9.], [2., 1., 4.], [0., 5., 4.], [3., 1., 0.]])
-    soft = piecewise.sinkhorn(costs, tau=.15)
-    assert (soft >= 0).all()
-    torch.testing.assert_close(soft.sum(0), torch.full((3,), 5/3))
-    torch.testing.assert_close(soft.sum(1), torch.ones(5))
-
-    # Global member offsets must not erase the best contiguous regimes.
-    regimes = (torch.tensor([2]*4+[0]*6+[1]*5)+torch.arange(3)[:, None]) % 3
-    costs = torch.tensor([0., 20., 80.])-torch.eye(3)[regimes]
-    assert torch.equal(piecewise.balanced_viterbi(costs), regimes)
-    for x in (torch.zeros_like(costs), -torch.eye(3)[torch.arange(45).reshape(3, 15) % 3]):
-        labels = piecewise.balanced_viterbi(x)
-        assert ((labels.diff(dim=1) != 0).sum(1) <= 2).all()
-        assert torch.bincount(labels.flatten(), minlength=3).min() >= .2*labels.numel()
-        for path in labels:
-            assert path.unique_consecutive(return_counts=True)[1].min() >= 3
-
-    ensemble = piecewise.PiecewiseEnsembleOperator(pw.PhaseConfig(hidden=8, substeps=2), 3)
-    logits = ensemble.router(*prefix, experiment.HOLD)
-    assert logits.shape == (2, 3)
-    state = ensemble.initialize(*prefix, protocol=experiment.HOLD)
-    assert torch.equal(state.route, logits.argmax(1))
-    assert torch.equal(state.select([1, 0, 1]).route, state.route[[1, 0, 1]])
-    (-(soft[:2]*logits.log_softmax(1)).sum()).backward()
-    assert ensemble.router.head[-1].weight.grad.norm() > 0
-    stream = piecewise.PiecewiseSimulator(ensemble, graphs=False)
-    # Real integrator, including all 28 channels of memory at the seam.
-    memory = []
-    block = stream.members[0].block
-    def trace(s, *args):
-        result = block(s, *args)
-        memory.append((s.m.clone(), result[0].m.clone()))
-        return result
-    with patch.object(ensemble.router, "forward", return_value=torch.eye(3)[[0, 0]]) as router, \
-            patch.object(stream.members[0], "block", side_effect=trace):
-        actual = stream(*prefix, steps=4, chunk=2, seed=7, protocol=experiment.HOLD)
-    assert router.call_count == 1 and len(memory) == 2
-    assert not torch.equal(*memory[0])
-    torch.testing.assert_close(memory[1][0], memory[0][1], atol=0, rtol=0)
-    expected = stream.members[0](*prefix, steps=4, chunk=4, seed=7, protocol=experiment.HOLD)
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-
-    # Exercise all 30 decisions cheaply. One row pushes for three switches,
-    # while the other's weak preference never clears the hysteresis margin.
-    def cheap_block(self, s, noise, p, z=None):
-        end = s._replace(q=s.q+.001, length=s.length+.001)
-        return end, *(x[:, None].expand(-1, len(noise), *x.shape[1:]) for x in pw.state_to_physical(end))
-
-    votes = [torch.stack((20*torch.eye(3)[i], torch.tensor([-20., .2, 0.])))
-             for i in [0]+[1]*4+[2]*4+[0]*21]
-    votes[0][1] = torch.tensor([0., 0., 20.])
-    votes[4][0] = torch.tensor([.2, 0., -20.])  # At frame 128 the EMA still favors the challenger.
-    with patch.object(ensemble.router, "forward", side_effect=votes) as router, \
-            patch.object(ensemble, "initialize", wraps=ensemble.initialize) as init, \
-            patch.object(pw.PhaseSimulator, "block", cheap_block):
-        forecast = stream(*prefix, steps=960, seed=7, protocol=experiment.HOLD)
-    assert router.call_count == 30 and init.call_count == 3
-    assert stream.usage.tolist() == [[1, 0, 1]]*8+[[0, 1, 1]]*8+[[0, 0, 2]]*44
-    assert ensemble.piecewise_meta()["mean_switches_per_96ps"] == 1.
-    for call, frame in zip(init.call_args_list[1:], (128, 256), strict=True):
-        torch.testing.assert_close(call.kwargs["l_ref"], prefix[2][:1, 0])
-        for observed, x in zip(call.args, forecast, strict=True):
-            torch.testing.assert_close(observed, x[:1, frame-17:frame])
-    saved = tmp_path / "piecewise.pt"
-    torch.save(dict(version=ensemble.version, config=asdict(ensemble.cfg), model=ensemble.state_dict(),
-                    protocol=experiment.HOLD._asdict(), piecewise_meta=ensemble.piecewise_meta()), saved)
-    restored = piecewise.load_model(saved)
-    torch.testing.assert_close(restored.router(*prefix, restored.checkpoint_protocol), logits, atol=0, rtol=0)
+    # A real 6.4 ps block through all five stages and the sealed evaluator.
+    split = dict(q=grid+.1*torch.rand(1, 81, 8, 3), v=torch.randn(1, 81, 8, 3),
+                 box=torch.full((1, 81, 3), 12.), time_ps=torch.arange(81, dtype=torch.double)*.1)
+    bank, out = tmp_path/"tiny.pt", tmp_path/"hmz"
+    torch.save(dict(train=split, test=split), bank)
+    shared = ["--gpu", "-1", "--bank", str(bank), "--out", str(out)]
+    with patch.object(hmz, "_loss", wraps=hmz._loss) as losses:
+        trained = hmz.main(["train", *shared, "--batch", "2", "--micro-batch", "2",
+                            "--batch-long", "1", "--micro-batch-long", "1", "--proj-updates", "2",
+                            "--updates", "1", "--hidden", "6", "--substeps", "1", "--max-h", "1",
+                            "--multi-law", "--mod-gain", "4"])
+    assert trained["updates"] == dict(A=1, B1=2, B2=2, C=1, D=1, E=1)
+    assert [(call.args[1], len(call.args[3])) for call in losses.call_args_list] == [
+        ("A", 2), ("B1", 2), ("B1", 2), ("B2", 2), ("B2", 2), ("C", 2), ("D", 1), ("E", 1)]
+    metrics = [json.loads(row) for row in (out/"metrics.jsonl").read_text().splitlines()]
+    assert [row["micro_batch"] for row in metrics] == [2]*6+[1]*2
+    for flag in ("--batch-long", "--micro-batch-long", "--proj-updates"):
+        with pytest.raises(SystemExit):
+            hmz.main(["train", *shared, flag, "0"])
+    checkpoint = out/"checkpoint.pt"
+    summary = hmz.main(["eval", *shared, "--draws", "1", "--ckpt", str(checkpoint),
+                        "--modes", "meso", "macro"])
+    assert [s["forecast_frames"] for s in summary.values()] == [4, 1]
+    assert all(s["forecast_ps"] == 6.4 for s in summary.values())
+    assert summary["macro"]["u065"] == summary["meso"]["u065"] == 0
+    restored = hmz.load_hierarchy(checkpoint)
+    assert restored.cfg.mod_gain == 4.
+    assert restored.b0.net[-1].weight.norm() > 0 and restored.b1.net[-1].weight.norm() > 0
+    with torch.no_grad():
+        restored.b0.net[-1].weight.zero_()
+        restored.b0.net[-1].bias.zero_()
+    micro, coupled = (pw.HierarchicalSimulator(restored, mode)(*prefix, steps=17, seed=3)
+                      for mode in ("micro", "coupled"))
+    torch.testing.assert_close(coupled, micro, atol=0, rtol=0)
+    for mode in ("meso", "macro"):
+        _, v, _ = pw.HierarchicalSimulator(restored, mode)(*prefix, steps=2, seed=4)
+        torch.testing.assert_close(v.mean(2), torch.zeros_like(v[:, :, 0]), atol=1e-6, rtol=0)
 
 
 @torch.no_grad()
