@@ -1,255 +1,281 @@
-"""Causal spatial records, recurrent projected dynamics and conditional atomic paths."""
+"""Periodic Eulerian memory fields and conditional atomic paths."""
 from typing import NamedTuple
 
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.utils.checkpoint import checkpoint
 
-from .config import STEP_PS, PhaseConfig, controls, relative_controls, state_to_physical
-from .graph import HAS_TRITON, gather, geometry, geometry_from_idx, image, radial_basis, radius_graph
-from .model import PhaseOperator, bound, center, mlp, mod
+from .config import STEP_PS, PhaseConfig, box_sides, controls, relative_controls, state_to_physical
+from .graph import geometry, image, radial_basis
+from .model import PhaseOperator, mlp, mod
 from .objectives import physical_path, state_path
 from .simulate import PhaseSimulator
 
 MESO, MACRO = 16, 64
+GRID = 4
+SPATIAL = (1, 2, 3)
 
 
-class Record(NamedTuple):
-    """Fractional endpoint, unwrapped motion in spacing units and physical globals."""
-    q: torch.Tensor
-    D: torch.Tensor
-    mu: torch.Tensor
+def _corners(q, cells):
+    """Flat periodic indices and trilinear weights shared by both CIC operations."""
+    x = q*cells
+    base = x.floor()
+    frac = (x-base).unsqueeze(-2)
+    i = torch.arange(8, device=q.device)
+    offset = torch.stack((i//4, i//2 % 2, i % 2), -1)
+    weights = torch.where(offset.bool(), frac, 1-frac).prod(-1)
+    a, b, c = ((base.long().unsqueeze(-2)+offset) % cells).unbind(-1)
+    return (a*cells+b)*cells+c, weights
+
+
+def deposit_cic(q, values, cells=GRID):
+    """Deposit an intensive particle field and the relative number density."""
+    if cells < 1 or q.ndim != 3 or q.size(2) != 3 or not q.size(1):
+        raise ValueError("Expected fractional coordinates [B,N,3] and a positive grid size")
+    if values.ndim != 3 or values.shape[:2] != q.shape[:2]:
+        raise ValueError("Expected values [B,N,C]")
+    b, n, _ = q.shape
+    idx, weights = _corners(q, cells)
+    payload = torch.cat((values.to(q), torch.ones_like(q[..., :1])), -1)
+    src = (weights[..., None]*payload[:, :, None]).flatten(1, 2)
+    sums = q.new_zeros(b, cells**3, payload.size(-1))
+    sums.scatter_add_(1, idx.flatten(1)[..., None].expand_as(src), src)
+    sums = sums.view(b, cells, cells, cells, -1)
+    mass = sums[..., -1:]
+    return sums[..., :-1]/mass.clamp_min(1e-6), mass/(n/cells**3)-1.
+
+
+def gather_cic(q, field):
+    """Interpolate cell values at fractional particle locations on the same torus."""
+    cells = field.size(1)
+    if field.ndim != 5 or field.shape[:4] != (len(q), cells, cells, cells):
+        raise ValueError("Expected a cubic field [B,G,G,G,C]")
+    idx, weights = _corners(q, cells)
+    samples = field.flatten(1, 3)[torch.arange(len(q), device=q.device)[:, None, None], idx]
+    return (weights[..., None]*samples).sum(2)
+
+
+def _pair(x, dim):
+    return x.roll(1, dim)+x.roll(-1, dim)
+
+
+def face_average(x):
+    return (_pair(x, -4)+_pair(x, -3)+_pair(x, -2))/6
+
+
+def shell_stencil(x):
+    """Group all 27 offsets by squared length, factoring the periodic shifts."""
+    a, b, c = (_pair(x, d) for d in (-4, -3, -2))
+    ab = _pair(a, -3)
+    return torch.cat((x, (a+b+c)/6, (ab+_pair(a+b, -2))/12, _pair(ab, -2)/8), -1)
+
+
+class FieldRecord(NamedTuple):
+    shells: torch.Tensor
+    kin: torch.Tensor
     A: torch.Tensor
     length: torch.Tensor
     K: torch.Tensor
     dlogL: torch.Tensor
 
     def select(self, index):
-        return Record(*(x[index] for x in self))
+        return FieldRecord(*(x[index] for x in self))
+
+    def local(self):
+        return torch.cat((self.shells, self.kin, self.A), -1)
 
 
 def stack_records(records):
-    return Record(*(torch.stack(xs, 1) for xs in zip(*records, strict=True)))
+    return FieldRecord(*(torch.stack(xs, 1) for xs in zip(*records, strict=True)))
 
 
 def _kinetic(v):
     return (v-v.mean(-2, True)).square().mean((-2, -1), keepdim=True)
 
 
+def _squash(x):
+    # Keep finite-precision saturation inside the open interval.
+    limit = 1-max(1e-6, torch.finfo(x.dtype).eps)
+    return x.tanh().clamp(-limit, limit)
+
+
 def _moments(h):
     left, right = h.tensor_split(2, dim=1)
     change = right.mean(1)-left.mean(1) if right.size(1) else torch.zeros_like(left[:, 0])
-    return torch.cat((h.mean(1), change), -1)
+    return _squash(torch.cat((h.mean(1), change), -1))
+
+
+def _motion(displacement, start, end):
+    d2 = displacement.square().sum(-1)
+    persistence = (F.normalize(start, dim=-1)*F.normalize(end, dim=-1)).sum(-1)
+    return torch.stack((displacement.norm(dim=-1), d2, persistence.clamp(-1, 1)), -1)
+
+
+def block_kin(path):
+    """Exact block observables when the physical history is available."""
+    q = path.q
+    d = image(q.diff(dim=1)).sum(1)*q.size(2)**(1/3)
+    values, density = deposit_cic(q[:, -1], _motion(d, path.v[:, 0], path.v[:, -1]))
+    return torch.cat((values, density), -1)
 
 
 class MZProjector(nn.Module):
-    """Encode a completed block. Neither filter sees a subsequent block."""
+    """Encode completed blocks using only observations up to the endpoint."""
     def __init__(self, cfg, level):
         super().__init__()
         self.cfg, self.level = cfg, level
-        self.psi = mlp(17+(4 if level == 1 else 19), min(64, cfg.hidden), 8)
+        self.psi = mlp(21 if level == 1 else 4*37, min(64, cfg.hidden), 8)
 
-    def _field(self, q, features):
+    def observations(self, path):
+        """One field per 0.1 ps lag. Bound edge workspace independently of history."""
+        q, v = path.q, path.v
         b, t, n, _ = q.shape
-        # Bound edge workspace during offline projection of long paths.
-        pieces = []
-        for frames in q.flatten(0, 1).split(max(1, 8192//n)):
-            _, _, r, w = geometry(frames, self.cfg)
-            pieces.append((w*radial_basis(r, self.cfg.cutoff)).sum(2))
-        radial = torch.cat(pieces).view(b, t, n, 17)
-        return _moments(self.psi(torch.cat((radial, features), -1)).tanh())
+        d = image(q.diff(dim=1)).cumsum(1)*n**(1/3)
+        motion = _motion(d, v[:, :1], v[:, 1:]).flatten(0, 1)
+        size = max(1, 8192//n)
+        fields = []
+        for x, u in zip(q[:, 1:].flatten(0, 1).split(size), motion.split(size), strict=True):
+            _, _, r, w = geometry(x, self.cfg)
+            shells = (w*radial_basis(r, self.cfg.cutoff)).sum(2)/(1+w.sum(2))
+            mean, density = deposit_cic(x, torch.cat((shells, u), -1))
+            fields.append(torch.cat((mean, density), -1))
+        return torch.cat(fields).unflatten(0, (b, t-1))
 
-    def forward(self, path):
+    def forward(self, path, *, kin=None):
         if self.level == 1:
             if path.q.size(1) != MESO+1:
-                raise ValueError("The first projection needs 17 consecutive physical frames")
-            q, v, L = path
-            dx = image(q.diff(dim=1))*q.size(2)**(1/3)
-            u = (v-v.mean(2, True))/_kinetic(v).clamp_min(1e-12).sqrt()
-            dist = dx.norm(dim=-1)
-            inputs = torch.stack((dist, u[:, 1:].norm(dim=-1), (dx*u[:, 1:]).sum(-1),
-                                  (u[:, 1:]*u[:, :-1]).sum(-1)), -1)
-            mu = torch.stack((dist.sum(1), dist.square().sum(1)), -1)
-            return Record(q[:, -1], dx.sum(1), mu, self._field(q[:, 1:], inputs),
-                          L[:, -1], _kinetic(v[:, -1]), (L[:, -1]/L[:, 0]).log())
-        if path.q.size(1) != MACRO//MESO:
-            raise ValueError("The second projection needs four consecutive meso records")
-        return self._aggregate(path)
+                raise ValueError("Expected 17 consecutive physical frames")
+            obs = self.observations(path)
+            shells, motion = obs[:, -1].split((17, 4), -1)
+            L = path.length
+            return FieldRecord(shells, motion, _moments(self.psi(obs)), L[:, -1],
+                               _kinetic(path.v[:, -1]), (L[:, -1]/L[:, 0]).log())
+        if path.shells.size(1) != MACRO//MESO:
+            raise ValueError("Expected four consecutive meso fields")
+        return self._aggregate(path, kin)
 
-    def _aggregate(self, w):
-        x = torch.cat((w.A, w.mu, w.D.norm(dim=-1, keepdim=True)), -1)
-        return Record(w.q[:, -1], w.D.sum(1), w.mu.sum(1), self._field(w.q, x),
-                      w.length[:, -1], w.K[:, -1], w.dlogL.sum(1))
+    def _aggregate(self, w, kin=None):
+        # A field-only history lacks cross-block displacement correlations.
+        # Compose in quadrature to retain E[distance]^2 <= E[distance^2].
+        # Physical and coupled histories supply exact unwrapped block moments.
+        if kin is None:
+            kin = torch.cat((w.kin[..., :1].norm(dim=1), w.kin[..., 1:2].sum(1),
+                             w.kin[..., 2:3].mean(1),
+                             w.kin[:, -1, ..., 3:]), -1)
+        latent = _moments(self.psi(shell_stencil(w.local())))
+        return FieldRecord(w.shells[:, -1], kin, latent, w.length[:, -1],
+                           w.K[:, -1], w.dlogL.sum(1))
 
     def init_macro_from_prefix(self, w0):
-        """One observed record at the initial boundary, no synthetic prehistory."""
-        return self._aggregate(stack_records([w0]))
+        return self._aggregate(stack_records([w0]), w0.kin)
 
 
-def _scalar(x, n):
-    return x.expand(-1, n, -1)
+def _features(w):
+    # Local scalar channels plus two global observables, broadcast over the grid.
+    globals_ = torch.cat((w.dlogL, w.K.clamp_min(1e-12).log()), -1)
+    return torch.cat((w.shells.log1p(), w.kin[..., :2].log1p(), w.kin[..., 2:], w.A,
+                      globals_[:, None, None].expand(*w.A.shape[:-1], 2)), -1)
 
 
-class TemporalOperator(nn.Module):
-    """Local Markov term, recurrent memory term and graph-correlated innovation."""
+class TemporalFieldOperator(nn.Module):
+    """Two isotropic periodic stencil layers and a gated local history integral."""
+    noise_width = 39
+
     def __init__(self, cfg, level):
         super().__init__()
         self.cfg, self.level = cfg, level
-        self.width = 24 if level == 1 else 32
-        h = max(16, min(cfg.hidden, 192))
-        self.node = mod(cfg, 22+8, h)
-        self.edge1, self.read1 = mod(cfg, 17+2*8, h), mod(cfg, h, 24+6)
-        self.edge2, self.read2 = mod(cfg, 17+2*24+3*6, h), mod(cfg, h, 1+6+6+24)
-        self.omega = mod(cfg, h+24, 24)
-        self.gamma = mod(cfg, self.width+4, 24)
-        self.filter = mod(cfg, 22+self.width+4, 2*self.width+4+20)
-        self.register_buffer("scales", torch.ones(3))
+        self.width = width = 32 if level == 1 else 48
+        h = max(32, min(cfg.hidden, 192))
+        self.filter = mod(cfg, 39+width, 2*width)
+        self.first = mod(cfg, 4*(39+8), h)
+        self.second = mod(cfg, 4*h, h)
+        self.omega = mod(cfg, h, 2*self.noise_width)
+        self.gamma = mod(cfg, 39+width, 2*self.noise_width)
+        self.correlation = nn.Parameter(torch.full((self.noise_width,), .25))
+        self.register_buffer("scales", torch.full((self.noise_width,), .05))
         with torch.no_grad():
-            self.read2.weight[:13].mul_(.05)
-            self.read2.bias[:13].zero_()
             for head in (self.omega, self.gamma):
                 head.weight.mul_(.05)
                 head.bias.zero_()
 
     @torch.no_grad()
     def calibrate_(self, path):
-        d = path.D[:, 1:].square().mean().sqrt()
+        local = path.local()
+        x = torch.cat((local[..., :19].log1p(), local[..., 19:]), -1)
+        step = x.diff(dim=1).flatten(0, -2).square().mean(0).sqrt()
         dl = path.dlogL[:, 1:].square().mean().sqrt()
         dk = path.K.clamp_min(1e-12).log().diff(dim=1).square().mean().sqrt()
-        self.scales.copy_(torch.stack((d, dl, dk)).clamp_min(1e-5))
-
-    def _features(self, w):
-        n = w.q.size(1)
-        return torch.cat((w.A, w.mu.log1p(), w.D.norm(dim=-1, keepdim=True),
-                          _scalar(w.dlogL, n), _scalar(w.K.clamp_min(1e-12).log(), n),
-                          _scalar((w.length/n**(1/3)).log(), n)), -1)
-
-    def _memory(self, m):
-        v = m[..., self.width:].unflatten(-1, (4, 3))
-        return torch.cat((m[..., :self.width], v.norm(dim=-1)), -1), v
+        self.scales.copy_(torch.cat((step, torch.stack((dl, dk)))).clamp(1e-5, 2.))
 
     def observe(self, w, m=None, z_law=None):
-        """The same causal filter consumes observed or realized records."""
         if m is None:
-            m = w.q.new_zeros(*w.q.shape[:2], self.width+12)
-        context, vectors = self._memory(m)
-        parts = self.filter(torch.cat((self._features(w), context), -1), z_law)
-        h, gate, vg, mix = parts.split((self.width, self.width, 4, 20), -1)
-        basis = torch.cat((bound(w.D).unsqueeze(-2), vectors), -2)
-        target = bound(mix.unflatten(-1, (4, 5)) @ basis)
-        return torch.cat((m[..., :self.width].lerp(h.tanh(), gate.sigmoid()),
-                          vectors.lerp(target, vg.sigmoid()[..., None]).flatten(-2)), -1)
+            m = w.A.new_zeros(*w.A.shape[:-1], self.width)
+        candidate, gate = self.filter(torch.cat((_features(w), m), -1), z_law).chunk(2, -1)
+        return m.lerp(candidate.tanh(), gate.sigmoid())
 
-    def _interaction(self, q, idx, node, eta, z_law):
-        """Two spatial passes. Only the edge networks use reduced precision."""
-        dr, r, weight, radial = geometry_from_idx(q, idx, self.cfg.cutoff)
-        unit = dr/r.clamp_min(1e-8)
-        ni = node[..., :8]
-        nj = gather(ni, idx)
-        pair = torch.cat((radial, ni[:, :, None].expand_as(nj), nj), -1)
-        amp = self.cfg.amp_bf16 and q.is_cuda and q.dtype == torch.float32
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp, cache_enabled=False):
-            first = F.silu(self.read1(F.silu(self.edge1(pair, z_law)), z_law)).to(q.dtype)
-        scalar, filt = (weight*first).split((24, 6), -1)
-        h1 = scalar.sum(2)
-        vectors = filt.transpose(-1, -2) @ unit
-
-        hj, vj = gather(h1, idx), gather(vectors, idx)
-        vi, axis = vectors[:, :, None], unit.unsqueeze(-2)
-        angular = torch.cat((radial, h1[:, :, None].expand_as(hj), hj, (vi*vj).sum(-1),
-                             (vi*axis).sum(-1), (vj*axis).sum(-1)), -1)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp, cache_enabled=False):
-            readout = self.read2(F.silu(self.edge2(angular, z_law)), z_law).to(q.dtype)
-        tau, alpha_i, alpha_j, edge_node = readout.split((1, 6, 6, 24), -1)
-        moment = (alpha_i[..., None]*vi+alpha_j[..., None]*vj).sum(-2)
-        pair_vec = weight*(moment+(tau-(moment*unit).sum(-1, True))*unit)
-        # Every directed edge contributes equal and opposite displacements,
-        # including when the neighbor list truncates one end of a pair.
-        incoming = torch.zeros_like(q).scatter_add_(1, idx.flatten(1)[..., None].expand(-1, -1, 3),
-                                                    pair_vec.flatten(1, 2))
-        corr = (weight*gather(eta, idx)).sum(2)/weight.square().sum(2).clamp_min(1.).sqrt()
-        return pair_vec.sum(2)-incoming, (edge_node*weight).sum(2), corr
-
-    def forward(self, w, m, p, z_law=None, *, noise=None, guidance=None):
-        q = w.q
-        b, n, _ = q.shape
-        if noise is None:
-            noise = q.new_empty(b, n+1, 23).normal_()
-        env = relative_controls(p, p[:, 4:5])
-        node = F.silu(self.node(torch.cat((self._features(w), env[:, None].expand(-1, n, -1)), -1), z_law))
-        idx = radius_graph(q, self.cfg.cutoff, self.cfg.max_neighbors)
-        eta = noise[:, :-1, :3]
-        if q.is_cuda and torch.is_grad_enabled():
-            # Keep the discrete graph, recompute wide edge tensors during backward.
-            pair, local, corr = checkpoint(self._interaction, q, idx, node, eta, z_law,
-                                           use_reentrant=False, preserve_rng_state=False)
-        else:
-            pair, local, corr = self._interaction(q, idx, node, eta, z_law)
-        omega = self.omega(torch.cat((node, local), -1), z_law)
-        context, vectors = self._memory(m)
-        gamma = self.gamma(context, z_law)
-        mix, coupling, raw_sigma, delta, rates = (omega+gamma).split((4, 1, 1, 16, 2), -1)
-        drift = pair+(mix.tanh()[..., None]*vectors).sum(-2)
-        eta = eta+coupling.tanh()*corr
-        sigma = F.softplus(raw_sigma)
-        ds, dl, dk = self.scales.unbind()
-        global_mu = rates.mean(1, True)
+    def forward(self, w, m, p, z_law=None, noise=None, guidance=None):
+        x = _features(w)
+        env = relative_controls(p, p[:, 4:5])[:, None, None, None].expand(*x.shape[:-1], 8)
+        h = F.silu(self.first(shell_stencil(torch.cat((x, env), -1)), z_law))
+        h = F.silu(self.second(shell_stencil(h), z_law))
+        coeff = self.omega(h, z_law)+self.gamma(torch.cat((x, m), -1), z_law)
+        drift, raw = coeff.chunk(2, -1)
         if guidance is not None:
-            shift, box, scale, da = guidance
-            drift = drift+shift
-            sigma = sigma*scale.exp()
-            global_mu = global_mu+box
-            delta = delta+da
-        D = ds*center(drift+sigma*eta)
-        aux = noise[:, :-1, 3:21]*sigma
-        A = (w.A+delta+.1*aux[..., :16]).tanh()
-        mu = (w.mu.log1p()+node[..., :2].tanh()+.1*aux[..., 16:]).clamp(0, 12).expm1()
-        globals_ = global_mu+sigma.mean(1, True)*noise[:, -1:, :2]
-        dlog = dl*globals_[..., :1]*p[:, None, 2:3]
-        K = w.K*(dk*globals_[..., 1:]).clamp(-1., 1.).exp()
-        return Record((q+D/n**(1/3)).remainder(1), D, mu, A, w.length*dlog.exp(), K, dlog)
+            drift = drift+guidance
+        if noise is None:
+            noise = torch.randn_like(drift)
+        corr = self.correlation.tanh()
+        eta = (noise+corr*face_average(noise))*torch.rsqrt(1+corr.square()/6)
+        mean, fluct = drift.tanh(), F.softplus(raw.clamp(-12., 4.))*eta
+        delta = self.scales[:-2]*(mean[..., :-2]+fluct[..., :-2])
+        # Average the global drift, retaining a unit-scale global innovation.
+        rates = mean[..., -2:].mean(SPATIAL)+fluct[..., -2:].mean(SPATIAL)*x.size(1)**1.5
+        dl, dk = (rates*self.scales[-2:]).unbind(-1)
+        dl = (.05*(dl/.05).tanh()*p[:, 2])[:, None, None]
+        dk = (.2*(dk/.2).tanh())[:, None, None]
+        positive = F.softplus(x[..., :19]+delta[..., :19], beta=512.).clamp_max(8.).expm1()
+        persistence = (torch.atanh(w.kin[..., 2:3].clamp(-.999999, .999999))+delta[..., 19:20]).tanh()
+        # A nonzero floor on each cell preserves total density even if all
+        # softplus outputs underflow in the same realization.
+        rho = F.softplus(1+w.kin[..., 3:4]+delta[..., 20:21], beta=16.)+1e-7
+        contrast = rho/rho.mean(SPATIAL, keepdim=True)-1
+        kin = torch.cat((positive[..., 17:], persistence, contrast), -1)
+        A = _squash(torch.atanh(w.A.clamp(-.999999, .999999))+delta[..., 21:])
+        return FieldRecord(positive[..., :17], kin, A, w.length*dl.exp(), w.K*dk.exp(), dl)
 
 
 class PlanBridge(nn.Module):
-    """Zero residual transport conditioned on spatial plans and persistent memories."""
+    """Condition a finer transition on changes of scalar fields only."""
     def __init__(self, cfg, atomic):
         super().__init__()
         self.atomic = atomic
-        h = min(cfg.hidden, 64)
-        # Each plan contributes its local scalars, residual vector norm, two
-        # box/kinetic coordinates and the invariant part of its memory.
-        self.net = mlp(21+32+(21+24 if atomic else 0), h, 8 if atomic else 24)
+        h = max(32, min(cfg.hidden, 128))
+        self.net = (mlp(37+32+21+48+2, h, 3) if atomic else
+                    mlp(4*(37+48)+3, h, TemporalFieldOperator.noise_width))
         with torch.no_grad():
             self.net[-1].weight.zero_()
             self.net[-1].bias.zero_()
 
-    def forward(self, q, plan2, m2, plan1=None, m1=None):
-        n = q.size(1)
-        def context(plan, m):
-            r = image(plan.q-q)*n**(1/3)
-            f = torch.cat((plan.A, plan.mu.log1p(), r.norm(dim=-1, keepdim=True),
-                           _scalar(plan.dlogL, n), _scalar(plan.K.clamp_min(1e-12).log(), n),
-                           m[..., :-12]), -1)
-            return f, bound(r), m[..., -12:].unflatten(-1, (4, 3))
+    def forward(self, current, plan2, m2, *, state=None, w=None, plan1=None, m1=None, s_dl=None):
+        if not self.atomic:
+            context = torch.cat((plan2.local()-current.local(), m2), -1)
+            global_delta = torch.cat(((plan2.length/current.length).log(),
+                                      plan2.K.clamp_min(1e-12).log()-current.K.clamp_min(1e-12).log(),
+                                      plan2.dlogL-current.dlogL), -1)
+            global_delta = global_delta[:, None, None].expand(*context.shape[:-1], 3)
+            return self.net(torch.cat((shell_stencil(context), global_delta), -1)).tanh()
 
-        x, r, v = context(plan2, m2)
-        if self.atomic:
-            y, s, u = context(plan1, m1)
-            x = torch.cat((x, y), -1)
-            basis = torch.cat((r[..., None, :], s[..., None, :], v+u), -2)
-        else:
-            basis = torch.cat((r[..., None, :], v), -2)
-        out = self.net(x).tanh()
-        nv = basis.size(-2)
-        drift = center((out[..., :nv, None]*basis).sum(-2))
-        if self.atomic:
-            return drift/STEP_PS, out[..., 6:7].mean(1), out[..., 7:8]
-        return drift, out[..., 5:7].mean(1, True), out[..., 7:8], out[..., 8:]
+        context = torch.cat((plan1.local()-w.local(), m1, plan2.shells-current.shells,
+                             plan2.kin-current.kin, m2), -1)
+        local = gather_cic(state.q, context)
+        strain = (torch.cat((plan1.length, plan2.length), -1)/state.length).log()
+        x = torch.cat((local, strain.expand(-1, local.size(1), -1)), -1)
+        tilt, dl, sigma = _squash(self.net(x)).split(1, -1)
+        return .12*tilt, (1.5*s_dl/STEP_PS)*dl.mean(1), .20*sigma
 
 
 class HMZPhaseWM(nn.Module):
-    version = "9.0-HMZ-PhaseWM"
+    version = "9.1-HMZ-PhaseWM"
 
     def __init__(self, cfg=PhaseConfig(), *, e0=None):
         super().__init__()
@@ -258,7 +284,7 @@ class HMZPhaseWM(nn.Module):
             raise ValueError("HMZ requires 17 prefix frames at 0.1 ps")
         self.e0 = PhaseOperator(cfg) if e0 is None else e0
         self.pi1, self.pi2 = MZProjector(cfg, 1), MZProjector(cfg, 2)
-        self.e1, self.e2 = TemporalOperator(cfg, 1), TemporalOperator(cfg, 2)
+        self.e1, self.e2 = TemporalFieldOperator(cfg, 1), TemporalFieldOperator(cfg, 2)
         self.b0, self.b1 = PlanBridge(cfg, True), PlanBridge(cfg, False)
 
     @property
@@ -268,128 +294,28 @@ class HMZPhaseWM(nn.Module):
     def init_macro_from_prefix(self, w0):
         return self.pi2.init_macro_from_prefix(w0)
 
-    def guided_step(self, state, p, noise, z, plan1, m1, plan2, m2, *, checkpointed=False):
-        guide = self.b0(state.q, plan2, m2, plan1, m1)
-        return self.e0.step(state, p, noise, z, guidance=guide, calibrate_noise=True,
-                            checkpointed=checkpointed)
+    def atomic_guidance(self, state, w, plan1, m1, c, plan2, m2):
+        return self.b0(c, plan2, m2, state=state, w=w, plan1=plan1, m1=m1, s_dl=self.e0.s_dl)
 
-    def atomic_block(self, s, p, z, plan1, m1, plan2, m2, *, steps=MESO, generator=None):
-        """Keep the original atomic state across plan boundaries."""
-        states = [s]
+    def atomic_block(self, s, p, z, w, plan1, m1, c, plan2, m2, *, steps=MESO, generator=None,
+                     return_trust=False):
+        """Keep atomic memory across blocks. Re-interpolate the plan at every step."""
+        states, costs = [s], []
         for _ in range(steps):
             eps = s.q.new_empty(len(s.q), s.q.size(1)+1, self.e0.noise_width).normal_(generator=generator)
-            s = self.guided_step(s, p, eps, z, plan1, m1, plan2, m2,
-                                 checkpointed=torch.is_grad_enabled())
+            guide = self.atomic_guidance(s, w, plan1, m1, c, plan2, m2)
+            if return_trust:
+                tilt, dl, sigma = guide
+                dl_norm = dl*STEP_PS/(1.5*self.e0.s_dl)
+                costs.append((tilt.square()+sigma.square()).mean()+dl_norm.square().mean())
+            s = self.e0.step(s, p, eps, z, guidance=guide, calibrate_noise=True,
+                             checkpointed=torch.is_grad_enabled())
             states.append(s)
-        return states
-
-    def spacing_floor(self, origin):
-        # [B,1,1] broadcasts over particles without mixing parent trajectories.
-        nearest = _nearest(origin.q, self.cfg)[1].amin(1, True)
-        return (.90*nearest).clamp_max(.77/origin.q.size(1)**(1/3))
-
-    def polish(self, previous, proposal, l_ref, z, floor):
-        """Relax with the learned field, then enforce a prefix-derived spacing bound."""
-        q, L = proposal.q, proposal.length
-        scale = q.size(1)**(1/3)
-        idx = self.e0.field.skin_graph(q)
-        # Recompute one large edge field at a time in a 15-step backward pass.
-        def evaluate(fn, *args, **kwargs):
-            if q.is_cuda and torch.is_grad_enabled():
-                return checkpoint(fn, *args, **kwargs, use_reentrant=False, preserve_rng_state=False)
-            return fn(*args, **kwargs)
-
-        for _ in range(5):
-            a = evaluate(self.e0.field.conservative_forces, q, L, l_ref, None, z, idx=idx)
-            step_disp = .035*bound((.5*STEP_PS**2*a/L)*scale)/scale
-            q = (q+center(step_disp)).remainder(1)
-        D = evaluate(self._separate, previous.q, proposal.q, proposal.D, q, floor)
-        return proposal._replace(q=(previous.q+D/scale).remainder(1), D=D)
-
-    def _separate(self, previous, proposed, motion, q, floor):
-        n = q.size(1)
-        # Relax simultaneous contacts, reusing candidates within each sweep.
-        # A small solver margin prevents roundoff from reactivating a constraint.
-        for _ in range(3):
-            # Request nearest ranks so an overflowing tile cannot discard close pairs.
-            idx = radius_graph(q, self.cfg.cutoff, 32, min_neighbors=1)
-            for _ in range(8):
-                dr = image(gather(q, idx)-q[:, :, None])
-                r = dr.norm(dim=-1, keepdim=True)
-                # Exclude padded self edges before dividing. A zero displacement
-                # multiplied by a large reciprocal would corrupt the backward pass.
-                active = (r > 0) & (r < 1.01*floor[:, None])
-                depth = (1.01*floor[:, None]-r).masked_fill(~active, 0)
-                correction = dr*(depth/r.masked_fill(~active, 1))
-                q = (q-.5*center(correction.sum(2))).remainder(1)
-        # Limit only sites still in contact to half their previous clearance.
-        atom_safe = _nearest(q, self.cfg)[1] >= floor
-        corrected = motion+image(q-proposed)*n**(1/3)
-        clearance = (_nearest(previous, self.cfg)[1]-floor).relu()*n**(1/3)
-        scale = (.5*clearance/corrected.norm(dim=-1, keepdim=True).clamp_min(1e-8)).clamp_max(1)
-        limited = corrected*scale
-        atom_safe = _resolve_contacts(q, previous+limited/n**(1/3), floor, atom_safe, self.cfg)
-        return center(torch.where(atom_safe, corrected, limited))
-
-
-def _nearest(q, cfg):
-    idx = radius_graph(q, cfg.cutoff, 1, min_neighbors=1)
-    dr = image(gather(q, idx).squeeze(2)-q)
-    return dr, dr.norm(dim=-1, keepdim=True)
-
-
-if HAS_TRITON:
-    import triton
-    import triton.language as tl
-
-    @triton.jit
-    def _contact_mask(Q, Backup, Floor, Safe, Out, N: tl.constexpr, WIDTH: tl.constexpr):
-        # One program per parent. The usual all-safe path never enters the
-        # loop and never reads the mask back to the host.
-        b = tl.program_id(0)
-        i = tl.arange(0, WIDTH)
-        row = b*N+i
-        keep = tl.load(Safe+row, i < N, other=0) != 0
-        pending = (i < N) & ~keep
-        radius = tl.load(Floor+b)
-        j = tl.min(tl.where(pending, i, N), axis=0)
-        while j < N:
-            d2 = tl.full((WIDTH,), 0., tl.float32)
-            for c in tl.static_range(3):
-                dx = tl.load(Q+3*row+c, i < N, other=0.) - tl.load(Backup+3*(b*N+j)+c)
-                dx -= tl.floor(dx+.5)
-                d2 += dx*dx
-            hit = keep & (d2 < radius*radius)
-            pending = (pending & (i != j)) | hit
-            keep = keep & ~hit
-            j = tl.min(tl.where(pending, i, N), axis=0)
-        tl.store(Out+row, keep, i < N)
-
-
-@torch.no_grad()
-def _resolve_contacts(q, backup, floor, safe, cfg):
-    """A fallback can occupy another atom's destination. Only propagate actual conflicts."""
-    b, n, _ = q.shape
-    if HAS_TRITON and q.is_cuda and q.dtype == torch.float32 and n <= 8192:
-        result = torch.empty_like(safe, memory_format=torch.contiguous_format)
-        radius = floor.expand(b, 1, 1).contiguous()
-        with torch.cuda.device(q.device):
-            _contact_mask[(b,)](q.contiguous(), backup.contiguous(), radius,
-                                safe.contiguous(), result, n, triton.next_power_of_2(n))
-        return result
-    # Fallback positions are mutually safe by the half-clearance bound.
-    # Each iteration either finishes or removes at least one proposal.
-    while not safe.all():
-        mixed = torch.where(safe, q, backup)
-        keep = safe & (_nearest(mixed, cfg)[1] >= floor)
-        if torch.equal(keep, safe):
-            break
-        safe = keep
-    return safe
+        return (states, torch.stack(costs).mean()) if return_trust else states
 
 
 class HierarchicalSimulator:
-    """Steps count returned frames. Plans are replaced by observations after each block."""
+    """Return physical frames for micro/coupled and future FieldRecords for meso/macro."""
     strides = dict(micro=1, meso=MESO, macro=MACRO, coupled=1)
 
     def __init__(self, model, mode="coupled", graphs=True):
@@ -409,7 +335,10 @@ class HierarchicalSimulator:
             return self.atomic(q, v, box, steps, draws, seed=seed, protocol=protocol, z_law=z_law)
 
         model = self.model
+        if protocol is None:
+            protocol = getattr(model.e0, "checkpoint_protocol", None)
         p = controls(protocol, q)
+        box = box_sides(box, q)
         z = model.e0.encode_law(q, v, box, p) if z_law is None and model.cfg.multi_law else z_law
         if z is not None:
             z = torch.as_tensor(z, device=q.device, dtype=q.dtype).expand(len(q), model.cfg.z_law_dim)
@@ -417,14 +346,11 @@ class HierarchicalSimulator:
         prefix = physical_path(q, v, box)
         w = model.pi1(prefix).select(torch.arange(len(q), device=q.device).repeat_interleave(draws))
         rng = torch.Generator(device=q.device).manual_seed(seed+int(self.mode == "coupled"))
-        ref = prefix.length[:, 0].repeat_interleave(draws, 0)
-        floor = model.spacing_floor(w)
         p = p.repeat_interleave(draws, 0)
-        m1 = m2 = None
         frames = []
 
         def innovation():
-            return q.new_empty(len(w.q), w.q.size(1)+1, 23).normal_(generator=rng)
+            return w.A.new_empty(*w.A.shape[:-1], TemporalFieldOperator.noise_width).normal_(generator=rng)
 
         if self.mode in ("macro", "meso"):
             op, current = ((model.e2, model.init_macro_from_prefix(w)) if self.mode == "macro"
@@ -432,37 +358,33 @@ class HierarchicalSimulator:
             memory = None
             for _ in range(steps):
                 memory = op.observe(current, memory, z)
-                proposed = op(current, memory, p, z, noise=innovation())
-                current = model.polish(current, proposed, ref, z, floor)
-                vel = center(torch.empty_like(current.q).normal_(generator=rng))
-                vel = vel*(current.K/_kinetic(vel).clamp_min(1e-12)).sqrt()
-                frames.append((current.q*current.length, vel, current.length[:, 0].expand(-1, 3)))
+                current = op(current, memory, p, z, noise=innovation())
+                frames.append(current)
+            result = stack_records(frames)
         else:
             s = model.e0.initialize(*(x.repeat_interleave(draws, 0) for x in (q, v, box)), protocol=p)
-            # Coupled and micro modes use common atomic noise for the same seed.
             atomic_rng = torch.Generator(device=q.device).manual_seed(seed)
             c = model.init_macro_from_prefix(w)
+            m1 = m2 = None
             while len(frames) < steps:
                 m2 = model.e2.observe(c, m2, z)
                 plan2 = model.e2(c, m2, p, z, noise=innovation())
-                plan2 = model.polish(c, plan2, ref, z, floor)
-                realized = []
+                realized, history = [], [s]
                 for _ in range(MACRO//MESO):
                     m1 = model.e1.observe(w, m1, z)
-                    plan1 = model.e1(w, m1, p, z, noise=innovation(),
-                                     guidance=model.b1(w.q, plan2, m2))
-                    plan1 = model.polish(w, plan1, ref, z, floor)
-                    states = model.atomic_block(s, p, z, plan1, m1, plan2, m2,
+                    plan1 = model.e1(w, m1, p, z, noise=innovation(), guidance=model.b1(w, plan2, m2))
+                    states = model.atomic_block(s, p, z, w, plan1, m1, c, plan2, m2,
                                                 steps=min(MESO, steps-len(frames)), generator=atomic_rng)
                     s = states[-1]
                     frames.extend(map(state_to_physical, states[1:]))
                     if len(frames) == steps:
                         break
+                    history.extend(states[1:])
                     w = model.pi1(state_path(states))
                     realized.append(w)
                 if len(frames) < steps:
-                    c = model.pi2(stack_records(realized))
-        result = tuple(torch.stack(items, 1) for items in zip(*frames))
+                    c = model.pi2(stack_records(realized), kin=block_kin(state_path(history)))
+            result = tuple(torch.stack(items, 1) for items in zip(*frames))
         if not all(x.isfinite().all() for x in result):
             raise FloatingPointError("Nonfinite hierarchical trajectory")
         return result

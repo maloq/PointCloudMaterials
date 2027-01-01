@@ -18,6 +18,11 @@ def _frequencies(width, device, dtype):
         return torch.cat((base/4, base, 4*base), 1).to(device=device, dtype=dtype)
 
 
+def _rff_mean(phi):
+    angles = phi @ _frequencies(phi.size(-1), phi.device, phi.dtype)
+    return torch.cat((angles.cos().mean(-2), angles.sin().mean(-2)), -1)
+
+
 def _patches(q, features, idx, cutoff):
     dr, r, w = _distances(q, idx, cutoff)
     degree = w.sum(2)
@@ -29,9 +34,7 @@ def _patches(q, features, idx, cutoff):
         f = (f+(w*gather(f, idx)).sum(2))/(1+degree)
         hops.append(f)
     contrast = (hops[1]-hops[0]).norm(dim=-1, keepdim=True)
-    phi = torch.cat((*hops, contrast), -1)
-    angles = phi @ _frequencies(phi.size(-1), phi.device, phi.dtype)
-    return torch.cat((angles.cos().mean(1), angles.sin().mean(1)), -1)
+    return _rff_mean(torch.cat((*hops, contrast), -1))
 
 
 def patch_embedding(q, features, cfg=PhaseConfig()):
@@ -53,39 +56,71 @@ def patch_embedding(q, features, cfg=PhaseConfig()):
     return torch.cat(out)
 
 
+@lru_cache(maxsize=32)
+def _frequency_shells(g, device, dtype):
+    """Average over wavevectors of equal squared norm, including the DC shell."""
+    with torch.inference_mode(False):
+        k = torch.arange(g, device="cpu")
+        k2 = torch.minimum(k, g-k).square()
+        r2 = (k2[:, None, None]+k2[None, :, None]+k2).flatten()
+        mask = (r2.unique()[:, None] == r2).to(dtype)
+        return (mask/mask.sum(1, True)).to(device)
+
+
+def _field_features(path):
+    from .hierarchy import face_average
+
+    b, t, g = path.shells.shape[:3]
+    if t < 2:
+        raise ValueError("Include the conditioning field and at least one future field")
+    physical = torch.cat((path.shells, path.kin), -1)
+    fields = torch.cat((physical, path.A), -1)
+    u = fields[:, 1:]
+    u1 = face_average(u)
+    contrast = (u1-u).norm(dim=-1, keepdim=True)
+    change = fields.diff(dim=1)
+    patches = torch.cat((u, u1, face_average(u1), contrast, change), -1)
+    pooled = _rff_mean(patches.flatten(2, 4))
+
+    x = physical[:, 1:]
+    std, mean = torch.std_mean(x, dim=(2, 3, 4), correction=0)
+    # Normalize Fourier amplitudes by cell count. Compress the dynamic range
+    # of the averaged powers so large displacements do not saturate the kernel.
+    work = x if x.dtype == torch.float64 else x.float()
+    power = torch.fft.fftn(work, dim=(-4, -3, -2), norm="forward").abs().square()
+    spectrum = _frequency_shells(g, power.device, power.dtype) @ power.flatten(2, 4)
+    spatial = torch.cat((pooled, mean, std, spectrum.flatten(-2).log1p()), -1)
+    log_l = path.length.reshape(b, t).clamp_min(1e-12).log()
+    log_k = path.K.reshape(b, t).clamp_min(1e-12).log()
+    global_path = torch.stack((log_l, log_k, path.dlogL.reshape(b, t)), -1)[:, 1:]
+    return change[:, 0], spatial, global_path
+
+
 def _encode(path, cfg):
     if isinstance(path, torch.Tensor):
         return (path.reshape(-1, 1) if path.ndim < 2 else path,)
+    if hasattr(path, "shells"):
+        return _field_features(path)
     b, t, n, _ = path.q.shape
     if t < 2:
         raise ValueError("Include the conditioning frame and at least one future frame")
     dq = image(path.q.diff(dim=1))*n**(1/3)
-    if hasattr(path, "D"):
-        kinetic = path.K.reshape(b, t)
-        aligned = torch.cat((path.D[:, 1:], path.A.diff(dim=1), path.mu[:, 1:]), -1)
-        # Include the observed endpoints even when D includes periodic windings.
-        joint = torch.cat((dq, aligned), -1)
-        vector = path.D
-        local = torch.cat((path.mu[:, 1:], path.A[:, 1:]), -1)
-    else:
-        kinetic = path.v.square().mean((2, 3))
-        scale = kinetic[:, :1].clamp_min(1e-12).sqrt()
-        vector = path.v/scale[:, :, None, None]
-        joint = aligned = torch.cat((dq, vector.diff(dim=1)), -1)
-        local = torch.cat((dq.norm(dim=-1, keepdim=True),
-                           vector[:, 1:].norm(dim=-1, keepdim=True)), -1)
+    kinetic = path.v.square().mean((2, 3))
+    scale = kinetic[:, :1].clamp_min(1e-12).sqrt()
+    vector = path.v/scale[:, :, None, None]
+    joint = torch.cat((dq, vector.diff(dim=1)), -1)
+    local = torch.cat((dq.norm(dim=-1, keepdim=True),
+                       vector[:, 1:].norm(dim=-1, keepdim=True)), -1)
 
     log_l = path.length.reshape(b, t).log()
     log_k = (kinetic+1e-12).log()
     global_path = torch.stack((log_l[:, 1:], log_k[:, 1:]), -1)
-    if hasattr(path, "D"):
-        global_path = torch.cat((global_path, path.dlogL[:, 1:].reshape(b, t-1, 1)), -1)
     # Autocorrelations are computed before pooling, along each particle's path.
     corr = (vector[:, 1:]*vector[:, :-1]).mean(-1, keepdim=True)
     origin = (vector[:, 1:]*vector[:, :1]).mean(-1, keepdim=True)
     descriptors = torch.cat((local, corr, origin), -1)
     patches = patch_embedding(path.q[:, 1:].flatten(0, 1), descriptors.flatten(0, 1), cfg)
-    return joint, aligned[:, 0], patches.view(b, t-1, -1), global_path
+    return joint, joint[:, 0], patches.view(b, t-1, -1), global_path
 
 
 def _distance(d2):
@@ -94,11 +129,14 @@ def _distance(d2):
 
 
 def _kernel_distance(x, y):
-    # A Gaussian on the complete, invertible increment representation is
-    # characteristic conditional on the common origin. A finite Fourier map
-    # alone would identify only a projection of the trajectory distribution.
     if len(x) == 1:
         return _distance((x[0]-y[0]).square().flatten(1).mean(1))
+    if len(x) == 3:
+        # A joint Gaussian kernel retains cross-time and cross-feature dependence.
+        # Only the first increment is matched at corresponding cell indices.
+        first, spatial, macro = ((u-v).square().flatten(1).mean(1) for u, v in zip(x, y, strict=True))
+        h = x[1].size(1)
+        return _distance((first+h*(spatial+macro))/(1+2*h))
     h = x[0].size(1)
     full, first, patches, macro = ((u-v).square() for u, v in zip(x, y, strict=True))
     global_dist = macro.mean((1, 2))
@@ -129,10 +167,12 @@ def kernel_gram(paths, *, cfg=PhaseConfig()):
 
 
 def multiscale_kernel_score(draw_a, draw_b, target, *, cfg=PhaseConfig(), per_window=False):
-    """Strictly proper two-draw score on physical paths, temporal records or tensors.
+    """Strictly proper two-draw score for the joint law of encoded observations.
 
     Physical paths and stacked records include the same frame zero. Draws must
     be conditionally independent. Expected excess score equals squared MMD.
+    After the first field increment, only spatially invariant features enter
+    the score, so it cannot identify locations discarded by that projection.
     """
     a, b, y = (_encode(x, cfg) for x in (draw_a, draw_b, target))
     score = _kernel_distance(a, y)+_kernel_distance(b, y)-_kernel_distance(a, b)

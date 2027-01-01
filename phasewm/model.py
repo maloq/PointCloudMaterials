@@ -508,8 +508,8 @@ class PhaseOperator(nn.Module):
              calibrate_noise=False, checkpointed=False, guidance=None):
         """Explicit substeps use the base tick for probes or span 0.1 ps with full_step.
 
-        Guidance supplies centered reduced velocity and log-side rates per ps,
-        plus a log multiplier for local noise. It only acts on the outer flows.
+        Guidance modulates the local conservative direction, log-side rate
+        and innovation scale. It only acts on the outer flows.
         """
         s = state
         k = self.cfg.substeps if substeps is None else substeps
@@ -533,7 +533,7 @@ class PhaseOperator(nn.Module):
         global_eps = noise[:, -1]
         dl_rate = None
         if guidance is not None:
-            dv_rate, dl_rate, sigma_log = guidance
+            force_tilt, dl_rate, sigma_log = guidance
             gain = sigma_log.exp()
 
         def evaluate(fn, *args, **kwargs):
@@ -543,10 +543,11 @@ class PhaseOperator(nn.Module):
                 return checkpoint(fn, *args, **kwargs, use_reentrant=False, preserve_rng_state=False)
             return fn(*args, **kwargs)
 
-        def kick(drift, eps):
+        def kick(drift, eps, conservative):
             sigma = drift.sigma_v if calibrate_noise else drift.sigma_v.detach()
             diss = drift.dissipative
             if guidance is not None:
+                dv_rate = center(force_tilt*bound(conservative))
                 diss, sigma = diss+dv_rate, sigma*gain
             return (.5*tau)*diss+math.sqrt(.5*tau)*center(sigma*center(eps))
 
@@ -555,7 +556,7 @@ class PhaseOperator(nn.Module):
         start = evaluate(self.field, s, env, z_law, idx)
         v, _ = self._reservoirs(s, s.v, self._summary(env, start.pressure, s, s.v), p, z_law,
                                 global_eps[:, :1], tau/2, calibrate_noise=calibrate_noise)
-        v = v+kick(start, local1)
+        v = v+kick(start, local1, start.conservative)
         accel = start.conservative
         for j in range(1, k+1):
             v = v+(.5*dt)*accel
@@ -573,7 +574,7 @@ class PhaseOperator(nn.Module):
         m = end.memory
         if self.cfg.use_memory and not full_step and k < self.cfg.substeps:
             m = s.m.lerp(m, k/self.cfg.substeps)
-        v, length = self._reservoirs(s, v+kick(end, local2), self._summary(env, end.pressure, s, v), p, z_law,
+        v, length = self._reservoirs(s, v+kick(end, local2, accel), self._summary(env, end.pressure, s, v), p, z_law,
                                      global_eps[:, 1:3], tau/2, tau, calibrate_noise=calibrate_noise,
                                      dl_rate=dl_rate)
         return s._replace(q=q, v=v, m=m, length=length, dl=(length/s.length).log())
