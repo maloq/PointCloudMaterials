@@ -1,4 +1,4 @@
-"""HMZ-PhaseWM v9.1. Train and evaluate periodic fields and conditional atomic paths."""
+"""HMZ-PhaseWM v9.2. Train and evaluate periodic fields and conditional atomic paths."""
 import argparse
 from contextlib import closing, nullcontext
 from dataclasses import asdict
@@ -13,6 +13,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 from torch.nn import functional as F
+from torch.utils import _pytree as pytree
 
 from phasewm import (STEP_PS, PhaseConfig, ProtocolControl, HMZPhaseWM, HierarchicalSimulator,
                      multiscale_kernel_score, physical_path, state_path)
@@ -91,11 +92,18 @@ def temporal_draw(model, level, target, p, z, *, memory=None, conditioning=None)
     return stack_records(path)
 
 
-def _proper(model, sample, target, *, scales=None):
-    return multiscale_kernel_score(sample(), sample(), target, cfg=model.cfg, scales=scales)
+def _twice(*args):
+    """Draw-major batching of conditioning tensors, preserving optional inputs."""
+    return pytree.tree_map_only(torch.Tensor, lambda t: torch.cat((t, t)), args)
 
 
-def _projection_loss(model, stage, data, rows, meso, rng, device):
+def _pair_score(model, draws, truth, scales=None):
+    b = len(truth[0])
+    return multiscale_kernel_score(draws.select(slice(None, b)), draws.select(slice(b, None)),
+                                   truth, cfg=model.cfg, scales=scales)
+
+
+def _projection_loss(model, stage, data, rows, meso, rng, device, *, update=1):
     # The disposable decoder predicts all subsequent observations, including
     # every 0.1 ps frame for the first projection. It is never a rollout input.
     if stage == "B1":
@@ -104,7 +112,10 @@ def _projection_loss(model, stage, data, rows, meso, rng, device):
         state = model.pi1(_at(path, slice(0, MESO+1)))
         target = model.pi1.observations(_at(path, slice(MESO, None)))
     else:
-        start = int(rng.integers(meso.A.size(1)-4))
+        # Reserve one in every four updates for short histories, including
+        # update one. All other updates can draw from the full set of origins.
+        count = meso.A.size(1)-4
+        start = int(rng.integers(min(3, count) if update % 4 == 1 else count))
         path = meso.select(rows)
         state = (model.pi2(_at(path, slice(start-3, start+1))) if start >= 3
                  else model.init_macro_from_prefix(_at(path, start)))
@@ -112,7 +123,9 @@ def _projection_loss(model, stage, data, rows, meso, rng, device):
         target = torch.cat((future.shells, future.kin), -1)
     target = target.movedim(1, -2).flatten(-2)
     loc, raw = model.predictor(state.A).chunk(2, -1)
-    return _proper(model, lambda: loc+F.softplus(raw)*torch.randn_like(loc), target)
+    noise = loc.new_empty(2, *loc.shape).normal_()
+    a, b = loc+F.softplus(raw)*noise
+    return multiscale_kernel_score(a, b, target, cfg=model.cfg)
 
 
 def _atomic_window(model, data, rows, rng, device, horizon):
@@ -141,25 +154,32 @@ def _live_forks(model, data, rows, paths, rng, device, oracle, bucket, args, upd
             state, p, z = state.select(keep), p[keep], None if z is None else z[keep]
         a, b = ex._replicas(md.path, keep)
         probe_a, probe_b = ex._replicas(md.probe_path, keep)
-        live, observed = phase_loss(model.e0, state, a, paths["scales"], p, z, paired=b,
-                                    probe_substeps=args.probe_substeps, probe_target=probe_a,
-                                    probe_paired=probe_b, defer_ema=True)
-        weight = local/total
-        bucket.record("live", live, weight)
-        bucket.observed.add_(observed, alpha=weight)
-        bucket.backward(weight*live)
+        with ex._eager_for_partial_batch(model.e0, local != len(rows)):
+            live, observed = phase_loss(model.e0, state, a, paths["scales"], p, z, paired=b,
+                                        probe_substeps=args.probe_substeps, probe_target=probe_a,
+                                        probe_paired=probe_b, defer_ema=True)
+            weight = local/total
+            bucket.record("live", live, weight)
+            bucket.observed.add_(observed, alpha=weight)
+            bucket.backward(weight*live)
     return total
 
 
-def _loss(model, stage, data, rows, paths, update, rng, device):
+def _loss(model, stage, data, rows, paths, update, rng, device, *, bridge_steps=2):
     if stage.startswith("B"):
-        return _projection_loss(model, stage, data, rows, paths.get("meso"), rng, device)
+        return _projection_loss(model, stage, data, rows, paths.get("meso"), rng, device, update=update)
     if stage == "A":
         h = min(model.cfg.max_h, data["q"].size(1)-ex.HISTORY)
         s, p, z, target = _atomic_window(model, data, rows, rng, device, h)
         return phase_loss(model.e0, s, target, paths["scales"], p, z)
 
-    prefix, p, z = batch_context(model, data, rows, device)
+    # E0 is frozen throughout C, D and E. Encode each 17-frame prefix once.
+    if "context" not in paths:
+        with torch.no_grad():
+            prefix, controls, codes = batch_context(model, data, np.arange(len(data["q"])), device)
+            paths["context"] = prefix[2][:, 0], controls, codes
+    l_ref, controls, codes = paths["context"]
+    p, z = controls[rows], None if codes is None else codes[rows]
 
     if stage == "D":
         # Alternate full 96 ps paths and phase-shifted origins using only complete blocks.
@@ -168,7 +188,8 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
         if shift not in paths:
             paths[shift] = macro_path(model, paths["meso"], shift, data=data)
         target = paths[shift].select(rows)
-        return _proper(model, lambda: temporal_draw(model, 2, target, p, z), target, scales=model.e2.scales)
+        draws = temporal_draw(model, 2, *_twice(target, p, z))
+        return _pair_score(model, draws, target, model.e2.scales)
 
     meso = paths["meso"].select(rows)
     if stage == "C":
@@ -176,7 +197,9 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
         j = int(rng.integers(meso.A.size(1)-h))
         target = _at(meso, slice(j, j+h+1))
         m = _history(model.e1, meso, j, z)
-        return _proper(model, lambda: temporal_draw(model, 1, target, p, z, memory=m), target, scales=model.e1.scales)
+        both, p, z, m = _twice(target, p, z, m)
+        draws = temporal_draw(model, 1, both, p, z, memory=m)
+        return _pair_score(model, draws, target, model.e1.scales)
 
     # Alternate generated and observed plans. Each stochastic forecast gets
     # its own plans, but the two bridges within a draw share the macro plan.
@@ -189,28 +212,27 @@ def _loss(model, stage, data, rows, paths, update, rng, device):
     target = _at(meso, slice(j, j+5))
     m = _history(model.e1, meso, j, z)
     offset = int(rng.integers(4))
-    w = _at(target, offset)
     m1 = m
     for t in range(offset+1):
         m1 = model.e1.observe(_at(target, t), m1, z)
-    block = _block(data, rows, (j+offset)*MESO, 2*MESO+1, device)
-    s = model.e0.initialize(*(x[:, :ex.HISTORY] for x in block), protocol=p, l_ref=prefix[2][:, 0])
-    observed = physical_path(*(x[:, MESO:] for x in block))
+    sub_offset = int(rng.integers(MESO-bridge_steps+1))
+    block = _block(data, rows, (j+offset)*MESO+sub_offset, ex.HISTORY+bridge_steps, device)
+    s = model.e0.initialize(*(x[:, :ex.HISTORY] for x in block), protocol=p, l_ref=l_ref[rows])
+    observed = physical_path(*(x[:, ex.HISTORY-1:] for x in block))
 
-    def sample():
-        plan2 = model.e2(c, m2, p, z) if generated else _at(macro, k+1)
-        fields = temporal_draw(model, 1, target, p, z, memory=m, conditioning=(plan2, m2))
-        if generated:
-            plan1 = model.e1(w, m1, p, z, guidance=model.b1(w, plan2, m2))
-        else:
-            plan1 = _at(target, offset+1)
-        states, cost = model.atomic_block(s, p, z, w, plan1, m1, c, plan2, m2, return_trust=True)
-        return fields, state_path(states), cost
+    # Duplicate conditioning only. Each half draws independent field and atomic noise.
+    s, p, z, c, m2, m, m1, both = _twice(s, p, z, c, m2, m, m1, target)
+    plan2 = model.e2(c, m2, p, z) if generated else _twice(_at(macro, k+1))[0]
+    fields = temporal_draw(model, 1, both, p, z, memory=m, conditioning=(plan2, m2))
+    w = _at(both, offset)
+    plan1 = (model.e1(w, m1, p, z, guidance=model.b1(w, plan2, m2)) if generated
+             else _at(both, offset+1))
+    states, cost = model.atomic_block(s, p, z, w, plan1, m1, c, plan2, m2,
+                                      steps=bridge_steps, return_trust=True)
 
-    a, b = sample(), sample()
-    bridge1 = multiscale_kernel_score(a[0], b[0], target, cfg=model.cfg, scales=model.e1.scales)
-    bridge0 = multiscale_kernel_score(a[1], b[1], observed, cfg=model.cfg)
-    return bridge1+bridge0+.02*(a[2]+b[2])/2
+    bridge1 = _pair_score(model, fields, target, model.e1.scales)
+    bridge0 = _pair_score(model, state_path(states), observed)
+    return bridge1+bridge0+.02*cost
 
 
 def _broadcast(module):
@@ -244,6 +266,9 @@ def train(model, data, device, args):
     batch_long = getattr(args, "batch_long", None) or args.batch
     micro_batch_long = getattr(args, "micro_batch_long", None) or args.micro_batch
     proj_updates = getattr(args, "proj_updates", None) or args.updates
+    field_updates = args.field_updates or args.updates
+    budgets = dict(A=args.updates, B1=proj_updates, B2=proj_updates, C=field_updates,
+                   D=field_updates, E=args.bridge_updates)
     if min(args.batch, batch_long) < world:
         raise ValueError("Both --batch and --batch-long must cover all ranks")
     data = ex._training_bank(data, device)
@@ -264,7 +289,8 @@ def train(model, data, device, args):
     summary = dict(version=model.version, config=asdict(model.cfg), timing=model.cfg.timing(horizon),
                    modes=_clocks(horizon), parents=len(data["q"]), updates={},
                    stages=args.stages, seed=args.seed, batch=args.batch, micro_batch=args.micro_batch,
-                   batch_long=batch_long, micro_batch_long=micro_batch_long)
+                   batch_long=batch_long, micro_batch_long=micro_batch_long,
+                   bridge_steps=args.bridge_steps, bridge_ps=args.bridge_steps*STEP_PS)
     paths = {"scales": scales.unbind()}
     live = "A" in args.stages and device.type == "cuda" and not args.no_live
     summary["live"] = live
@@ -281,7 +307,7 @@ def train(model, data, device, args):
     if rank == 0:
         ex.atomic(args.out/"metrics.jsonl", "")
     for stage in (s for s in groups if s[0] in args.stages):
-        updates = proj_updates if stage.startswith("B") else args.updates
+        updates = budgets[stage]
         batch, micro_batch = ((batch_long, micro_batch_long) if stage in ("D", "E")
                               else (args.batch, args.micro_batch))
         model.requires_grad_(False)
@@ -311,7 +337,7 @@ def train(model, data, device, args):
                 shard = np.array_split(indices, world)[rank]
                 for i in range(0, len(shard), micro_batch):
                     rows = shard[i:i+micro_batch]
-                    loss = _loss(model, stage, data, rows, paths, update, rng, device)
+                    loss = _loss(model, stage, data, rows, paths, update, rng, device, bridge_steps=args.bridge_steps)
                     weight = len(rows)/batch
                     bucket.record("archive", loss, weight)
                     bucket.backward(loss*weight)
@@ -330,7 +356,8 @@ def train(model, data, device, args):
                     row = dict(stage=stage, update=update, batch=batch, micro_batch=micro_batch,
                                score=metrics["archive"]+metrics["live"])
                     if stage == "E":
-                        row["generated_plans"] = update % 2 == 1
+                        row.update(generated_plans=update % 2 == 1, bridge_steps=args.bridge_steps,
+                                   bridge_ps=args.bridge_steps*STEP_PS)
                     if valid is not None:
                         row.update(archive=metrics["archive"], live=metrics["live"] if valid else None,
                                    valid_forks=valid, invalid_forks=args.fork_batch-valid)
@@ -358,7 +385,7 @@ def train(model, data, device, args):
 def load_hierarchy(path, device="cpu"):
     ckpt = torch.load(path, weights_only=True, map_location="cpu")
     if ckpt["version"] != HMZPhaseWM.version or ckpt["timing"]["operator_step_ps"] != STEP_PS:
-        raise ValueError("Expected an HMZ-PhaseWM checkpoint with 0.1 ps atomic cadence")
+        raise ValueError(f"Expected a {HMZPhaseWM.version} checkpoint with 0.1 ps atomic cadence")
     model = HMZPhaseWM(checkpoint_config(ckpt["config"]))
     model.load_state_dict(ckpt["model"])
     return model.to(device).eval()
@@ -392,6 +419,8 @@ def _run(args, device):
                           max_h=args.max_h, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
                           rank=args.rank, mod_gain=args.mod_gain)
         model = HMZPhaseWM(cfg).to(device)
+    if device.type == "cuda":
+        model.e0.compile_()
     if args.command == "train":
         return train(model, bank["train"], device, args)
     if args.command == "eval":
@@ -418,8 +447,12 @@ def main(argv=None):
     source.add_argument("--ckpt", type=Path)
     source.add_argument("--e0-ckpt", type=Path)
     fit.add_argument("--stages", default="ABCDE", help="Ordered subset of ABCDE. B fits both projections")
-    fit.add_argument("--updates", type=int, default=100, help="Default optimizer updates per fit")
+    fit.add_argument("--updates", type=int, default=100, help="Stage A updates and default for B, C and D")
     fit.add_argument("--proj-updates", type=int, help="Updates for each projector B1 and B2 (default --updates)")
+    fit.add_argument("--field-updates", type=int, help="Updates for each field C and D (default --updates)")
+    fit.add_argument("--bridge-updates", type=int, default=120, help="Stage E updates (default 120)")
+    fit.add_argument("--bridge-steps", type=int, default=2, choices=range(1, MESO+1),
+                     help="Atomic forecast frames per Stage E window (default 2 frames, 0.2 ps)")
     fit.add_argument("--batch", type=int, default=6)
     fit.add_argument("--micro-batch", type=int, default=1)
     fit.add_argument("--batch-long", type=int, help="Global batch for D and E (default --batch)")
@@ -448,6 +481,7 @@ def main(argv=None):
             cmd.add_argument("--opt-steps", type=int, default=35)
     args = parser.parse_args(argv)
     for key in ("batch", "micro_batch", "updates", "batch_long", "micro_batch_long", "proj_updates",
+                "field_updates", "bridge_updates",
                 "fork_every", "fork_batch", "probe_substeps", "lr", "eval_batch", "draws", "train_parents", "opt_steps"):
         value = getattr(args, key, None)
         if value is not None and not value > 0:
@@ -679,7 +713,7 @@ def _events(counts, stats, n, dt):
                 u065=float(close), final_crystal_pct=float(counts[:, -1].mean()*100/n))
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def sealed_evaluation(model, data, modes, device, args):
     """Match both paths to each output clock, without fabricating intermediate frames."""
     import csv

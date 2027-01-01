@@ -1,19 +1,22 @@
 """Periodic Eulerian memory fields and conditional atomic paths."""
+import math
 from typing import NamedTuple
 
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.utils import _pytree as pytree
 
-from .config import STEP_PS, PhaseConfig, box_sides, controls, relative_controls, state_to_physical
+from .config import STEP_PS, PhaseConfig, box_sides, controls, relative_controls
 from .graph import geometry, image, radial_basis
 from .model import PhaseOperator, mlp, mod
-from .objectives import physical_path, state_path
+from .objectives import Path, physical_path, state_path
 from .simulate import PhaseSimulator
 
 MESO, MACRO = 16, 64
 GRID = 4
 SPATIAL = (1, 2, 3)
+LOG_SHIFT = 1e-3
 
 
 def _corners(q, cells):
@@ -125,6 +128,8 @@ class MZProjector(nn.Module):
         super().__init__()
         self.cfg, self.level = cfg, level
         self.psi = mlp(21 if level == 1 else 4*37, min(64, cfg.hidden), 8)
+        if level == 2:
+            self.prefix_psi = mlp(4*37, min(64, cfg.hidden), 16)
 
     def observations(self, path):
         """One field per 0.1 ps lag. Bound edge workspace independently of history."""
@@ -167,14 +172,23 @@ class MZProjector(nn.Module):
                            w.K[:, -1], w.dlogL.sum(1))
 
     def init_macro_from_prefix(self, w0):
-        return self._aggregate(stack_records([w0]), w0.kin)
+        """Infer the initial macro state from a single observed meso interval."""
+        ratio = MACRO/MESO
+        kin0 = torch.cat((w0.kin[..., :1]*math.sqrt(ratio), w0.kin[..., 1:2]*ratio,
+                          w0.kin[..., 2:]), -1)
+        return w0._replace(kin=kin0, A=_squash(self.prefix_psi(shell_stencil(w0.local()))))
+
+
+def field_channels(w):
+    """Use the same shifted coordinates for dynamics, calibration and scoring."""
+    positive = torch.cat((w.shells, w.kin[..., :2]), -1)
+    return torch.cat(((positive+LOG_SHIFT).log(), w.kin[..., 2:], w.A), -1)
 
 
 def _features(w):
     # Local scalar channels plus two global observables, broadcast over the grid.
     globals_ = torch.cat((w.dlogL, w.K.clamp_min(1e-12).log()), -1)
-    return torch.cat((w.shells.log1p(), w.kin[..., :2].log1p(), w.kin[..., 2:], w.A,
-                      globals_[:, None, None].expand(*w.A.shape[:-1], 2)), -1)
+    return torch.cat((field_channels(w), globals_[:, None, None].expand(*w.A.shape[:-1], 2)), -1)
 
 
 class TemporalFieldOperator(nn.Module):
@@ -201,8 +215,7 @@ class TemporalFieldOperator(nn.Module):
 
     @torch.no_grad()
     def calibrate_(self, path):
-        local = path.local()
-        x = torch.cat((local[..., :19].log1p(), local[..., 19:]), -1)
+        x = field_channels(path)
         step = x.diff(dim=1).flatten(0, -2).square().mean(0).sqrt()
         dl = path.dlogL[:, 1:].square().mean().sqrt()
         dk = path.K.clamp_min(1e-12).log().diff(dim=1).square().mean().sqrt()
@@ -234,7 +247,8 @@ class TemporalFieldOperator(nn.Module):
         dl, dk = (rates*self.scales[-2:]).unbind(-1)
         dl = (.05*(dl/.05).tanh()*p[:, 2])[:, None, None]
         dk = (.2*(dk/.2).tanh())[:, None, None]
-        positive = F.softplus(x[..., :19]+delta[..., :19], beta=512.).clamp_max(8.).expm1()
+        log_pos = (x[..., :19]+delta[..., :19]).clamp(math.log(LOG_SHIFT), 6.)
+        positive = (log_pos.exp()-LOG_SHIFT).clamp_min(0.)
         persistence = (torch.atanh(w.kin[..., 2:3].clamp(-.999999, .999999))+delta[..., 19:20]).tanh()
         # A nonzero floor on each cell preserves total density even if all
         # softplus outputs underflow in the same realization.
@@ -276,7 +290,7 @@ class PlanBridge(nn.Module):
 
 
 class HMZPhaseWM(nn.Module):
-    version = "9.1-HMZ-PhaseWM"
+    version = "9.2-HMZ-PhaseWM"
 
     def __init__(self, cfg=PhaseConfig(), *, e0=None):
         super().__init__()
@@ -298,19 +312,35 @@ class HMZPhaseWM(nn.Module):
     def atomic_guidance(self, state, w, plan1, m1, c, plan2, m2):
         return self.b0(c, plan2, m2, state=state, w=w, plan1=plan1, m1=m1, s_dl=self.e0.s_dl)
 
+    def atomic_noise(self, s, steps, generator=None):
+        noise = s.q.new_empty(steps, len(s.q), s.q.size(1)+1, self.e0.noise_width)
+        if generator is None:
+            return noise.normal_()
+        # Match the per-frame RNG sequence of PhaseSimulator for every chunk size.
+        for eps in noise:
+            eps.normal_(generator=generator)
+        return noise
+
     def atomic_block(self, s, p, z, w, plan1, m1, c, plan2, m2, *, steps=MESO, generator=None,
-                     return_trust=False):
+                     noise=None, return_trust=False):
         """Keep atomic memory across blocks. Re-interpolate the plan at every step."""
+        if noise is None:
+            noise = self.atomic_noise(s, steps, generator)
+        elif noise.shape != (steps, len(s.q), s.q.size(1)+1, self.e0.noise_width):
+            raise ValueError("Expected one atomic innovation per step and trajectory")
+        # Tiny CPU windows can retain their edge activations more cheaply than
+        # recomputing every inner force in backward. Always checkpoint GPU fits.
+        b, n, _ = s.q.shape
+        edges = steps*b*n*min(n, self.cfg.max_neighbors)
+        checkpointed = torch.is_grad_enabled() and (s.q.is_cuda or edges > 32768)
         states, costs = [s], []
-        for _ in range(steps):
-            eps = s.q.new_empty(len(s.q), s.q.size(1)+1, self.e0.noise_width).normal_(generator=generator)
+        for eps in noise:
             guide = self.atomic_guidance(s, w, plan1, m1, c, plan2, m2)
             if return_trust:
                 tilt, dl, sigma = guide
                 dl_norm = dl*STEP_PS/(1.5*self.e0.s_dl)
                 costs.append((tilt.square()+sigma.square()).mean()+dl_norm.square().mean())
-            s = self.e0.step(s, p, eps, z, guidance=guide, calibrate_noise=True,
-                             checkpointed=torch.is_grad_enabled())
+            s = self.e0.step(s, p, eps, z, guidance=guide, calibrate_noise=True, checkpointed=checkpointed)
             states.append(s)
         return (states, torch.stack(costs).mean()) if return_trust else states
 
@@ -325,6 +355,45 @@ class HierarchicalSimulator:
             raise ValueError(f"Unknown simulation mode {mode}")
         self.mode, self.step_ps = mode, self.strides[mode]*STEP_PS
         self.atomic = PhaseSimulator(model.e0, graphs)
+        self.graphs = graphs
+        self._key = None
+
+    def _run_block(self, noise, *args):
+        states = self.model.atomic_block(*args, steps=len(noise), noise=noise)
+        return states[-1], state_path(states)
+
+    @torch.no_grad()
+    def block(self, s, p, z, w, plan1, m1, c, plan2, m2, *, noise):
+        """Replay a full guided block with fresh plans, memories and noise."""
+        args = (noise, s, p, z, w, plan1, m1, c, plan2, m2)
+        if not (self.graphs and s.q.is_cuda and s.q.size(1) <= 16384 and len(noise) == MESO):
+            return self._run_block(*args)
+        tensors, spec = pytree.tree_flatten(args)
+        key = (torch.is_inference_mode_enabled(), s.q.device, spec,
+               tuple(None if t is None else (t.shape, t.dtype) for t in tensors))
+        with torch.cuda.device(s.q.device):
+            if self._key != key:
+                self._key = self._graph = self._out = None
+                self._inputs = [None if t is None else t.clone(memory_format=torch.contiguous_format)
+                                for t in tensors]
+                static = pytree.tree_unflatten(self._inputs, spec)
+                stream = torch.cuda.Stream(device=s.q.device)
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    for _ in range(2):
+                        self._run_block(*static)
+                torch.cuda.current_stream().wait_stream(stream)
+                self._graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(self._graph, stream=stream):
+                    self._out = self._run_block(*static)
+                self._key = key
+            else:
+                for dst, src in zip(self._inputs, tensors, strict=True):
+                    if src is not None:
+                        dst.copy_(src)
+            self._graph.replay()
+            # The next replay overwrites all static buffers, including state aliases.
+            return pytree.tree_map_only(torch.Tensor, torch.clone, self._out)
 
     @torch.no_grad()
     def __call__(self, q, v, box, steps=None, draws=1, seed=0, protocol=None, *, z_law=None):
@@ -367,25 +436,26 @@ class HierarchicalSimulator:
             atomic_rng = torch.Generator(device=q.device).manual_seed(seed)
             c = model.init_macro_from_prefix(w)
             m1 = m2 = None
-            while len(frames) < steps:
+            for start in range(0, steps, MACRO):
                 m2 = model.e2.observe(c, m2, z)
                 plan2 = model.e2(c, m2, p, z, noise=innovation())
-                realized, history = [], [s]
-                for _ in range(MACRO//MESO):
+                realized, history = [], []
+                for j in range(start, min(start+MACRO, steps), MESO):
                     m1 = model.e1.observe(w, m1, z)
                     plan1 = model.e1(w, m1, p, z, noise=innovation(), guidance=model.b1(w, plan2, m2))
-                    states = model.atomic_block(s, p, z, w, plan1, m1, c, plan2, m2,
-                                                steps=min(MESO, steps-len(frames)), generator=atomic_rng)
-                    s = states[-1]
-                    frames.extend(map(state_to_physical, states[1:]))
-                    if len(frames) == steps:
+                    noise = model.atomic_noise(s, min(MESO, steps-j), atomic_rng)
+                    s, path = self.block(s, p, z, w, plan1, m1, c, plan2, m2, noise=noise)
+                    future = path.select((slice(None), slice(1, None)))
+                    frames.append((future.q*future.length, future.v, future.length[..., 0].expand(-1, -1, 3)))
+                    if j+MESO >= steps:
                         break
-                    history.extend(states[1:])
-                    w = model.pi1(state_path(states))
+                    history.append(future if history else path)
+                    w = model.pi1(path)
                     realized.append(w)
-                if len(frames) < steps:
-                    c = model.pi2(stack_records(realized), kin=block_kin(state_path(history)))
-            result = tuple(torch.stack(items, 1) for items in zip(*frames))
+                if start+MACRO < steps:
+                    full = Path(*(torch.cat(xs, 1) for xs in zip(*history, strict=True)))
+                    c = model.pi2(stack_records(realized), kin=block_kin(full))
+            result = tuple(torch.cat(items, 1) for items in zip(*frames, strict=True))
         if not all(x.isfinite().all() for x in result):
             raise FloatingPointError("Nonfinite hierarchical trajectory")
         return result

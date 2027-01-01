@@ -68,22 +68,17 @@ def _frequency_shells(g, device, dtype):
 
 
 def _field_features(path, scales=None):
-    from .hierarchy import face_average
+    from .hierarchy import face_average, field_channels
 
     b, t, g = path.shells.shape[:3]
     if t < 2:
         raise ValueError("Include the conditioning field and at least one future field")
-    if scales is None:
-        physical = torch.cat((path.shells, path.kin), -1)
-        fields = torch.cat((physical, path.A), -1)
-        dl_s = dk_s = 1.
-    else:
-        s = scales.to(device=path.shells.device, dtype=path.shells.dtype).clamp_min(1e-5)
-        raw_phys = torch.cat((path.shells.log1p(), path.kin[..., :2].log1p(), path.kin[..., 2:]), -1)
-        raw_all = torch.cat((raw_phys, path.A), -1)
-        base = raw_all[:, :1].mean((2, 3, 4), keepdim=True)
-        fields = (raw_all - base) / s[:37]
-        physical = fields[..., :21]
+    fields = field_channels(path)
+    dl_s = dk_s = 1.
+    if scales is not None:
+        s = scales.to(fields).clamp_min(1e-5)
+        base = fields[:, :1].mean((2, 3, 4), keepdim=True)
+        fields = (fields-base)/s[:37]
         dl_s, dk_s = s[37], s[38]
     u = fields[:, 1:]
     u1 = face_average(u)
@@ -92,20 +87,21 @@ def _field_features(path, scales=None):
     patches = torch.cat((u, u1, face_average(u1), contrast, change), -1)
     pooled = _rff_mean(patches.flatten(2, 4))
 
-    x = physical[:, 1:]
+    x = u[..., :21]
     std, mean = torch.std_mean(x, dim=(2, 3, 4), correction=0)
+    mean_std_curve = torch.cat((mean, std), -1)
     # Normalize Fourier amplitudes by cell count. Compress the dynamic range
     # of the averaged powers so large displacements do not saturate the kernel.
     work = x if x.dtype == torch.float64 else x.float()
     power = torch.fft.fftn(work, dim=(-4, -3, -2), norm="forward").abs().square()
     spectrum = (_frequency_shells(g, power.device, power.dtype) @ power.flatten(2, 4)).to(x.dtype)
-    spatial = torch.cat((pooled, mean, std, spectrum.flatten(-2).log1p()), -1)
+    morph_spectrum_rff = torch.cat((pooled, spectrum.flatten(-2).log1p()), -1)
     log_l = path.length.reshape(b, t).clamp_min(1e-12).log()
     log_k = path.K.reshape(b, t).clamp_min(1e-12).log()
     global_path = torch.stack(((log_l - log_l[:, :1]) / dl_s,
                                (log_k - log_k[:, :1]) / dk_s,
                                path.dlogL.reshape(b, t) / dl_s), -1)[:, 1:]
-    return change[:, 0], spatial, global_path
+    return change[:, 0], mean_std_curve, morph_spectrum_rff, global_path
 
 
 def _encode(path, cfg, scales=None):
@@ -146,46 +142,31 @@ def _distance(d2):
     return .5*(_rbf(d2)+energy)
 
 
-def _pair_d2(x, y):
+def _kernel_distance(x, y, *, distance=_distance):
     if len(x) == 1:
-        return (x[0]-y[0]).square().flatten(1).mean(1)
-    if len(x) == 3:
-        first, spatial, macro = ((u-v).square().flatten(1).mean(1) for u, v in zip(x, y, strict=True))
-        h = x[1].size(1)
-        return (first+h*(spatial+macro))/(1+2*h)
-    return None
-
-
-def _kernel_distance(x, y):
-    d2 = _pair_d2(x, y)
-    if d2 is not None:
-        return _distance(d2)
+        return distance((x[0]-y[0]).square().flatten(1).mean(1))
+    if x[0].ndim == 5:  # Aligned [B,G,G,G,C] field increment.
+        first = (x[0]-y[0]).square().flatten(1).mean(1, keepdim=True)
+        curves = [(u-v).square().mean(-1) for u, v in zip(x[1:], y[1:], strict=True)]
+        # Equal weight per component at every lag. The joint term also sees
+        # dependencies across components and time, including the first increment.
+        d2 = torch.stack((first.expand_as(curves[0]), *curves), -1)
+        return .5*(distance(d2).mean((1, 2))+distance(d2.mean((1, 2))))
     h = x[0].size(1)
     full, first, patches, macro = ((u-v).square() for u, v in zip(x, y, strict=True))
     global_dist = macro.mean((1, 2))
-    joint = _distance(full.flatten(1).mean(1)+global_dist)
-    aligned = _distance(first.mean(-1)).mean(1)
-    spatial = _distance(patches.mean((1, 2)))
-    global_score = _distance(global_dist)
+    joint = distance(full.flatten(1).mean(1)+global_dist)
+    aligned = distance(first.mean(-1)).mean(1)
+    spatial = distance(patches.mean((1, 2)))
+    global_score = distance(global_dist)
     # Long trajectories primarily compare the evolution of empirical spatial
     # distributions, without requiring the same particles to move together.
     return (joint+aligned+h*(spatial+global_score))/(2+2*h)
 
 
-def _psd_distance(x, y):
-    d2 = _pair_d2(x, y)
-    if d2 is not None:
-        return _rbf(d2)
-    h = x[0].size(1)
-    full, first, patches, macro = ((u-v).square() for u, v in zip(x, y, strict=True))
-    global_dist = macro.mean((1, 2))
-    return (_rbf(full.flatten(1).mean(1)+global_dist)+_rbf(first.mean(-1)).mean(1)
-            +h*(_rbf(patches.mean((1, 2)))+_rbf(global_dist)))/(2+2*h)
-
-
 def kernel_value(x, y, *, cfg=PhaseConfig(), scales=None):
     """One unit-diagonal positive-definite joint kernel value per common origin."""
-    return 1-_psd_distance(_encode(x, cfg, scales), _encode(y, cfg, scales))
+    return 1-_kernel_distance(_encode(x, cfg, scales), _encode(y, cfg, scales), distance=_rbf)
 
 
 @torch.no_grad()
@@ -195,7 +176,7 @@ def kernel_gram(paths, *, cfg=PhaseConfig(), scales=None):
     n = len(features[0])
     gram = torch.eye(n, dtype=features[0].dtype, device=features[0].device)
     for i in range(1, n):
-        row = _psd_distance(tuple(x[:i] for x in features), tuple(x[i:i+1] for x in features))
+        row = _kernel_distance(tuple(x[:i] for x in features), tuple(x[i:i+1] for x in features), distance=_rbf)
         gram[i, :i] = gram[:i, i] = 1-row
     return gram
 

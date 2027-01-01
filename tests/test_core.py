@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import torch
 import pytest
 
@@ -144,6 +145,16 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
         return x.permute(0, 2, 3, 1, 4).index_select(1, -torch.arange(4) % 4).roll((1, 2, -1), (1, 2, 3))
 
     w, c = project(s)
+    initial = hierarchy.init_macro_from_prefix(w)
+    torch.testing.assert_close(initial.kin, w.kin*w.kin.new_tensor([2., 4., 1., 1.]))
+    assert initial.A.shape == w.A.shape and initial.A.abs().max() < 1
+    with torch.enable_grad():
+        hierarchy.predictor = torch.nn.Linear(16, 2*4*21).double()
+        loss = hmz._projection_loss(hierarchy, "B2", None, [0, 1], pw.stack_records([w]*61),
+                                    np.random.default_rng(92), "cpu", update=1)
+        grad, = torch.autograd.grad(loss, hierarchy.pi2.prefix_psi[-1].weight)
+        assert grad.isfinite().all() and grad.norm() > 0
+        del hierarchy.predictor
     # 16 consecutive increments cross the seam and exceed half a box in total.
     path = pw.state_path([s._replace(q=(s.q+i*.04).remainder(1)) for i in range(17)])
     motion = hierarchy.pi1(path).kin
@@ -168,6 +179,24 @@ def test_phasewm_symmetries_reversibility_and_code_absorption():
         assert nxt.kin[..., 2].abs().max() <= 1 and nxt.kin[..., 3].sum((1, 2, 3)).abs().max() < 1e-12
         extreme = op(record, mem, controls, z, noise=torch.full_like(noise, -1e5))
         assert extreme.A.abs().max() < 1 and extreme.kin[..., 3].mean((1, 2, 3)).abs().max() < 1e-12
+
+    # Drift-free dynamics are stationary at zero and symmetric in shifted log space.
+    op = hierarchy.e2
+    for head in (op.omega, op.gamma):
+        head.weight.zero_()
+        head.bias.zero_()
+    origin = c._replace(shells=torch.zeros_like(c.shells), kin=c.kin.clone())
+    origin.kin[..., :2] = c.kin.new_tensor([.02, 2.])
+    mem = op.observe(origin)
+    fixed = op(origin, mem, controls, noise=noise*0)
+    torch.testing.assert_close(fixed.local()[..., :19], origin.local()[..., :19], atol=1e-14, rtol=0)
+    pair = [op(origin, mem, controls, noise=sign*noise) for sign in (-1, 1)]
+    logs = [(u.kin[..., :2]+1e-3).log() for u in pair]
+    assert not torch.equal(*logs)
+    torch.testing.assert_close(sum(logs)/2, (origin.kin[..., :2]+1e-3).log(), atol=1e-12, rtol=0)
+    op.calibrate_(pw.stack_records(pair))
+    expected_scale = (logs[1]-logs[0]).square().mean((0, 1, 2, 3)).sqrt()
+    torch.testing.assert_close(op.scales[17:19], expected_scale)
 
     m1, m2 = hierarchy.e1.observe(w), hierarchy.e2.observe(c)
     assert hierarchy.b1(w, c, m2).count_nonzero() == 0
@@ -257,7 +286,7 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
         return weights.flatten() @ scores
 
     assert risk(.7) < min(risk(.4), risk(.9))
-    from phasewm.scoring import patch_embedding
+    from phasewm.scoring import _field_features, kernel_gram, kernel_value, patch_embedding
     grid = torch.cartesian_prod(*[torch.arange(4.)]*3)
     clustered = (grid[:, 0] == 0).float()
     scattered = (grid.sum(1) % 4 == 0).float()
@@ -294,6 +323,21 @@ def test_phasewm_loss_spread_and_twenty_fs_probe():
     assert pw.multiscale_kernel_score(field(block), field(block), field(dispersed)) > 1e-5
     first = field(block.roll(-1, 1))
     assert pw.multiscale_kernel_score(first, first, field(moved.roll(-1, 1))) > 0
+    truth = field(block)
+    aligned, curve, morph, global_path = _field_features(truth)
+    assert aligned.shape == (1, 4, 4, 4, 37) and curve.shape == (1, 2, 42)
+    assert morph.shape[:2] == (1, 2) and global_path.shape == (1, 2, 3)
+    torch.testing.assert_close(curve[..., :17], (truth.shells[:, 1:]+1e-3).log().mean((2, 3, 4)))
+    stretched = truth._replace(length=truth.length.clone())
+    stretched.length[:, -1] *= 1.01
+    scales = block.new_full((39,), .1)
+    scales[-2] = .005
+    assert pw.multiscale_kernel_score(truth, truth, stretched, scales=scales) > .01
+    records = (truth, field(moved), field(dispersed), first, stretched)
+    batch = pw.FieldRecord(*(torch.cat(xs) for xs in zip(*records, strict=True)))
+    gram = kernel_gram(batch, scales=scales)
+    torch.testing.assert_close(gram[0], kernel_value(truth, batch, scales=scales))
+    assert torch.linalg.eigvalsh(gram).min() >= -1e-12
 
 
 def test_experiment_train_and_shared_simulator(tmp_path):
@@ -390,19 +434,34 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     bank, out = tmp_path/"tiny.pt", tmp_path/"hmz"
     torch.save(dict(train=split, test=split), bank)
     shared = ["--gpu", "-1", "--bank", str(bank), "--out", str(out)]
-    with patch.object(hmz, "_loss", wraps=hmz._loss) as losses:
+    with patch.object(hmz, "_run", side_effect=lambda args, device: args):
+        opts = hmz.main(["train", *shared])
+    assert (opts.bridge_steps, opts.bridge_updates, opts.field_updates) == (2, 120, None)
+    with (patch.object(hmz, "_loss", wraps=hmz._loss) as losses,
+          patch.object(hmz, "temporal_draw", wraps=hmz.temporal_draw) as draws,
+          patch.object(pw.HMZPhaseWM, "atomic_block", autospec=True,
+                       side_effect=pw.HMZPhaseWM.atomic_block) as blocks):
         trained = hmz.main(["train", *shared, "--batch", "2", "--micro-batch", "2",
                             "--batch-long", "1", "--micro-batch-long", "1", "--proj-updates", "2",
+                            "--field-updates", "3", "--bridge-updates", "2", "--bridge-steps", "2",
                             "--updates", "1", "--hidden", "6", "--substeps", "1", "--max-h", "1",
                             "--multi-law", "--mod-gain", "4"])
-    assert trained["updates"] == dict(A=1, B1=2, B2=2, C=1, D=1, E=1)
+    assert trained["updates"] == dict(A=1, B1=2, B2=2, C=3, D=3, E=2)
+    assert (trained["bridge_steps"], trained["bridge_ps"]) == (2, .2)
     assert [(call.args[1], len(call.args[3])) for call in losses.call_args_list] == [
-        ("A", 2), ("B1", 2), ("B1", 2), ("B2", 2), ("B2", 2), ("C", 2), ("D", 1), ("E", 1)]
+        (stage, 1 if stage in ("D", "E") else 2) for stage, count in trained["updates"].items()
+        for _ in range(count)]
+    assert [(len(call.args[1].q), call.kwargs["steps"]) for call in blocks.call_args_list] == [(2, 2)]*2
+    assert [len(call.args[2].A) for call in draws.call_args_list if "conditioning" in call.kwargs] == [2, 2]
     metrics = [json.loads(row) for row in (out/"metrics.jsonl").read_text().splitlines()]
-    assert [row["micro_batch"] for row in metrics] == [2]*6+[1]*2
-    for flag in ("--batch-long", "--micro-batch-long", "--proj-updates"):
+    assert [row["micro_batch"] for row in metrics] == [2]*8+[1]*5
+    assert [row["generated_plans"] for row in metrics if row["stage"] == "E"] == [True, False]
+    for flag in ("--batch-long", "--micro-batch-long", "--proj-updates", "--field-updates",
+                 "--bridge-steps", "--bridge-updates"):
         with pytest.raises(SystemExit):
             hmz.main(["train", *shared, flag, "0"])
+    with pytest.raises(SystemExit):
+        hmz.main(["train", *shared, "--bridge-steps", "17"])
     checkpoint = out/"checkpoint.pt"
     assert not trained["live"] and trained["version"] == pw.HMZPhaseWM.version
     summary = hmz.main(["eval", *shared, "--draws", "1", "--ckpt", str(checkpoint)])
@@ -416,7 +475,26 @@ def test_experiment_train_and_shared_simulator(tmp_path):
     restored = hmz.load_hierarchy(checkpoint)
     assert restored.cfg.mod_gain == 4.
     assert restored.b0.net[-1].weight.norm() > 0 and restored.b1.net[-1].weight.norm() > 0
+    if torch.cuda.is_available():
+        # Two full chunks refresh all plans/noise on replay, followed by an eager tail.
+        restored.cuda()
+        inputs = tuple(x.cuda() for x in prefix)
+        eager, cached = (pw.HierarchicalSimulator(restored, "coupled", graphs=g) for g in (False, True))
+        torch.testing.assert_close(cached(*inputs, steps=33, seed=92), eager(*inputs, steps=33, seed=92))
+        assert cached._key is not None
+        del eager, cached
+        restored.cpu()
     with torch.no_grad():
+        # Explicit noise and per-frame seeded draws must agree with nonzero guidance.
+        s = restored.e0.initialize(*(x[:1] for x in prefix), protocol=p)
+        w = restored.pi1(pw.physical_path(*(x[:1] for x in prefix)))
+        c = restored.init_macro_from_prefix(w)
+        args = (s, p, codes[:1], w, w, restored.e1.observe(w), c, c, restored.e2.observe(c))
+        gen = torch.Generator().manual_seed(92)
+        noise = restored.atomic_noise(s, 2, gen)
+        final, path = pw.HierarchicalSimulator(restored).block(*args, noise=noise)
+        reference = restored.atomic_block(*args, steps=2, generator=gen.manual_seed(92))
+        torch.testing.assert_close((final, path), (reference[-1], pw.state_path(reference)), atol=0, rtol=0)
         restored.b0.net[-1].weight.zero_()
         restored.b0.net[-1].bias.zero_()
     micro, coupled = (pw.HierarchicalSimulator(restored, mode)(*prefix, steps=17, seed=3)
