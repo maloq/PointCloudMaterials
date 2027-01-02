@@ -1,4 +1,4 @@
-"""HMZ-PhaseWM v9.2. Train and evaluate periodic fields and conditional atomic paths."""
+"""HMZ-PhaseWM v10.0. Train, discover laws and evaluate conditional paths."""
 import argparse
 from contextlib import closing, nullcontext
 from dataclasses import asdict
@@ -15,11 +15,11 @@ import torch.distributed as dist
 from torch.nn import functional as F
 from torch.utils import _pytree as pytree
 
-from phasewm import (STEP_PS, PhaseConfig, ProtocolControl, HMZPhaseWM, HierarchicalSimulator,
-                     multiscale_kernel_score, physical_path, state_path)
+from phasewm import (STEP_PS, PhaseConfig, HMZPhaseWM, HierarchicalSimulator, bounded_code,
+                     hypothesis_mdl_bits, multiscale_kernel_score, physical_path, state_path)
 from phasewm import FastEAMOracle, calibrate_scales, phase_loss
 from phasewm.graph import image
-from phasewm.hierarchy import FieldRecord, block_kin, stack_records, MESO, MACRO
+from phasewm.hierarchy import FieldRecord, block_kin, stack_records, MESO, MACRO, OBS_CHANNELS
 from phasewm.simulate import checkpoint_config, load_model
 from . import v83_experiment as ex
 from . import v83_hypotheses as hyp
@@ -28,14 +28,8 @@ from . import v83_hypotheses as hyp
 def batch_context(model, data, rows, device):
     """Use only the observed prefix and externally supplied protocol controls."""
     prefix = ex.frames(data, rows, slice(0, ex.HISTORY), device)
-    if "protocols" in data:
-        controls = [ProtocolControl(**data["protocols"][i]) for i in rows]
-    elif "temp_K" in data:
-        controls = [ProtocolControl(temp_start=float(data["temp_K"][i])) for i in rows]
-    else:
-        controls = [ProtocolControl()]*len(rows)
-    p = torch.cat([c.features(1) for c in controls]).to(prefix[0])
-    z = model.e0.encode_law(*prefix, p) if model.cfg.multi_law else None
+    p = ex.conditions(data)[2][rows].to(prefix[0])
+    z = model.e0.encode_law(*prefix) if model.cfg.multi_law else None
     return prefix, p, z
 
 
@@ -64,7 +58,7 @@ def macro_path(model, meso, shift=0, *, data=None):
         kin = None
         if data is not None:
             block = _block(data, slice(None), j*MESO, MACRO+1, meso.A.device)
-            kin = block_kin(physical_path(*block))
+            kin = block_kin(physical_path(*block), model.cfg.atoms_per_cell)
         records.append(model.pi2(_at(meso, slice(j, j+4)), kin=kin))
     return stack_records(records)
 
@@ -87,7 +81,7 @@ def temporal_draw(model, level, target, p, z, *, memory=None, conditioning=None)
     for _ in range(1, target.A.size(1)):
         current = path[-1]
         memory = op.observe(current, memory, z)
-        guide = None if conditioning is None else model.b1(current, *conditioning)
+        guide = None if conditioning is None else model.b1(current, *conditioning, z_law=z)
         path.append(op(current, memory, p, z, guidance=guide))
     return stack_records(path)
 
@@ -128,26 +122,45 @@ def _projection_loss(model, stage, data, rows, meso, rng, device, *, update=1):
     return multiscale_kernel_score(a, b, target, cfg=model.cfg)
 
 
-def _atomic_window(model, data, rows, rng, device, horizon):
-    prefix, p, z = batch_context(model, data, rows, device)
+def _atomic_window(model, data, rows, rng, device, horizon, laws=None):
+    prefix, p, z = batch_context(model, data, rows if laws is None else laws, device)
+    reference = prefix[2][:, 0] if laws is None else data["box"][rows, 0].to(device)
     span = ex.HISTORY+horizon
     starts = rng.integers(data["q"].size(1)-span+1, size=len(rows))
     block = ex.frames(data, rows[:, None], starts[:, None]+np.arange(span), device)
-    state = model.e0.initialize(*(x[:, :ex.HISTORY] for x in block), protocol=p, l_ref=prefix[2][:, 0])
+    state = model.e0.initialize(*(x[:, :ex.HISTORY] for x in block), protocol=p, l_ref=reference)
     target = physical_path(*(x[:, MESO:] for x in block)) if horizon else None
     return state, p, z, target
+
+
+def _strain_probe(state, signs, amplitude):
+    """Keep fractional coordinates, velocities and the trajectory reference fixed."""
+    strain = state.length.new_tensor(signs).view(-1, 1, 1)*amplitude
+    return state._replace(length=state.length*strain.exp())
 
 
 def _live_forks(model, data, rows, paths, rng, device, oracle, bucket, args, update):
     """Keep the material/protocol dispatch in the oracle, never in the learned inputs."""
     group, ddp, rank, world = ex._ddp_info()
+    # Select interventions before sharding, including when a rank only has one fork.
+    seed = args.seed+1_000_000*update
+    sampler = np.random.default_rng(seed)
+    half, n = len(rows)//2, len(data["q"])
+    laws = rows.copy()
+    if model.cfg.multi_law and n > 1:
+        ids = sampler.permutation(len(rows))[:half]
+        laws[ids] = (rows[ids]+sampler.integers(1, n, size=half)) % n
+    signs = np.zeros(len(rows))
+    signs[sampler.permutation(len(rows))[:half]] = sampler.choice([-1, 1], half)
+    shard = np.array_split(np.arange(len(rows)), world)[rank]
+    rows, laws = rows[shard], laws[shard]
     md = None
     if len(rows):
-        state, p, z, _ = _atomic_window(model, data, rows, rng, device, 0)
-        specs = [paths["fork_specs"][i] for i in rows]
-        seed = args.seed+1_000_000*update+10_000*rank
+        state, p, z, _ = _atomic_window(model, data, rows, rng, device, 0, laws)
+        specs = [paths["fork_specs"][i] for i in laws]
+        state = _strain_probe(state, signs[shard], args.strain_probe)
         with torch.no_grad():
-            md = ex._fork_pairs(oracle, state, specs, False, seed, args.probe_substeps, model.cfg.substeps)
+            md = ex._fork_pairs(oracle, state, specs, False, seed+10_000*rank, args.probe_substeps, model.cfg.substeps)
     local, total, keep, _ = ex._fork_stats(md, data["q"][:0].to(device), False, group if ddp else None, rank, world)
     if local:
         if local != len(rows):
@@ -157,7 +170,7 @@ def _live_forks(model, data, rows, paths, rng, device, oracle, bucket, args, upd
         with ex._eager_for_partial_batch(model.e0, local != len(rows)):
             live, observed = phase_loss(model.e0, state, a, paths["scales"], p, z, paired=b,
                                         probe_substeps=args.probe_substeps, probe_target=probe_a,
-                                        probe_paired=probe_b, defer_ema=True)
+                                        probe_paired=probe_b, defer_ema=True, rollout_substeps=paths["substeps"])
             weight = local/total
             bucket.record("live", live, weight)
             bucket.observed.add_(observed, alpha=weight)
@@ -165,13 +178,42 @@ def _live_forks(model, data, rows, paths, rng, device, oracle, bucket, args, upd
     return total
 
 
+def _training_fidelity(cfg, args, update):
+    if args.multi_fidelity and update <= int(.6*args.updates):
+        return min(2, cfg.max_h), min(4, cfg.substeps)
+    return cfg.max_h, cfg.substeps
+
+
+def _distill(model, stage, data, rows, device):
+    """Distill E0 into E1, then four frozen E1 steps into E2 at the same perturbed law."""
+    with torch.no_grad():
+        prefix, p, z = batch_context(model, data, rows, device)
+        u = (z+model.code_origin+.15*torch.randn_like(z))*(torch.rand_like(z) > .5)
+        z = bounded_code(u, model.cfg.z_max, model.cfg.code_step)-model.code_origin
+        w = model.pi1(physical_path(*prefix))
+        if stage == "C":
+            s = model.e0.initialize(*prefix, protocol=p)
+            path = state_path([s, *model.e0.rollout(s, MESO, p, z)])
+            level, op, target = 1, model.e1, stack_records([w, model.pi1(path)])
+        else:
+            c, m, fields = model.init_macro_from_prefix(w), None, []
+            for _ in range(MACRO//MESO):
+                m = model.e1.observe(w, m, z)
+                w = model.e1(w, m, p, z)
+                fields.append(w)
+            level, op, target = 2, model.e2, stack_records([c, model.pi2(stack_records(fields))])
+    draws = temporal_draw(model, level, *_twice(target, p, z))
+    return _pair_score(model, draws, target, op.scales)
+
+
 def _loss(model, stage, data, rows, paths, update, rng, device, *, bridge_steps=2):
     if stage.startswith("B"):
         return _projection_loss(model, stage, data, rows, paths.get("meso"), rng, device, update=update)
     if stage == "A":
-        h = min(model.cfg.max_h, data["q"].size(1)-ex.HISTORY)
+        h = paths["horizon"]
         s, p, z, target = _atomic_window(model, data, rows, rng, device, h)
-        return phase_loss(model.e0, s, target, paths["scales"], p, z)
+        loss = phase_loss(model.e0, s, target, paths["scales"], p, z, rollout_substeps=paths["substeps"])
+        return loss if z is None else loss+model.cfg.law_l1*(z+model.code_origin).abs().sum(1).mean()
 
     # E0 is frozen throughout C, D and E. Encode each 17-frame prefix once.
     if "context" not in paths:
@@ -225,7 +267,7 @@ def _loss(model, stage, data, rows, paths, update, rng, device, *, bridge_steps=
     plan2 = model.e2(c, m2, p, z) if generated else _twice(_at(macro, k+1))[0]
     fields = temporal_draw(model, 1, both, p, z, memory=m, conditioning=(plan2, m2))
     w = _at(both, offset)
-    plan1 = (model.e1(w, m1, p, z, guidance=model.b1(w, plan2, m2)) if generated
+    plan1 = (model.e1(w, m1, p, z, guidance=model.b1(w, plan2, m2, z_law=z)) if generated
              else _at(both, offset+1))
     states, cost = model.atomic_block(s, p, z, w, plan1, m1, c, plan2, m2,
                                       steps=bridge_steps, return_trust=True)
@@ -261,6 +303,8 @@ def train(model, data, device, args):
     _, ddp, rank, world = ex._ddp_info()
     device = torch.device(device)
     duration = ex.verify_split(data)
+    if args.strain_probe is None:
+        args.strain_probe = .015 if model.cfg.multi_law else 0.
     if duration < MACRO and args.stages != "A":
         raise ValueError("Stages B–E need at least 64 consecutive forecast frames (6.4 ps)")
     batch_long = getattr(args, "batch_long", None) or args.batch
@@ -289,6 +333,7 @@ def train(model, data, device, args):
     summary = dict(version=model.version, config=asdict(model.cfg), timing=model.cfg.timing(horizon),
                    modes=_clocks(horizon), parents=len(data["q"]), updates={},
                    stages=args.stages, seed=args.seed, batch=args.batch, micro_batch=args.micro_batch,
+                   multi_fidelity=args.multi_fidelity, strain_probe=args.strain_probe,
                    batch_long=batch_long, micro_batch_long=micro_batch_long,
                    bridge_steps=args.bridge_steps, bridge_ps=args.bridge_steps*STEP_PS)
     paths = {"scales": scales.unbind()}
@@ -320,7 +365,7 @@ def train(model, data, device, args):
         if stage == "D":
             model.e2.calibrate_(paths[0])
         if stage.startswith("B"):
-            width = 21*(MESO if stage == "B1" else 4)
+            width = OBS_CHANNELS*(MESO if stage == "B1" else 4)
             model.predictor = torch.nn.Linear(16, 2*width).to(device)
         for part in groups[stage]:
             part.requires_grad_(True)
@@ -335,17 +380,23 @@ def train(model, data, device, args):
                 bucket.flat.zero_()
                 indices = sampler.integers(len(data["q"]), size=batch)
                 shard = np.array_split(indices, world)[rank]
+                if stage == "A":
+                    h, paths["substeps"] = _training_fidelity(model.cfg, args, update)
+                    paths["horizon"] = min(h, duration)
                 for i in range(0, len(shard), micro_batch):
                     rows = shard[i:i+micro_batch]
                     loss = _loss(model, stage, data, rows, paths, update, rng, device, bridge_steps=args.bridge_steps)
                     weight = len(rows)/batch
                     bucket.record("archive", loss, weight)
                     bucket.backward(loss*weight)
+                if model.cfg.multi_law and stage in ("C", "D") and update % 4 == 0:
+                    loss = _distill(model, stage, data, shard[:2], device)
+                    bucket.record("tangent", loss, .25/world)
+                    bucket.backward(loss*(.25/world))
                 valid = None
                 if oracle is not None and (update-1) % args.fork_every == 0:
                     parents = sampler.integers(len(data["q"]), size=args.fork_batch)
-                    rows = np.array_split(parents, world)[rank]
-                    valid = _live_forks(model, data, rows, paths, rng, device, oracle, bucket, args, update)
+                    valid = _live_forks(model, data, parents, paths, rng, device, oracle, bucket, args, update)
                 accepted, metrics = ex._ddp_step(bucket, opt, dist if ddp else None)
                 if not accepted:
                     raise FloatingPointError(f"Nonfinite stage {stage} update {update}")
@@ -354,7 +405,12 @@ def train(model, data, device, args):
                 schedule.step()
                 if rank == 0:
                     row = dict(stage=stage, update=update, batch=batch, micro_batch=micro_batch,
-                               score=metrics["archive"]+metrics["live"])
+                               score=metrics["archive"]+metrics["live"]+metrics["tangent"])
+                    if stage == "A":
+                        row.update(archive_frames=paths["horizon"], archive_ps=STEP_PS*paths["horizon"],
+                                   rollout_substeps=paths["substeps"])
+                    if metrics["tangent"]:
+                        row["distillation"] = metrics["tangent"]
                     if stage == "E":
                         row.update(generated_plans=update % 2 == 1, bridge_steps=args.bridge_steps,
                                    bridge_ps=args.bridge_steps*STEP_PS)
@@ -394,7 +450,7 @@ def load_hierarchy(path, device="cpu"):
 def _run(args, device):
     _, ddp, rank, _ = ex._ddp_info()
     torch.manual_seed(args.seed)
-    bank = torch.load(args.bank, weights_only=True, map_location="cpu")
+    bank = torch.load(args.bank, weights_only=True, map_location="cpu", mmap=args.command == "optimize-hypotheses")
     if args.command == "build-enriched-clean476":
         if ddp or device.type != "cuda":
             raise ValueError("Use one CUDA device for native trajectory generation")
@@ -417,7 +473,8 @@ def _run(args, device):
     else:
         cfg = PhaseConfig(hidden=args.hidden, multi_law=args.multi_law, substeps=args.substeps,
                           max_h=args.max_h, cutoff=args.cutoff, max_neighbors=args.max_neighbors,
-                          rank=args.rank, mod_gain=args.mod_gain)
+                          rank=args.rank, mod_gain=args.mod_gain, atoms_per_cell=args.atoms_per_cell,
+                          z_law_dim=args.z_law_dim, law_l1=args.law_l1)
         model = HMZPhaseWM(cfg).to(device)
     if device.type == "cuda":
         model.e0.compile_()
@@ -428,7 +485,7 @@ def _run(args, device):
         if rank == 0:
             hyp._json(args.out/"summary.json", summary)
         return summary
-    evaluation = torch.load(args.eval_bank, weights_only=True, map_location="cpu") if args.eval_bank else bank
+    evaluation = torch.load(args.eval_bank, weights_only=True, map_location="cpu", mmap=True) if args.eval_bank else bank
     return optimize_hypotheses(model, bank["train"], evaluation[args.split], args.modes, device, args)
 
 
@@ -463,7 +520,10 @@ def main(argv=None):
     fit.add_argument("--probe-substeps", type=int, default=2, help="Probe ticks at E0 resolution (2/10 = 20 fs)")
     fit.add_argument("--lr", type=float, default=.001)
     fit.add_argument("--multi-law", action="store_true")
-    for flag in ("hidden", "rank", "max_h", "substeps", "max_neighbors", "cutoff", "mod_gain"):
+    fit.add_argument("--multi-fidelity", action="store_true")
+    fit.add_argument("--strain-probe", type=float, help="Log-side perturbation (multi-law default 0.015)")
+    for flag in ("hidden", "rank", "max_h", "substeps", "max_neighbors", "cutoff", "mod_gain",
+                 "atoms_per_cell", "z_law_dim", "law_l1"):
         value = getattr(PhaseConfig(), flag)
         fit.add_argument("--"+flag.replace("_", "-"), type=type(value), default=value)
     for name in ("eval", "optimize-hypotheses"):
@@ -476,9 +536,12 @@ def main(argv=None):
         cmd.add_argument("--modes", nargs="+", choices=modes, default=modes)
         if name == "eval":
             cmd.add_argument("--draws", type=int, default=4)
+            cmd.add_argument("--codes", type=Path)
+            cmd.add_argument("--code-key", choices=("discovered", "encoder", "nearest"), default="discovered")
         else:
             cmd.add_argument("--eval-bank", type=Path)
             cmd.add_argument("--opt-steps", type=int, default=35)
+            cmd.add_argument("--no-live", action="store_true")
     args = parser.parse_args(argv)
     for key in ("batch", "micro_batch", "updates", "batch_long", "micro_batch_long", "proj_updates",
                 "field_updates", "bridge_updates",
@@ -486,8 +549,13 @@ def main(argv=None):
         value = getattr(args, key, None)
         if value is not None and not value > 0:
             parser.error(f"Expected positive --{key.replace('_', '-')}")
-    if args.command == "train" and (not args.stages or args.stages != "".join(c for c in "ABCDE" if c in args.stages)):
-        parser.error("Use an ordered subset of ABCDE")
+    if args.command == "train":
+        if not args.stages or args.stages != "".join(c for c in "ABCDE" if c in args.stages):
+            parser.error("Use an ordered subset of ABCDE")
+        if args.strain_probe is None and not (args.ckpt or args.e0_ckpt):
+            args.strain_probe = .015 if args.multi_law else 0.
+        if args.strain_probe is not None and not 0 <= args.strain_probe <= .1:
+            parser.error("Expected --strain-probe within the supported log-side range [0, 0.1]")
     gpu = int(os.getenv("LOCAL_RANK", args.gpu)) if args.gpu >= 0 and torch.cuda.is_available() else None
     device = torch.device("cpu" if gpu is None else f"cuda:{gpu}")
     if gpu is not None:
@@ -505,122 +573,249 @@ def main(argv=None):
 
 # Frozen-operator law discovery
 
-def _hypothesis_cases(model, data, mode, steps, device, rank, world, batch):
-    """Shard by parent. Project each completed reference block only once."""
-    ids = np.arange(rank, len(data["q"]), world)
-    if not len(ids):
-        return
-    with torch.no_grad():
-        if mode == "macro":
-            # A test bank can also contain panels and labels on unrelated axes.
-            shard = {k: data[k][rank::world] for k in ("q", "v", "box")}
-            clock = data["time_ps"]
-            shard["time_ps"] = clock if clock.ndim == 1 else clock[rank::world]
-            target = macro_path(model, project_bank(model, shard, device), data=shard)
-        else:
-            window = slice(ex.HISTORY-1, ex.HISTORY+steps)
-            target = physical_path(*ex.frames(data, ids, window, device))
-    for start in range(0, len(ids), batch):
-        sl = slice(start, start+batch)
+@torch.no_grad()
+def _law_case(model, data, i, scales, device, oracle, seed, modes=()):
+    """Cache numeric restarts once. Only training parents have archive forecasts."""
+    from phasewm.hierarchy import field_channels
+
+    e0 = model.e0
+    prefix, p, enc = batch_context(model, data, [i], device)
+    origin = e0.initialize(*prefix, protocol=p)
+    sx, sv, sl = scales
+
+    n_atoms = prefix[0].size(2)
+
+    def increments(path):
+        dx, dv, dl = path.increments()
+        # Balance 3N displacement, 3N velocity/force, and 1 box-strain observable equally (1:1:1).
+        dl_bal = (dl/sl).flatten(1)*math.sqrt(3*n_atoms)
+        return torch.cat(((dx/sx).flatten(1), (dv/sv).flatten(1), dl_bal), 1)
+
+    # One-step restarts strictly inside the observed prefix. No endpoint enters its own state.
+    starts = torch.arange(0, MESO, 5, device=device)
+    xyz = [x[0, starts] for x in prefix]
+    states = [e0.initialize(*xyz, protocol=p, l_ref=prefix[2][:, 0].expand(len(starts), -1))]
+    times = starts[:, None]+torch.arange(2, device=device)
+    targets = [increments(physical_path(*(x[0, times] for x in prefix)))]
+    if oracle is not None:
+        pair = _strain_probe(origin.select([0, 0, 0]), [0, -1, 1], .015)
+        md = ex._fork_pairs(oracle, pair, [hyp._specs(data)[i]]*3, False, seed)
+        keep = md.valid.view(3, 2).all(1)
+        if keep.any():
+            a, b = ex._replicas(md.path, keep)
+            states.append(pair.select(keep))
+            targets.append(.5*(increments(a)+increments(b)))
+    probe_count = sum(map(len, targets))
+
+    if modes:
+        # Hold out the last forecast block at each requested cadence.
+        final = data["q"].size(1)-1
+        if final-MESO > (MACRO if "macro" in modes else 1):
+            states.append(origin)
+            targets.append(increments(physical_path(*_block(data, [i], MESO, 2, device))))
+        if "micro" in modes:
+            tail = _block(data, [i], final-ex.HISTORY, ex.HISTORY+1, device)
+            check = e0.initialize(*(x[:, :-1] for x in tail), protocol=p, l_ref=prefix[2][:, 0])
+            truth = increments(physical_path(*(x[:, -2:] for x in tail)))
+        if "macro" in modes:
+            start = final-MACRO
+            fields = [model.pi1(physical_path(*_block(data, [i], start-MESO+j, MESO+1, device)))
+                      for j in range(0, MACRO+1, MESO)]
+            initial = model.init_macro_from_prefix(fields[0])
+            kin = block_kin(physical_path(*_block(data, [i], start, MACRO+1, device)), model.cfg.atoms_per_cell)
+            future = model.pi2(stack_records(fields[1:]), kin=kin)
+
+    state = pytree.tree_map(lambda *xs: None if xs[0] is None else torch.cat(xs), *states)
+    target = torch.cat(targets)
+
+    def predict(s, z):
+        noise = s.q.new_zeros(len(s.q), s.q.size(1)+1, e0.noise_width)
+        end = e0.step(s, p, noise, z.expand(len(s.q), -1), checkpointed=s.q.is_cuda and torch.is_grad_enabled())
+        return increments(state_path((s, end)))
+
+    # Reserve one prefix transition for novel-law validation, with no test forecast.
+    windows = dict(probe=slice(probe_count), fit=slice(0 if modes else 1, None))
+    if not modes:
+        windows["predict"] = slice(1)
+
+    def residual(z, use):
+        if use in windows:
+            rows = windows[use]
+            return (predict(state.select(rows), z)-target[rows]).flatten()
+        errors = []
+        if "micro" in modes:
+            errors.append((predict(check, z)-truth).flatten())
+        if "macro" in modes:
+            op = model.e2
+            eps = initial.A.new_zeros(*initial.A.shape[:-1], op.noise_width)
+            code = z.reshape(1, -1)
+            pred = op(initial, op.observe(initial, z_law=code), p, code, noise=eps)
+            errors.append(((field_channels(pred)-field_channels(future))/op.scales[:-2]).flatten())
+        return torch.cat(errors)
+    return enc[0], residual
+
+
+def _sum_ranks(x):
+    if dist.is_initialized():
+        dist.all_reduce(x)
+    return x
+
+
+def _refit(model, cases, ids, start, steps):
+    """Projected Adam for independent codes or one shared code, retaining the best lattice iterate."""
+    cfg, origin = model.cfg, model.code_origin
+    z = torch.nn.Parameter(start+origin)
+    opt = torch.optim.Adam([z], lr=.05)
+    best = torch.full((len(z),), torch.inf, device=z.device)
+    codes = torch.zeros_like(z)
+    group = [(0 if len(z) == 1 else j, cases[i]) for j, i in enumerate(ids) if i in cases]
+    # Compare zero, the initialization and each projected update on identical windows.
+    for step in range(steps+2):
         with torch.no_grad():
-            prefix, p, enc = batch_context(model, data, ids[sl], device)
-            origin = model.e0.initialize(*prefix, protocol=p) if mode == "micro" else None
-        yield ids[sl], enc, origin, p, target.select((sl, slice(steps+1)))
+            q = bounded_code(z, cfg.z_max, cfg.code_step, shrink=step > 1) if step else torch.zeros_like(z)
+        q.requires_grad_(0 < step <= steps)
+        loss = z.new_zeros(len(z))
+        for j, residual in group:
+            value = residual(q[j]-origin, "fit").square().mean()+cfg.law_l1*q[j].abs().sum()
+            loss[j] += value.detach()
+            if q.requires_grad:
+                value.backward()
+        _sum_ranks(loss)
+        with torch.no_grad():
+            codes = torch.where((loss < best)[:, None], q, codes)
+            best = torch.where(loss < best, loss, best)
+            if q.requires_grad:
+                # Straight-through gradient, pooled over all members even on empty ranks.
+                z.grad = _sum_ranks(q.grad if group else torch.zeros_like(q)).mul_(len(z)/len(ids))
+                opt.step()
+                z.copy_(hyp._project(z, cfg.z_max))
+    if not best.isfinite().all():
+        raise FloatingPointError("No finite quantized law fit")
+    return codes-origin
 
 
-def _law_objective(model, origin, p, target, seed):
-    """Same independent draw pair for every code at these conditioning origins."""
-    def draw(z):
-        if origin is None:
-            return temporal_draw(model, 2, target, p, z)
-        path = model.e0.rollout(origin, target.q.size(1)-1, p, z, calibrate_noise=True,
-                                checkpointed=torch.is_grad_enabled())
-        return state_path([origin, *path])
-
-    def score(z, iteration=0):
-        with torch.random.fork_rng(devices=[p.device] if p.is_cuda else []):
-            if p.is_cuda:
-                torch.cuda.manual_seed(seed)
-            else:
-                torch.default_generator.manual_seed(seed)
-            a, b = draw(z), draw(z)
-        sc = model.e2.scales if origin is None else None
-        return multiscale_kernel_score(a, b, target, cfg=model.cfg, scales=sc, per_window=True)
-    return score
+@torch.no_grad()
+def _errors(cases, ids, assigned, use):
+    """Residual sum of squares and number of observed coordinates per parent."""
+    result = assigned.new_zeros(len(ids), 2, dtype=torch.float64)
+    for j, i in enumerate(ids):
+        if i in cases:
+            r = cases[i](assigned[j], use)
+            result[j, 0], result[j, 1] = r.double().square().sum(), r.numel()
+    return _sum_ranks(result)
 
 
-def _macro_meter(model):
-    """Count only modules used for prefix encoding and autonomous macro dynamics."""
-    meter = torch.nn.Module()
-    meter.cfg, meter.code_origin = model.cfg, model.e0.code_origin
-    meter.E_law = model.e0.E_law
-    meter.pi1, meter.pi2, meter.e2 = model.pi1, model.pi2, model.e2
-    return meter
+def _dictionary(model, cases, ids, initial, steps):
+    """Ward proposes merges. Refit each distinct cluster once, then compare predictive descriptions."""
+    m, d = initial.shape
+    otp = _refit(model, cases, ids, initial, steps)
+    errors = _errors(cases, ids, otp, "predict")
+    variance = max(1e-12, float(errors[:, 0].sum()/errors[:, 1].sum()))
+    cache = {(i,): (otp[j], errors[j]) for j, i in enumerate(ids)}
+    rows, tables = [], []
+    for k, labels in hyp._ward_levels(otp.cpu(), range(m, 0, -1)).items():
+        centers, totals = [], []
+        for label in range(k):
+            members = (labels == label).nonzero().flatten().tolist()
+            key = tuple(ids[j] for j in members)
+            if key not in cache:
+                code = _refit(model, cases, key, otp[members].mean(0, True), 16)
+                score = _errors(cases, key, code.expand(len(key), -1), "predict")
+                cache[key] = code[0], score.sum(0)
+            center, total = cache[key]
+            centers.append(center)
+            totals.append(total)
+        assigned = torch.stack(centers)[labels]
+        book, labels = assigned.unique(dim=0, return_inverse=True)
+        bits = hypothesis_mdl_bits(book+model.code_origin, model.cfg.code_step, m)
+        sse, count = torch.stack(totals).sum(0).tolist()
+        mse = sse/max(1., count)
+        eff_dof = 24.*m
+        pred = .5*eff_dof*(mse/variance+math.log(2*math.pi*variance))/math.log(2)
+        struct = bits["hypothesis_bits"]
+        g, c = 1/(1+mse), 1-struct/(32*d*m)
+        rows.append(dict(K=k, **bits, B_struct=struct, B_pred=pred, MDL_bits=struct+pred,
+                         G_mean=g, C_mean=c, GxC=g*c, predictive_mse=mse))
+        tables.append(dict(codebook=book.cpu(), train_indices=labels.cpu()))
+    best = min(range(m), key=lambda j: rows[j]["MDL_bits"])
+    table = tables[best]
+    book, labels = table["codebook"].to(otp), table["train_indices"]
+    points = np.array([(row["G_mean"], row["C_mean"]) for row in rows])
+    frontier = [j for j, x in enumerate(points) if not ((points >= x).all(1) & (points > x).any(1)).any()]
+    report = dict(rows=rows, pareto_indices=frontier, pareto=[rows[i] for i in frontier],
+                  residual_variance=variance, K_star=len(book), selected_index=best)
+    return book, labels, report, dict(z_otp=otp.cpu(), tables=tables)
 
 
 def optimize_hypotheses(model, train, test, modes, device, args):
-    """Fit on training paths. Only prefix encodings assign held-out laws."""
+    """Choose one shared dictionary using train forecasts. Falsify with prefix restarts only."""
     if not model.cfg.multi_law or not modes or set(modes)-{"micro", "macro"}:
         raise ValueError("Law discovery requires a multi-law checkpoint and micro or macro modes")
     _, _, rank, world = ex._ddp_info()
     model.eval().requires_grad_(False)
-    report, artifacts = {}, {}
-    durations = [ex.verify_split(data) for data in (train, test)]
-    for mode in modes:
-        stride = MACRO if mode == "macro" else 1
-        limit = ex.HORIZON if mode == "macro" else model.cfg.max_h
-        fit_h, eval_h = [min(limit, t)//stride for t in durations]
-        if min(fit_h, eval_h) < 1:
-            raise ValueError(f"{mode} law discovery needs at least {stride} forecast frames")
-        local = []
-        for ids, enc, origin, p, target in _hypothesis_cases(
-                model, train, mode, fit_h, device, rank, world, 1):
-            i = int(ids[0])
-            objective = _law_objective(model, origin, p, target, args.seed+100003*i)
-            code, stats = hyp.optimize_code(objective, enc, steps=args.opt_steps, z_max=model.cfg.z_max)
-            local.append((i, code.cpu(), enc[0].cpu(), stats))
-        fitted = sorted(hyp._gather(local))
-        otp, encoded = [torch.stack([row[j] for row in fitted]) for j in (1, 2)]
-        meter = _macro_meter(model) if mode == "macro" else model.e0
-        sweep = list(hyp.dictionary_sweep(meter, otp.to(device), encoded.to(device)))
+    duration = ex.verify_split(train)
+    if "macro" in modes and duration < MACRO:
+        raise ValueError("Macro validation requires a 6.4 ps training forecast")
+    clock_prefix = test["time_ps"][..., :ex.HISTORY]
+    if clock_prefix.shape not in ((ex.HISTORY,), (len(test["q"]), ex.HISTORY)):
+        raise ValueError("Missing or misaligned discovery timestamps")
+    for clock in clock_prefix.reshape(-1, ex.HISTORY):
+        ex.check_clock(clock, ex.HISTORY)
+    scales = calibrate_scales(physical_path(*_block(train, slice(None), 0, ex.HISTORY, device)))
+    device = torch.device(device)
+    live = device.type == "cuda" and not getattr(args, "no_live", False)
 
-        local = []
-        with torch.no_grad():
-            for ids, enc, origin, p, target in _hypothesis_cases(
-                    model, test, mode, eval_h, device, rank, world, args.eval_batch):
-                choices = [enc if stats["name"] == "encoder" else
-                           book[(enc[:, None]-book).square().sum(-1).argmin(1)] for stats, book, _ in sweep]
-                score = _law_objective(model, origin, p, target, args.seed+50000000+100003*int(ids[0]))
-                values = torch.stack([score(z) for z in choices], 1).cpu()
-                local.extend(zip(ids.tolist(), torch.stack(choices, 1).cpu(), values, strict=True))
-        held = sorted(hyp._gather(local))
-        choices, values = [torch.stack([row[j] for row in held]) for j in (1, 2)]
-        if not values.isfinite().all():
-            raise FloatingPointError(f"Nonfinite {mode} held-out trajectory score")
+    def prepare(data, training):
+        enc = model.code_origin.new_zeros(len(data["q"]), model.cfg.z_law_dim)
+        cases = {}
+        for i in range(rank, len(enc), world):
+            seed = args.seed+100003*i+(0 if training else 50000000)
+            enc[i], cases[i] = _law_case(model, data, i, scales, device, oracle, seed, modes if training else ())
+        return _sum_ranks(enc), cases
 
-        rows, tables = [], []
-        for j, (stats, book, labels) in enumerate(sweep):
-            loss = float(values[:, j].mean())
-            g = 1/(1+max(0., loss))
-            rows.append(dict(stats, table=j, assignment="encoder" if j == 0 else "nearest_enc",
-                             heldout_archive_loss=loss, G_mean=g, GxC=g*stats["C_mean"]))
-            tables.append(dict(codebook=book.cpu(), train_indices=labels.cpu(), eval_codes=choices[:, j]))
-        points = np.array([(row["G_mean"], row["C_mean"]) for row in rows])
-        frontier = [j for j, x in enumerate(points)
-                    if not ((points >= x).all(1) & (points > x).any(1)).any()]
-        dt = stride*STEP_PS
-        meta = dict(seed=args.seed, opt_steps=args.opt_steps, history_frames=ex.HISTORY,
-                    history_ps=(ex.HISTORY-1)*STEP_PS, source_step_ps=STEP_PS, operator_step_ps=dt,
-                    train_frames=fit_h, train_ps=fit_h*dt, forecast_frames=eval_h, forecast_ps=eval_h*dt,
-                    scored_path="periodic fields" if mode == "macro" else "physical",
-                    G_mean="1 / (1 + nonnegative held-out kernel score)",
-                    C_mean="mean savings in law count, code rate, model bits and dimension")
-        report[mode] = dict(meta=meta, simulations=[dict(index=i, **s) for i, _, _, s in fitted],
-                            rows=rows, pareto_indices=frontier, pareto=[rows[i] for i in frontier])
-        artifacts[mode] = dict(meta=meta, z_otp=otp, z_enc=encoded, z_enc_eval=choices[:, 0],
-                               tables=tables, heldout_scores=values)
+    with closing(FastEAMOracle(gpu=device.index)) if live else nullcontext() as oracle:
+        enc, cases = prepare(train, True)
+        held, probes = prepare(test, False)
+    ids = list(range(len(enc)))
+    book, labels, report, artifacts = _dictionary(model, cases, ids, enc, args.opt_steps)
+    train_probe = _errors(cases, ids, book[labels], "probe")
+    loss = train_probe[:, 0]/train_probe[:, 1]
+    tau = max(float(loss.mean()+3.5*loss.std(correction=0)), 2.2*float(loss.median()))
+    ratio = 1.
+    if len(book) > 1:
+        swap = _errors(cases, ids, book.roll(1, 0)[labels], "probe")
+        ratio = float((swap[:, 0]/swap[:, 1]).mean()/loss.mean().clamp_min(1e-12))
+
+    eval_ids = list(range(len(held)))
+    scores = []
+    for code in book:
+        errors = _errors(probes, eval_ids, code.expand_as(held), "probe")
+        scores.append(errors[:, 0]/errors[:, 1])
+    minimum, choice = torch.stack(scores, 1).min(1)
+    if not minimum.isfinite().all():
+        raise FloatingPointError("Nonfinite discovery probe")
+    nearest = book[choice]
+    discovered = nearest.clone()
+    novel = (minimum > tau).nonzero().flatten().tolist()
+    novel_count = 0
+    if novel:
+        extra, mapping, report["novel"], artifacts["novel_fit"] = _dictionary(model, probes, novel, held[novel], 40)
+        discovered[novel] = extra[mapping]
+        novel_count = len(extra)
+
+    meta = dict(seed=args.seed, modes=modes, live=live, opt_steps=args.opt_steps, history_frames=ex.HISTORY,
+                history_ps=MESO*STEP_PS, source_step_ps=STEP_PS, operator_step_ps=STEP_PS,
+                probe_frames=1, probe_ps=STEP_PS, strain_probe=.015 if live else 0.,
+                validation={mode: _clocks(HierarchicalSimulator.strides[mode])[mode] for mode in modes})
+    report.update(meta=meta, tau_falsify=tau, falsified_count=len(novel), novel_K_eff=novel_count,
+                  novel_indices=novel, probe_loss=minimum.tolist(), train_probe_loss=loss.tolist(),
+                  nearest_indices=choice.tolist(), swap_applicable=len(book) > 1,
+                  causal_swap_ratio=ratio)
+    codes = dict(z_enc_eval=held.cpu(), z_nearest_eval=nearest.cpu(), z_discovered_eval=discovered.cpu())
     if rank == 0:
-        ex.atomic(args.out/"hypotheses_opt.pt", artifacts)
+        ex.atomic(args.out/"hypotheses_opt.pt", dict(**report, **codes, **artifacts, z_enc=enc.cpu()))
+    report.update({name: z.tolist() for name, z in codes.items()})
+    if rank == 0:
         hyp._json(args.out/"hypotheses_pareto.json", report)
     return report
 
@@ -718,13 +913,22 @@ def sealed_evaluation(model, data, modes, device, args):
     """Match both paths to each output clock, without fabricating intermediate frames."""
     import csv
     import io
-    from phasewm.hierarchy import deposit_cic
+    from phasewm.hierarchy import deposit_tsc
     from . import gpu_labels
 
     _, ddp, rank, world = ex._ddp_info()
     device = torch.device(device)
     available = ex.verify_split(data)
     materials, controls, p = ex.conditions(data)
+    codes = None
+    code_key = "encoder" if model.cfg.multi_law else "single_law"
+    if getattr(args, "codes", None):
+        code_key = getattr(args, "code_key", "discovered")
+        key = "z_"+("enc" if code_key == "encoder" else code_key)+"_eval"
+        codes = torch.load(args.codes, weights_only=True, map_location="cpu")[key]
+        if (not model.cfg.multi_law or codes.shape != (len(materials), model.cfg.z_law_dim)
+                or not codes.isfinite().all()):
+            raise ValueError("Expected one finite code per trajectory for this multi-law checkpoint")
     n, draws, history = data["q"].size(2), args.draws, ex.HISTORY
     stride = HierarchicalSimulator.strides
     block = max(stride[m] for m in modes)
@@ -736,8 +940,8 @@ def sealed_evaluation(model, data, modes, device, args):
     local = {mode: [] for mode in modes}
     fields = [mode for mode in modes if mode in ("meso", "macro")]
     pending = {mode: [] for mode in fields}
-    # Sufficient statistics for one 22-feature ridge probe per cadence.
-    totals = torch.zeros(len(fields), 22, 23, dtype=torch.float64, device=device)
+    width = 1+OBS_CHANNELS
+    totals = torch.zeros(len(fields), width, width+1, dtype=torch.float64, device=device)
 
     def label(x, box, material):
         # Column zero counts instantaneous solid atoms. Persistence columns need
@@ -761,7 +965,8 @@ def sealed_evaluation(model, data, modes, device, args):
                                 box[:, endpoints].flatten(0, 1).split(64), strict=True):
             sides = lengths.double()
             comp = gpu_labels.crystal_components(xyz.double() % sides[:, None], sides, material)[0]
-            fraction, _ = deposit_cic((xyz/lengths[:, None]).remainder(1), (comp > 0).to(xyz)[..., None])
+            fraction, _ = deposit_tsc((xyz/lengths[:, None]).remainder(1), (comp > 0).to(xyz)[..., None],
+                                      atoms_per_cell=model.cfg.atoms_per_cell)
             cells.append(fraction.flatten(1, 3))
         y = torch.cat(cells).unflatten(0, (len(ids), -1))
         result = {}
@@ -791,6 +996,8 @@ def sealed_evaluation(model, data, modes, device, args):
                 if step not in reference:
                     reference[step] = _path_stats(x[:, history-1::step], box[:, history-1::step])
                 options = dict(draws=draws, seed=args.seed+100003*ids[0], protocol=protocol)
+                if codes is not None:
+                    options["z_law"] = codes[ids].to(x)
                 if device.type == "cuda":
                     # Keep lazy kernels and shape-specific graph capture outside the benchmark.
                     if warm_batch.get(mode) != len(ids):
@@ -813,7 +1020,7 @@ def sealed_evaluation(model, data, modes, device, args):
                     origin = prefix[2][:, -1, 0].repeat_interleave(draws)
                     ratio = forecast.length[:, -1, 0, 0]/origin
                     kin = forecast.kin
-                    msd = (kin[..., 1]*(1+kin[..., 3])).mean((2, 3, 4)).sum(1)*(origin/n**(1/3)).square()
+                    msd = (kin[..., 1]*(1+kin[..., -1])).mean((2, 3, 4)).sum(1)*(origin/n**(1/3)).square()
                     stats = torch.stack((ratio, msd, torch.zeros_like(msd)), 1).view(len(ids), draws, 3)
                     pending[mode].append((ids, truth, stats.cpu().numpy(), reference[step], ms,
                                           design(forecast), x_md, y_md[..., 0], gram))
@@ -833,11 +1040,11 @@ def sealed_evaluation(model, data, modes, device, args):
     if fields and ddp:
         dist.all_reduce(totals)
     for mode, total in zip(fields, totals, strict=True):
-        ridge = .01*torch.eye(22, dtype=total.dtype, device=device)
+        ridge = .01*torch.eye(width, dtype=total.dtype, device=device)
         for ids, truth, stats, ref, ms, forecast, x_md, y_md, gram in pending[mode]:
             # Hold out the entire parent, including every time and grid cell.
             fit = total-gram if len(materials) > 1 else gram
-            beta = torch.linalg.solve(fit[..., :22]+ridge, fit[..., 22:]).squeeze(-1).to(x_md)
+            beta = torch.linalg.solve(fit[..., :-1]+ridge, fit[..., -1:]).squeeze(-1).to(x_md)
             _, counts = probe_counts(forecast, beta.repeat_interleave(draws, 0))
             counts = counts.view(len(ids), draws, -1).cpu().numpy()
             pred, md_hat = probe_counts(x_md, beta)
@@ -889,6 +1096,7 @@ def sealed_evaluation(model, data, modes, device, args):
             for t, (a, b, c, d) in enumerate(zip(*curves[0], *curves[1]), 1):
                 csv_out.writerow((mode, mat, temp, round(t*dt, 8), a, c, b, d))
         result[mode] = dict(**summarize(list(range(len(rows)))), per_temperature=by_temp,
+                            code_key=code_key,
                             draws=draws, history_frames=history, history_ps=(history-1)*STEP_PS,
                             source_frames=available, source_step_ps=STEP_PS, source_ps=available*STEP_PS,
                             forecast_frames=horizon//step, step_ps=dt, operator_step_ps=dt,

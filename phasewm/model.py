@@ -7,8 +7,8 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .config import STEP_PS, PhaseConfig, PhaseState, controls, relative_controls, side
-from .graph import gather, geometry, geometry_from_idx, image, radial_basis, radius_graph
-from .mdl import ModulatedLinear, bounded_code
+from .graph import gather, geometry, geometry_from_idx, image, radial_basis, radius_graph, structural_channels
+from .mdl import BasisLinear, ModulatedLinear, bounded_code
 
 
 def center(x):
@@ -33,37 +33,37 @@ def mod(cfg, a, b):
     return ModulatedLinear(a, b, cfg.z_law_dim if cfg.multi_law else 0, cfg.rank, cfg.mod_gain)
 
 
+def terminal(cfg, a, b):
+    return BasisLinear(a, b, cfg.z_law_dim) if cfg.multi_law else mod(cfg, a, b)
+
+
 class LawEncoder(nn.Module):
     """Infer a single time-independent code using only the observed prefix."""
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
-        self.temporal = nn.GRU(17+4+8, cfg.hidden, batch_first=True)
+        self.temporal = nn.GRU(23+3, cfg.hidden, batch_first=True)
         self.project = nn.Linear(cfg.hidden, cfg.z_law_dim)
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
-        # Older encoders appended an extra material-specific protocol column.
         key = prefix+"temporal.weight_ih_l0"
         weight = state_dict.get(key)
-        if weight is not None and weight.shape == (3*self.cfg.hidden, 30):
-            state_dict[key] = weight[:, :self.temporal.input_size]
+        if weight is not None and weight.size(1) in (29, 30):
+            # Retain radial bins, spacing and motion. New tensor channels start at zero.
+            state_dict[key] = torch.cat((F.pad(weight[:, :17], (0, 6)), weight[:, 18:21]), 1)
         super()._load_from_state_dict(state_dict, prefix, *args)
 
-    def forward(self, q, v, length, protocol):
+    def forward(self, q, v, length):
         b, t, n, _ = q.shape
-        pooled = []
-        for x in (q/length).flatten(0, 1).split(max(1, 16384//n)):
-            _, _, r, w = geometry(x, self.cfg)
-            pooled.append((w*radial_basis(r, self.cfg.cutoff)).sum(2).mean(1))
-        rms = v.square().mean((2, 3)).clamp_min(1e-12).sqrt()
-        u = v/rms[:, :1, None, None]
+        chunks = (q/length).flatten(0, 1).split(max(1, 8192//n))
+        pooled = torch.cat([structural_channels(x, self.cfg).mean(1) for x in chunks])
+        v = v-v.mean(2, keepdim=True)
+        u = v/v.square().mean((2, 3), keepdim=True).clamp_min(1e-12).sqrt()
         lag = torch.cat((u[:, :1], u[:, :-1]), 1)
-        p = controls(protocol, q)
-        stats = torch.stack(((rms/p[:, 4:5].sqrt()).log(), (length.reshape(b, t)/n**(1/3)).log(),
-                             (u*lag).mean((2, 3)), (u-lag).norm(dim=-1).mean(2)), -1)
-        p = relative_controls(p, p[:, 4:5])[:, None].expand(-1, t, -1)
-        _, h = self.temporal(torch.cat((torch.cat(pooled).view(b, t, -1), stats, p), -1))
-        return bounded_code(self.project(h[-1]), self.cfg.z_max, self.cfg.code_step)
+        stats = torch.stack(((length.reshape(b, t)/n**(1/3)).log(), (u*lag).mean((2, 3)),
+                             (u-lag).norm(dim=(2, 3))/math.sqrt(n)), -1)
+        _, h = self.temporal(torch.cat((pooled.view(b, t, -1), stats), -1))
+        return bounded_code(self.project(h[-1]), self.cfg.z_max, self.cfg.code_step, shrink=True)
 
 
 class Dynamics(NamedTuple):
@@ -83,24 +83,28 @@ class SlowRates(NamedTuple):
 
 
 class InteractionField(nn.Module):
-    def __init__(self, cfg):
+    def __init__(self, cfg, effective_code=None):
         super().__init__()
         self.cfg = cfg
+        self.effective_code = effective_code or nn.Identity()
         h = cfg.hidden
         self.first_in, self.first = mod(cfg, 18, h), mod(cfg, h, 24+6)
         self.second_in, self.second = mod(cfg, 18+4*24+3*6+1, h), mod(cfg, h, h)
-        self.read = mod(cfg, h, 1+6+6+24)
+        self.read = terminal(cfg, h, 1+6+6+24)
         self.embedding = mlp(24+24, h, h)
-        self.energy = mod(cfg, h, 1)
-        self.log_core = nn.Parameter(torch.tensor(-6.))
+        self.energy = terminal(cfg, h, 1)
+        if cfg.multi_law:
+            self.w_core = nn.Parameter(.0025*torch.randn(1, cfg.z_law_dim))
+        else:
+            self.log_core = nn.Parameter(torch.tensor(-6.))
         # Gram matrix of one velocity and four polar memory vectors.
         memory_width = 16+16+4+4*5 if cfg.use_memory else 0
         self.local_in = mlp(h+8+16+5*5, 2*h, h)
-        self.local = mod(cfg, h, 1+4+memory_width)
+        self.local = terminal(cfg, h, 1+4+memory_width)
         self.sigma_v = mod(cfg, h+8, 1)
         with torch.no_grad():
             self.local.weight[:5].mul_(.02)
-            self.local.bias[0] = -4.5
+            self.local.bias[0] = 0. if cfg.multi_law else -4.5
             self.local.bias[1:5].zero_()
             self.sigma_v.bias.fill_(-4.6)
             self.sigma_v.weight.mul_(.05)
@@ -123,7 +127,8 @@ class InteractionField(nn.Module):
         with self._amp(v):
             local = self.local(F.silu(self.local_in(inputs)), z_law).to(v.dtype)
         feedback = (local[..., 1:5].tanh()[..., None]*polar).sum(-2)
-        diss = bound(feedback-F.softplus(local[..., :1])*v)
+        drag = local[..., :1].abs() if self.cfg.multi_law else F.softplus(local[..., :1])
+        diss = bound(feedback-drag*v)
         if not self.cfg.use_memory:
             return diss, 0.
         h, gate, vgate, mix = local[..., 5:].split((16, 16, 4, 20), -1)
@@ -137,6 +142,7 @@ class InteractionField(nn.Module):
         """One shared pair field in physical acceleration units, independent of v and m."""
         if self.cfg.multi_law and z_law is None:
             raise ValueError("Supply the inferred prefix code")
+        z_law = self.effective_code(z_law)
         if idx is None:
             idx = self.skin_graph(q)
         scale = length/l_ref
@@ -163,7 +169,9 @@ class InteractionField(nn.Module):
         tau, alpha_i, alpha_j = readout[..., :13].to(q.dtype).split((1, 6, 6), -1)
         # Project the combined moment once, then apply opposite endpoint impulses.
         moment = (alpha_i[..., None]*vi+alpha_j[..., None]*vj).sum(-2)
-        tension = tau-F.softplus(self.log_core)*basis[..., -1:].square()
+        core = (F.linear(z_law, self.w_core).abs().reshape(-1, 1, 1, 1)
+                if self.cfg.multi_law else F.softplus(self.log_core))
+        tension = tau-core*basis[..., -1:].square()
         ell = length/q.size(1)**(1/3)
         pair_vec = (moment+(tension-(moment*unit).sum(-1, True))*unit)*w*(ell[:, None]/STEP_PS**2)
         incoming = torch.zeros_like(q).scatter_add_(1, idx.flatten(1)[..., None].expand(-1, -1, 3),
@@ -181,6 +189,7 @@ class InteractionField(nn.Module):
         return accel, node, embedding, trace
 
     def slow_rates(self, s, env, node, embedding, virial_trace, z_law):
+        z_law = self.effective_code(z_law)
         n = s.q.size(1)
         stress = virial_trace/(n*s.v_ref[:, 0].square().clamp_min(1e-12))
         pressure = torch.cat((node.mean(1), stress), -1)
@@ -299,8 +308,8 @@ class PhaseOperator(nn.Module):
         if cfg.use_memory:
             self.history = nn.Linear(2*cfg.history_frames, 4, bias=False)
             self.initial_scalars = mlp(3*cfg.history_frames+17, cfg.hidden, 16)
-        self.field = InteractionField(cfg)
-        self.box = mod(cfg, 16+24+1, 2)
+        self.field = InteractionField(cfg, self.effective_code)
+        self.box = terminal(cfg, 16+24+1, 2)
         self.bath = mod(cfg, 16, 2)
         with torch.no_grad():
             for head in (self.bath, self.box):
@@ -308,6 +317,10 @@ class PhaseOperator(nn.Module):
                 head.bias.zero_()
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
+        key = prefix+"code_origin"
+        if not self.cfg.multi_law and (key not in state_dict or state_dict[key].shape != self.code_origin.shape):
+            # The unused origin buffer in older single-law files could have width 16.
+            state_dict[key] = torch.zeros_like(self.code_origin)
         weight = state_dict.get(prefix+"box.weight")
         if weight is not None and weight.shape == (2, 43):
             for key in (prefix+"box.weight", prefix+"box.b"):
@@ -400,13 +413,18 @@ class PhaseOperator(nn.Module):
     def encode_law(self, q, v, box, protocol=None):
         if not self.cfg.multi_law:
             return q.new_zeros(len(q), self.cfg.z_law_dim)
-        return self.E_law(*self._prefix(q, v, box), protocol)-self.code_origin
+        return self.E_law(*self._prefix(q, v, box))-self.code_origin
+
+    def effective_code(self, z):
+        if z is None or not self.cfg.multi_law:
+            return z
+        x = z+self.code_origin
+        # Undo subtraction roundoff only for exact encodings on the original lattice.
+        q = (x/self.cfg.code_step).round()*self.cfg.code_step
+        return x+torch.where(q-self.code_origin == z, q-x, 0.).detach()
 
     @torch.no_grad()
     def absorb_code_(self, shift, codes=None):
-        for layer in self.modules():
-            if isinstance(layer, ModulatedLinear):
-                layer.absorb_code_(shift)
         self.code_origin.add_(shift.flatten())
         if codes is not None:
             codes.sub_(shift)
@@ -422,13 +440,13 @@ class PhaseOperator(nn.Module):
         return torch.cat((env, pressure[:, :8].tanh(), pressure), -1)
 
     def _bath_params(self, s, summary, p, z, dt):
-        rate, scale = self.bath(summary[:, :16], z).chunk(2, -1)
+        rate, scale = self.bath(summary[:, :16], self.effective_code(z)).chunk(2, -1)
         rate = F.softplus(rate)*(-p[:, 6:7]).exp()/(math.log(2)*STEP_PS)
         std = (-2*torch.expm1(-2*dt*rate)/(3*s.q.size(1))).sqrt()
         return -torch.expm1(-dt*rate), std*F.softplus(scale)/math.log(2)
 
     def _box_params(self, summary, z, n, span):
-        mu, scale = self.box(summary, z).chunk(2, -1)
+        mu, scale = self.box(summary, self.effective_code(z)).chunk(2, -1)
         drift = (span/STEP_PS)*self.s_dl*2.5*mu.tanh()
         std = self.s_dl_fluct*(math.sqrt(span/(STEP_PS*n))/math.log(2))*F.softplus(scale)
         return drift, std

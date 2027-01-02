@@ -15,7 +15,7 @@ from lagwm.geometry import geometry_and_weights
 from lagwm.train import load_model as load_lagrangian
 from phasewm import PhaseOperator, PhaseSimulator
 from phasewm.simulate import load_model as load_phase
-from . import _gpu_fields as gpu_fields, gpu_labels, _v70_law as pe
+from . import _gpu_fields as gpu_fields, _v70_law as pe
 from ._v70_meter import geometry
 
 DATA = Path("/data/liquid_v4_al_v2/ttt40_bench")
@@ -234,6 +234,8 @@ class LagrangianRolloutRunner:
 
     @torch.inference_mode()
     def measure(self, windows, mat, times, scales, side, draws, types=None):
+        from . import gpu_labels
+
         outputs, atoms = [], []
         for t in (0, *times):
             q, v, box = windows[t]
@@ -380,6 +382,8 @@ def ttt_rows(md, wm, material, temp, side, seed, chunk, n, model="v70"):
 
 @torch.inference_mode()
 def ttt40(args):
+    from . import gpu_labels
+
     _, sim = load_any_simulator(args.weights, args.device)
     label = args.model or ("v83" if isinstance(sim, PhaseSimulator) else "v70")
     mat, rows = args.material, []

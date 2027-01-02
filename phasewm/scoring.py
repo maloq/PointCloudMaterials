@@ -78,16 +78,16 @@ def _field_features(path, scales=None):
     if scales is not None:
         s = scales.to(fields).clamp_min(1e-5)
         base = fields[:, :1].mean((2, 3, 4), keepdim=True)
-        fields = (fields-base)/s[:37]
-        dl_s, dk_s = s[37], s[38]
+        fields = (fields-base)/s[:-2]
+        dl_s, dk_s = s[-2:]
     u = fields[:, 1:]
     u1 = face_average(u)
-    contrast = (u1-u).norm(dim=-1, keepdim=True)
+    contrast = (u1-u).norm(dim=-1, keepdim=True)*path.inv_h()[:, 1:]
     change = fields.diff(dim=1)
     patches = torch.cat((u, u1, face_average(u1), contrast, change), -1)
     pooled = _rff_mean(patches.flatten(2, 4))
 
-    x = u[..., :21]
+    x = u[..., :path.shells.size(-1)+path.kin.size(-1)]
     std, mean = torch.std_mean(x, dim=(2, 3, 4), correction=0)
     mean_std_curve = torch.cat((mean, std), -1)
     # Normalize Fourier amplitudes by cell count. Compress the dynamic range

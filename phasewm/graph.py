@@ -190,3 +190,21 @@ def radial_basis(r, cutoff):
     bands = torch.exp(-.5*((r-grid)*(15/(cutoff-.22))).square())
     core = (r.clamp_min(.22).reciprocal()-1/cutoff).clamp_min(0)
     return torch.cat((bands, core), -1)
+
+
+def structural_channels(q, cfg):
+    """Seventeen radial channels and three pairs of tensor norms and alignments."""
+    idx, dr, r, w = geometry(q, cfg)
+    radial = w*radial_basis(r, cfg.cutoff)
+    scale = 1+w.sum(2)
+    # Pool the smooth radial bins into inner, intermediate and outer bands.
+    bands = torch.cat([x.sum(-1, True) for x in radial[..., :16].split((7, 3, 6), -1)], -1)
+    unit = dr/r.clamp_min(1e-12)
+    # Pack the traceless dyad. Off-diagonal entries occur twice in a Frobenius product.
+    dyad = torch.cat((unit.square()-1/3, 2**.5*unit*unit.roll(1, -1)), -1)
+    fabric = (bands.transpose(-1, -2) @ dyad)/scale[..., None]
+    strength = fabric.square().sum(-1)
+    alignment = (fabric[:, :, None]*gather(fabric, idx)).sum(-1)
+    coherence = (bands*alignment).sum(2)/bands.sum(2).clamp_min(1e-12)
+    pairs = torch.stack((strength, coherence.clamp_min(0)), -1).flatten(-2)
+    return torch.cat((radial.sum(2)/scale, pairs), -1)

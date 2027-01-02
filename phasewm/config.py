@@ -7,6 +7,10 @@ from torch import Tensor
 STEP_PS = 0.1
 
 
+def grid_cells(n_atoms, atoms_per_cell=4.0):
+    return max(4, int(round((n_atoms/atoms_per_cell)**(1/3))))
+
+
 @dataclass(frozen=True)
 class PhaseConfig:
     history_frames: int = 17
@@ -20,15 +24,17 @@ class PhaseConfig:
     hidden: int = 96
     use_memory: bool = True
     multi_law: bool = False
-    z_law_dim: int = 16
+    z_law_dim: int = 24
     rank: int = 4
     code_step: float = .05
     z_max: float = 2.
     mod_gain: float = 1.
+    atoms_per_cell: float = 4.
+    law_l1: float = 1e-3
 
     def __post_init__(self):
-        if not self.mod_gain > 0:
-            raise ValueError("Expected positive modulation gain")
+        if not (self.mod_gain > 0 and self.atoms_per_cell > 0 and self.law_l1 >= 0):
+            raise ValueError("Expected positive gain and cell occupancy and nonnegative code penalty")
         if self.cutoff <= .22 or self.skin < 0 or min(
                 self.substeps, self.skin_rebuild, self.history_frames, self.max_h, self.hidden,
                 self.max_neighbors, self.z_law_dim, self.rank, self.code_step, self.z_max) <= 0:
