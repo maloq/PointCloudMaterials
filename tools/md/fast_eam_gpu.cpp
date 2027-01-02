@@ -140,6 +140,8 @@ struct Engine {
         allocate(s.box, 3*b);
         allocate(s.reference, 3*size);
         allocate(s.force, 3*size);
+        allocate(s.ext_force, 3*size);
+        check(cuMemsetD8(ptr(s.ext_force), 0, 3*size*sizeof(double)));
         allocate(s.energy, size);
         allocate(s.virial, 3*size);
         packed(s.x, size);
@@ -280,7 +282,7 @@ extern "C" int eam_gpu_set_state(Engine *e, const double *q, const double *v, co
     });
 }
 
-extern "C" int eam_gpu_step_block(Engine *e, int n_steps, const Schedule *schedule) {
+static int advance(Engine *e, int n_steps, const Schedule *schedule, const double *guide_force) {
     return invoke([&] {
         e->require_state();
         Context guard(e->context);
@@ -290,13 +292,25 @@ extern "C" int eam_gpu_step_block(Engine *e, int n_steps, const Schedule *schedu
             (p.mode && !(p.start > 0 && p.end > 0)))
             throw std::invalid_argument("invalid step count, mode, timestep, ramp or bath parameters");
         p.offset -= e->steps;
+        p.guided = guide_force != nullptr;
         e->ready = false;
+        if (p.guided) {
+            upload(e->s.ext_force, guide_force, 3*e->s.n*e->s.batches);
+            check(cuStreamSynchronize(nullptr)); // pageable host upload before nonblocking replay
+        }
         *e->parameters = p;
         check(cuMemcpyHtoDAsync(ptr(e->s.schedule), e->parameters, sizeof(p), e->stream));
         for (int i=0; i<n_steps; ++i) check(cuGraphLaunch(e->graph, e->stream));
         e->steps += n_steps;
         return e->complete();
     });
+}
+
+extern "C" int eam_gpu_step_block(Engine *e, int n_steps, const Schedule *schedule) {
+    return advance(e, n_steps, schedule, nullptr);
+}
+extern "C" int eam_gpu_step_guided(Engine *e, int n_steps, const Schedule *schedule, const double *guide_force) {
+    return advance(e, n_steps, schedule, guide_force);
 }
 
 // Initialization and every step leave forces and observables current.

@@ -100,7 +100,8 @@ def _atom_types(types, batches, atoms, species):
 
 class _Schedule(ct.Structure):
     _fields_ = [(k, ct.c_double) for k in ("dt", "start", "end", "tau_t", "pressure", "tau_p", "beta")]
-    _fields_ += [("offset", ct.c_longlong), ("duration", ct.c_longlong), ("mode", ct.c_int)]
+    _fields_ += [("offset", ct.c_longlong), ("duration", ct.c_longlong),
+                 ("mode", ct.c_int), ("guided", ct.c_int)]
 
 
 def _find_cuda_nvrtc():
@@ -179,6 +180,7 @@ def _library():
     api.eam_gpu_elapsed_steps.argtypes = [ptr]
     api.eam_gpu_elapsed_steps.restype = ct.c_longlong
     api.eam_gpu_step_block.argtypes = [ptr, integer, ct.POINTER(_Schedule)]
+    api.eam_gpu_step_guided.argtypes = [ptr, integer, ct.POINTER(_Schedule), ptr]
     api.eam_gpu_eval_forces.argtypes = [ptr] * 6
     api.eam_gpu_get_state.argtypes = [ptr] * 9
     api.eam_gpu_destroy.argtypes = [ptr]
@@ -300,8 +302,8 @@ class FastEAMBatchedGPU:
         self._check(self._api.eam_gpu_eval_forces(self._engine, *args))
         return tuple(result)
 
-    def step_block(
-        self,
+    @staticmethod
+    def _schedule(
         n_steps,
         *,
         mode=MODE_NVE,
@@ -315,12 +317,6 @@ class FastEAMBatchedGPU:
         ramp_offset=0,
         total_ramp_steps=None,
     ):
-        """Advance synchronously at the block boundary. Times in ps, beta in bar^-1.
-
-        Step i=1..n_steps uses min(1,(ramp_offset+i)/total_ramp_steps).
-        By default each call spans a full ramp. A missing end holds T constant.
-        The compressibility is a tunable coupling parameter, shared by replicas.
-        """
         steps = operator.index(n_steps)
         duration = steps if total_ramp_steps is None else operator.index(total_ramp_steps)
         offset = operator.index(ramp_offset)
@@ -339,8 +335,34 @@ class FastEAMBatchedGPU:
         )
         if not all(map(math.isfinite, values)):
             raise ValueError("schedule parameters must be finite")
-        schedule = _Schedule(*values, offset, duration, mode)
+        return steps, _Schedule(*values, offset, duration, mode, 0)
+
+    def step_block(self, n_steps, **controls):
+        """Advance synchronously at the block boundary. Times in ps, beta in bar^-1.
+
+        Step i=1..n_steps uses min(1,(ramp_offset+i)/total_ramp_steps).
+        By default each call spans a full ramp. A missing end holds T constant.
+        The compressibility is a tunable coupling parameter, shared by replicas.
+        """
+        steps, schedule = self._schedule(n_steps, **controls)
         self._check(self._api.eam_gpu_step_block(self._engine, steps, ct.byref(schedule)))
+
+    def step_guided(self, n_steps, guide_force, **controls):
+        """Apply a constant external force at both half kicks, with step_block controls.
+
+        Forces in eV/Å broadcast to [B,N,3]. EAM forces, energies and virials
+        exclude this bias. Each new block independently selects its guide.
+        """
+        steps, schedule = self._schedule(n_steps, **controls)
+        force = np.ascontiguousarray(
+            np.broadcast_to(guide_force, (self.batches, self.atoms, 3)), dtype=np.float64
+        )
+        if not np.isfinite(force).all():
+            raise ValueError("guide_force must be finite")
+        schedule.guided = 1
+        self._check(self._api.eam_gpu_step_guided(
+            self._engine, steps, ct.byref(schedule), force.ctypes.data
+        ))
 
     def get_state(self):
         """Return independent NumPy arrays. Errors raise instead of returning a bad frame."""

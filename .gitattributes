@@ -1,1 +1,2 @@
 tools/liquid/run_v90_hmz_overnight.sh text eol=lf
+tools/liquid/run_emergent_overnight.sh text eol=lf

@@ -10,7 +10,7 @@ struct float4;
 struct Schedule {
     double dt, start, end, tau_t, pressure, tau_p, beta;
     long long offset, duration;
-    int mode;
+    int mode, guided;
 };
 struct Thermo {
     double pe, ke, temp, pressure[3], virial[3];
@@ -23,7 +23,7 @@ struct Cell {
     U64 rng;
 };
 struct System {
-    double *q, *v, *box, *reference, *force, *energy, *virial;
+    double *q, *v, *box, *reference, *force, *ext_force, *energy, *virial;
     float4 *x, *xfp, *rho_table, *embed_table, *pair_table;
     int *error, *counts, *bins, *degree;
     unsigned *neighbors;
@@ -139,12 +139,19 @@ extern "C" __global__ void prepare(System s, int init) {
     c.gap = smallest*s.radius - s.cutoff - c.guard;
 }
 
+// The external block force is only used in the two Verlet kicks.
+__device__ inline double kick_force(System s, int k, bool guided) {
+    double f = s.force[k];
+    return guided ? f + s.ext_force[k] : f;
+}
+
 extern "C" __global__ void drift(System s, int init) {
     int b = blockIdx.y, i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= s.n || *s.error) return;
     int j = b*s.n+i;
     Cell &c = s.cells[b];
     double dt = init ? 0. : s.schedule->dt;
+    bool guided = !init && s.schedule->guided;
     double kick = .5*dt*ACCEL_CONV;
     int type = species(s,j);
     if constexpr (N_SPECIES == 1) kick /= s.mass;
@@ -156,7 +163,7 @@ extern "C" __global__ void drift(System s, int init) {
         int k = 3*j+a;
         double L = s.box[3*b+a], q = s.q[k], v = s.v[k];
         if (!init) {
-            v = v/c.scale[a] + kick*s.force[k];
+            v = v/c.scale[a] + kick*kick_force(s,k,guided);
             q = q*c.scale[a] + dt*v;
             s.v[k] = v;
         }
@@ -406,6 +413,7 @@ extern "C" __global__ void finish(System s, int init) {
     // Factor out the constant mass only for the single-element reduction.
     double common_mass = N_SPECIES == 1 ? s.mass : 1.;
     double half_dt = init ? 0. : .5*s.schedule->dt*ACCEL_CONV/common_mass;
+    bool guided = !init && s.schedule->guided;
     for (int i=t; i<s.n; i+=256) {
         int j = b*s.n+i;
         double mass = 1., kick = half_dt;
@@ -418,7 +426,7 @@ extern "C" __global__ void finish(System s, int init) {
         #pragma unroll
         for (int a=0; a<3; ++a) {
             int k = 3*j+a;
-            double v = s.v[k] + kick*s.force[k];
+            double v = s.v[k] + kick*kick_force(s,k,guided);
             s.v[k] = v;
             value[1+a] += s.virial[k];
             value[4+a] += mass*v*v;
