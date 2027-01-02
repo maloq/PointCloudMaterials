@@ -713,7 +713,9 @@ def _dictionary(model, cases, ids, initial, steps):
     variance = max(1e-12, float(errors[:, 0].sum()/errors[:, 1].sum()))
     cache = {(i,): (otp[j], errors[j]) for j, i in enumerate(ids)}
     rows, tables = [], []
-    for k, labels in hyp._ward_levels(otp.cpu(), range(m, 0, -1)).items():
+    levels = [k for k in (m, 24, 16, 12, 8, 6, 5, 4, 3, 2, 1) if k <= m]
+    levels = list(dict.fromkeys(levels))
+    for k, labels in hyp._ward_levels(otp.cpu(), levels).items():
         centers, totals = [], []
         for label in range(k):
             members = (labels == label).nonzero().flatten().tolist()
@@ -737,7 +739,7 @@ def _dictionary(model, cases, ids, initial, steps):
         rows.append(dict(K=k, **bits, B_struct=struct, B_pred=pred, MDL_bits=struct+pred,
                          G_mean=g, C_mean=c, GxC=g*c, predictive_mse=mse))
         tables.append(dict(codebook=book.cpu(), train_indices=labels.cpu()))
-    best = min(range(m), key=lambda j: rows[j]["MDL_bits"])
+    best = min(range(len(rows)), key=lambda j: rows[j]["MDL_bits"])
     table = tables[best]
     book, labels = table["codebook"].to(otp), table["train_indices"]
     points = np.array([(row["G_mean"], row["C_mean"]) for row in rows])
@@ -753,6 +755,15 @@ def optimize_hypotheses(model, train, test, modes, device, args):
         raise ValueError("Law discovery requires a multi-law checkpoint and micro or macro modes")
     _, _, rank, world = ex._ddp_info()
     model.eval().requires_grad_(False)
+    old_eager = model.e0._force_eager
+    model.e0._force_eager = True
+    try:
+        return _optimize_hypotheses_impl(model, train, test, modes, device, args, rank, world)
+    finally:
+        model.e0._force_eager = old_eager
+
+
+def _optimize_hypotheses_impl(model, train, test, modes, device, args, rank, world):
     duration = ex.verify_split(train)
     if "macro" in modes and duration < MACRO:
         raise ValueError("Macro validation requires a 6.4 ps training forecast")
